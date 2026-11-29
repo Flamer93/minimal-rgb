@@ -229,6 +229,7 @@ mod tests {
             save_to_flash: true,
             headers: Vec::new(),
             zone_colors: Vec::new(),
+            fan_led_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
         ctrl.apply(&req).unwrap();

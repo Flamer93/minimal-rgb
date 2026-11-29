@@ -179,9 +179,13 @@ pub struct ApplyRequest {
     pub save_to_flash: bool,
     /// Optional per-header overrides keyed by `HeaderInfo::id`.
     pub headers: Vec<HeaderConfig>,
-    /// Optional per-zone colors for 2-color static splits and custom-colored waves.
+    /// Optional per-zone colors when explicitly splitting hardware zones.
     /// When empty, every zone uses `self.color`.
     pub zone_colors: Vec<Rgb>,
+    /// Optional repeating per-LED ring pattern for each fan on 5V ARGB headers (`len == leds_per_fan`).
+    /// When non-empty, every 5V ARGB header repeats this pattern across its configured `led_count`
+    /// so multi-color effects combine and rotate on each individual fan instead of splitting headers.
+    pub fan_led_colors: Vec<Rgb>,
     /// When true, GPU drivers pre-scale RGB smoothly in software at full hardware headroom
     /// (used for custom-colored software animations and Music Sync).
     pub smooth_rgb_scaling: bool,
@@ -195,6 +199,42 @@ impl ApplyRequest {
         } else {
             self.zone_colors[zone_index % self.zone_colors.len()]
         }
+    }
+
+    /// Returns `true` when 5V ARGB headers should be driven in per-LED direct mode using `fan_led_colors`.
+    pub fn has_fan_led_pattern(&self) -> bool {
+        self.power_on && self.mode != HardwareMode::Off && self.fan_led_colors.len() > 1
+    }
+
+    /// Build the gamma-scaled per-LED color buffer for a 5V ARGB header by repeating `fan_led_colors`
+    /// across every fan wired on that header. Respects per-header enable and manual color overrides.
+    pub fn effective_argb_strip(&self, header: &HeaderInfo) -> (bool, Vec<Rgb>) {
+        let cfg = self.headers.iter().find(|h| h.id == header.id);
+        let header_enabled = self.power_on && cfg.map(|c| c.enabled).unwrap_or(true);
+        let led_count = cfg
+            .map(|c| c.led_count.clamp(1, header.max_led_count.max(1)))
+            .unwrap_or(header.default_led_count.max(1)) as usize;
+
+        if !header_enabled || self.mode == HardwareMode::Off {
+            return (false, vec![Rgb::BLACK; led_count]);
+        }
+
+        if let Some(override_col) = cfg.and_then(|c| c.color_override) {
+            let scaled = override_col.scale_gamma(self.brightness);
+            return (true, vec![scaled; led_count]);
+        }
+
+        if self.fan_led_colors.is_empty() {
+            let scaled = self.color.scale_gamma(self.brightness);
+            return (true, vec![scaled; led_count]);
+        }
+
+        let pat_len = self.fan_led_colors.len();
+        let mut strip = Vec::with_capacity(led_count);
+        for i in 0..led_count {
+            strip.push(self.fan_led_colors[i % pat_len].scale_gamma(self.brightness));
+        }
+        (true, strip)
     }
 
     /// Resolve the effective output RGB for a given header at `zone_index` after power,
@@ -212,11 +252,7 @@ impl ApplyRequest {
         let led_count = cfg
             .map(|c| c.led_count.clamp(1, header.max_led_count.max(1)))
             .unwrap_or(header.default_led_count.max(1));
-        let order = if header.kind == HeaderKind::Rgb12V {
-            cfg.map(|c| c.channel_order).unwrap_or(ChannelOrder::Rgb)
-        } else {
-            ChannelOrder::Rgb
-        };
+        let order = cfg.map(|c| c.channel_order).unwrap_or(ChannelOrder::Rgb);
 
         if !header_enabled || self.mode == HardwareMode::Off {
             (false, Rgb::BLACK, led_count, order)
@@ -237,7 +273,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn effective_header_rgb_applies_override_gamma_and_12v_order_only() {
+    fn effective_header_rgb_applies_override_gamma_and_channel_order() {
         let argb = HeaderInfo {
             id: "d_led1".into(),
             name: "5V ARGB 1".into(),
@@ -265,7 +301,7 @@ mod tests {
                     enabled: true,
                     color_override: Some(Rgb::new(255, 0, 0)),
                     led_count: 300, // clamped to 256
-                    channel_order: ChannelOrder::Grb, // ignored for 5V ARGB
+                    channel_order: ChannelOrder::Grb,
                 },
                 HeaderConfig {
                     id: "led_c1".into(),
@@ -277,6 +313,7 @@ mod tests {
                 },
             ],
             zone_colors: Vec::new(),
+            fan_led_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
 
@@ -284,7 +321,7 @@ mod tests {
         assert!(en1);
         assert_eq!(col1, Rgb::new(55, 0, 0));
         assert_eq!(cnt1, 256);
-        assert_eq!(ord1, ChannelOrder::Rgb);
+        assert_eq!(ord1, ChannelOrder::Grb);
 
         let (en2, col2, cnt2, ord2) = req.effective_header_rgb(&rgb12);
         assert!(!en2);

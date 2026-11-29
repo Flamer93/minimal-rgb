@@ -1,10 +1,17 @@
 use crate::color::{ChannelOrder, Rgb};
+use crate::effects::build_rotating_fan_ring;
 use crate::model::{ApplyRequest, HardwareMode, HeaderConfig};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const CUSTOM_COLOR_SLOTS: usize = 8;
 pub const MAX_MODE_COLORS: usize = 6;
+pub const DEFAULT_LEDS_PER_FAN: u16 = 12;
+pub const MIN_LEDS_PER_FAN: u16 = 2;
+pub const MAX_LEDS_PER_FAN: u16 = 64;
+pub const DEFAULT_MUSIC_GAIN: u16 = 100;
+pub const MIN_MUSIC_GAIN: u16 = 25;
+pub const MAX_MUSIC_GAIN: u16 = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModePalette {
@@ -58,6 +65,10 @@ pub struct AppConfig {
     pub two_color_mode: bool,
     pub secondary_color: Rgb,
     pub brightness: u8,
+    /// Number of addressable LEDs per individual fan ring (used to combine & rotate multi-color palettes on each fan).
+    pub leds_per_fan: u16,
+    /// Music Sync amplifier gain as a percentage (`25..=500`, where `100` = 1.0x).
+    pub music_gain: u16,
     pub mode: HardwareMode,
     pub theme: ThemePreference,
     pub apply_at_startup: bool,
@@ -76,6 +87,8 @@ impl Default for AppConfig {
             two_color_mode: false,
             secondary_color: Rgb::new(0, 212, 255),
             brightness: 75,
+            leds_per_fan: DEFAULT_LEDS_PER_FAN,
+            music_gain: DEFAULT_MUSIC_GAIN,
             mode: HardwareMode::Static,
             theme: ThemePreference::System,
             apply_at_startup: false,
@@ -118,8 +131,14 @@ impl AppConfig {
     /// to `[color, secondary_color]` (when 2-color mode is enabled or for multi-color animated modes)
     /// or `[color]`.
     pub fn colors_for_mode(&self, mode: HardwareMode) -> Vec<Rgb> {
+        if mode == HardwareMode::Off {
+            return vec![Rgb::BLACK];
+        }
         if let Some(p) = self.mode_palettes.iter().find(|p| p.mode == mode) {
             if !p.colors.is_empty() {
+                if self.two_color_mode && p.colors.len() == 1 {
+                    return vec![p.colors[0], self.secondary_color];
+                }
                 return p.colors.clone();
             }
         }
@@ -140,6 +159,129 @@ impl AppConfig {
 
     pub fn active_mode_colors(&self) -> Vec<Rgb> {
         self.colors_for_mode(self.mode)
+    }
+
+    /// Return the displayed & effective color for `Color 1` (`slot == 0`) or `Color 2` (`slot == 1`)
+    /// in the currently active mode, always matching `active_mode_colors()` and hardware output.
+    pub fn active_slot_color(&self, slot: usize) -> Rgb {
+        let pal = self.active_mode_colors();
+        match slot {
+            0 => pal.first().copied().unwrap_or(self.color),
+            1 => pal.get(1).copied().unwrap_or(self.secondary_color),
+            _ => pal.get(slot).copied().unwrap_or(self.color),
+        }
+    }
+
+    /// Update `Color 1` (`slot == 0`) or `Color 2` (`slot == 1`) so both the primary/secondary
+    /// fields and any custom `mode_palettes` entry for the active mode stay strictly in sync.
+    pub fn set_active_slot_color(&mut self, slot: usize, color: Rgb) {
+        if slot == 1 {
+            self.secondary_color = color;
+        } else {
+            self.color = color;
+        }
+        if self.has_custom_mode_colors(self.mode) {
+            let mut pal = self.colors_for_mode(self.mode);
+            if slot == 0 {
+                if pal.is_empty() {
+                    pal.push(color);
+                } else {
+                    pal[0] = color;
+                }
+            } else if slot == 1 {
+                if pal.is_empty() {
+                    pal.push(self.color);
+                }
+                if pal.len() == 1 {
+                    pal.push(color);
+                } else {
+                    pal[1] = color;
+                }
+            }
+            self.set_mode_colors(self.mode, pal);
+        }
+    }
+
+    /// Toggle 2-color mode while keeping any custom palette on the active mode consistent.
+    pub fn set_two_color_mode(&mut self, enabled: bool) {
+        self.two_color_mode = enabled;
+        if let Some(existing) = self.mode_palettes.iter().find(|p| p.mode == self.mode) {
+            let mut pal = existing.colors.clone();
+            if enabled {
+                if pal.len() == 1 {
+                    pal.push(self.secondary_color);
+                    self.set_mode_colors(self.mode, pal);
+                }
+            } else if pal.len() == 2
+                && !matches!(self.mode, HardwareMode::ColorCycle | HardwareMode::Wave)
+            {
+                pal.truncate(1);
+                self.set_mode_colors(self.mode, pal);
+            }
+        }
+    }
+
+    /// Update or append a swatch inside `mode`'s palette and mirror slots 0/1 back onto
+    /// `color` / `secondary_color` when editing the active mode.
+    pub fn set_mode_color_at(&mut self, mode: HardwareMode, index: usize, color: Rgb) {
+        let mut pal = self.colors_for_mode(mode);
+        if index < pal.len() {
+            pal[index] = color;
+        } else if pal.len() < MAX_MODE_COLORS {
+            pal.push(color);
+        } else {
+            return;
+        }
+        self.set_mode_colors(mode, pal.clone());
+        if mode == self.mode {
+            if let Some(&c0) = pal.first() {
+                self.color = c0;
+            }
+            if let Some(&c1) = pal.get(1) {
+                self.secondary_color = c1;
+            }
+        }
+    }
+
+    /// Append a color to `mode`'s palette (up to `MAX_MODE_COLORS`) and mirror slots 0/1 when active.
+    pub fn add_mode_color(&mut self, mode: HardwareMode, color: Rgb) -> bool {
+        let mut pal = self.colors_for_mode(mode);
+        if pal.len() >= MAX_MODE_COLORS {
+            return false;
+        }
+        pal.push(color);
+        self.set_mode_colors(mode, pal.clone());
+        if mode == self.mode {
+            if let Some(&c0) = pal.first() {
+                self.color = c0;
+            }
+            if let Some(&c1) = pal.get(1) {
+                self.secondary_color = c1;
+            }
+        }
+        true
+    }
+
+    /// Remove a swatch from `mode`'s palette (keeping at least 1 color) and keep `color`,
+    /// `secondary_color`, and `two_color_mode` in sync when editing the active mode.
+    pub fn remove_mode_color_at(&mut self, mode: HardwareMode, index: usize) -> bool {
+        let mut pal = self.colors_for_mode(mode);
+        if index >= pal.len() || pal.len() <= 1 {
+            return false;
+        }
+        pal.remove(index);
+        self.set_mode_colors(mode, pal.clone());
+        if mode == self.mode {
+            if let Some(&c0) = pal.first() {
+                self.color = c0;
+            }
+            if let Some(&c1) = pal.get(1) {
+                self.secondary_color = c1;
+            } else {
+                self.two_color_mode = false;
+            }
+        }
+        true
     }
 
     pub fn has_custom_mode_colors(&self, mode: HardwareMode) -> bool {
@@ -168,8 +310,12 @@ impl AppConfig {
     pub fn to_apply_request(&self, save_to_flash: bool) -> ApplyRequest {
         let mode_colors = self.colors_for_mode(self.mode);
         let primary = mode_colors.first().copied().unwrap_or(self.color);
-        let zone_colors = if self.mode == HardwareMode::Static && mode_colors.len() > 1 {
-            mode_colors
+        let fan_led_colors = if self.mode == HardwareMode::Static && mode_colors.len() > 1 {
+            build_rotating_fan_ring(
+                &mode_colors,
+                self.leds_per_fan.clamp(MIN_LEDS_PER_FAN, MAX_LEDS_PER_FAN) as usize,
+                0.0,
+            )
         } else {
             Vec::new()
         };
@@ -180,7 +326,8 @@ impl AppConfig {
             mode: self.mode,
             save_to_flash,
             headers: self.headers.clone(),
-            zone_colors,
+            zone_colors: Vec::new(),
+            fan_led_colors,
             smooth_rgb_scaling: false,
         }
     }
@@ -196,6 +343,14 @@ impl AppConfig {
             self.secondary_color.to_hex()
         ));
         out.push_str(&format!("brightness = {}\n", self.brightness.min(100)));
+        out.push_str(&format!(
+            "leds_per_fan = {}\n",
+            self.leds_per_fan.clamp(MIN_LEDS_PER_FAN, MAX_LEDS_PER_FAN)
+        ));
+        out.push_str(&format!(
+            "music_gain = {}\n",
+            self.music_gain.clamp(MIN_MUSIC_GAIN, MAX_MUSIC_GAIN)
+        ));
         out.push_str(&format!("mode = \"{}\"\n", self.mode.as_str()));
         out.push_str(&format!("theme = \"{}\"\n", self.theme.as_str()));
         out.push_str(&format!("apply_at_startup = {}\n", self.apply_at_startup));
@@ -379,6 +534,16 @@ impl AppConfig {
                             cfg.brightness = n.min(100);
                         }
                     }
+                    "leds_per_fan" => {
+                        if let Ok(n) = val.parse::<u16>() {
+                            cfg.leds_per_fan = n.clamp(MIN_LEDS_PER_FAN, MAX_LEDS_PER_FAN);
+                        }
+                    }
+                    "music_gain" => {
+                        if let Ok(n) = val.parse::<u16>() {
+                            cfg.music_gain = n.clamp(MIN_MUSIC_GAIN, MAX_MUSIC_GAIN);
+                        }
+                    }
                     "mode" => {
                         if let Some(m) = HardwareMode::parse(&unquote(val)) {
                             cfg.mode = m;
@@ -512,6 +677,8 @@ mod tests {
             two_color_mode: true,
             secondary_color: Rgb::new(0x44, 0x55, 0x66),
             brightness: 64,
+            leds_per_fan: 16,
+            music_gain: 240,
             mode: HardwareMode::MusicSync,
             theme: ThemePreference::Light,
             apply_at_startup: true,
@@ -599,5 +766,71 @@ mod tests {
         assert_eq!(parsed.headers[0].custom_name.as_deref(), Some("AIO Pump"));
         assert_eq!(parsed.headers[0].led_count, 512);
         assert_eq!(parsed.headers[0].channel_order, ChannelOrder::Brg);
+    }
+
+    #[test]
+    fn color_slots_stay_in_sync_with_mode_palettes_and_hardware_output() {
+        let green = Rgb::new(0x00, 0xFF, 0x00);
+        let red = Rgb::new(0xFF, 0x20, 0x20);
+        let peach = Rgb::new(0xFF, 0xD6, 0x99);
+        let cyan = Rgb::new(0x00, 0xD4, 0xFF);
+        let purple = Rgb::new(0xA0, 0x30, 0xFF);
+
+        // Reproduce the exact stale config state: music_sync has custom colors while
+        // config.color/secondary_color hold older peach/tan values.
+        let mut cfg = AppConfig {
+            color: peach,
+            secondary_color: Rgb::new(0xD4, 0xB5, 0x86),
+            two_color_mode: true,
+            mode: HardwareMode::MusicSync,
+            mode_palettes: vec![
+                ModePalette {
+                    mode: HardwareMode::Static,
+                    colors: vec![peach],
+                },
+                ModePalette {
+                    mode: HardwareMode::MusicSync,
+                    colors: vec![green, red],
+                },
+            ],
+            ..AppConfig::default()
+        };
+
+        // Color 1 & Color 2 pills MUST reflect active_mode_colors(), never stale config.color.
+        assert_eq!(cfg.active_slot_color(0), green);
+        assert_eq!(cfg.active_slot_color(1), red);
+        assert_eq!(cfg.active_mode_colors(), vec![green, red]);
+        assert_eq!(cfg.to_apply_request(false).color, green);
+
+        // Editing Color 1 from Lighting or Settings must update both config.color and mode_palettes[MusicSync].
+        cfg.set_active_slot_color(0, cyan);
+        assert_eq!(cfg.color, cyan);
+        assert_eq!(cfg.active_slot_color(0), cyan);
+        assert_eq!(cfg.active_mode_colors(), vec![cyan, red]);
+
+        // Editing Mode Colors swatch 1 in MusicSync must mirror back to secondary_color and Color 2 pill.
+        cfg.set_mode_color_at(HardwareMode::MusicSync, 1, purple);
+        assert_eq!(cfg.secondary_color, purple);
+        assert_eq!(cfg.active_slot_color(1), purple);
+        assert_eq!(cfg.active_mode_colors(), vec![cyan, purple]);
+
+        // Switching to Static (which had a 1-color legacy palette) while two_color_mode=true
+        // must honor Color 2 in both active_mode_colors() and Static fan ring output.
+        cfg.mode = HardwareMode::Static;
+        assert_eq!(cfg.active_slot_color(0), peach);
+        assert_eq!(cfg.active_slot_color(1), purple);
+        assert_eq!(cfg.active_mode_colors(), vec![peach, purple]);
+        assert!(!cfg.to_apply_request(false).fan_led_colors.is_empty());
+
+        // Editing Color 2 in Static expands the 1-color custom palette to 2 colors.
+        cfg.set_active_slot_color(1, red);
+        assert_eq!(cfg.active_slot_color(1), red);
+        assert_eq!(cfg.active_mode_colors(), vec![peach, red]);
+
+        // Removing swatch 1 drops back to 1 color and turns off two_color_mode cleanly.
+        assert!(cfg.remove_mode_color_at(HardwareMode::Static, 1));
+        assert!(!cfg.two_color_mode);
+        assert_eq!(cfg.active_mode_colors(), vec![peach]);
+        assert_eq!(cfg.active_slot_color(0), peach);
     }
 }

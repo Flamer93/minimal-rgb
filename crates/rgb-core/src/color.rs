@@ -135,6 +135,23 @@ impl Rgb {
             }
         }
     }
+
+    /// Sample a cyclic palette with smoothstep easing so each chosen color stays rich and distinct
+    /// across its arc on a fan ring while still gliding seamlessly during rotation.
+    pub fn sample_palette_fan(colors: &[Self], phase: f32) -> Self {
+        match colors.len() {
+            0 => Self::WHITE,
+            1 => colors[0],
+            n => {
+                let p = phase.rem_euclid(1.0) * n as f32;
+                let idx = (p.floor() as usize) % n;
+                let next = (idx + 1) % n;
+                let frac = (p - p.floor()).clamp(0.0, 1.0);
+                let eased = frac * frac * (3.0 - 2.0 * frac);
+                colors[idx].lerp(colors[next], eased)
+            }
+        }
+    }
 }
 
 fn scale_channel(val: u8, factor: f64) -> u8 {
@@ -314,5 +331,21 @@ mod tests {
             assert!((i16::from(rgb.g) - i16::from(back.g)).abs() <= 1);
             assert!((i16::from(rgb.b) - i16::from(back.b)).abs() <= 1);
         }
+    }
+
+    #[test]
+    fn colorref_uses_win32_bbggrr_order_and_roundtrips() {
+        let c = Rgb::new(0x18, 0xD8, 0x58);
+        assert_eq!(c.to_colorref(), 0x0058_D818);
+        assert_eq!(Rgb::from_colorref(c.to_colorref()), c);
+
+        let peach = Rgb::new(0xFF, 0xD6, 0x99);
+        assert_eq!(peach.to_colorref(), 0x0099_D6FF);
+        assert_eq!(Rgb::from_colorref(0x0099_D6FF), peach);
+
+        let red = Rgb::new(0xFF, 0x00, 0x00);
+        assert_eq!(red.to_colorref(), 0x0000_00FF);
+        let blue = Rgb::new(0x00, 0x00, 0xFF);
+        assert_eq!(blue.to_colorref(), 0x00FF_0000);
     }
 }

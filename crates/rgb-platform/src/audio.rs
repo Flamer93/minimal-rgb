@@ -296,9 +296,15 @@ impl WasapiLoopback {
         }
     }
 
-    /// Drain all pending loopback packets and update the smoothed energy envelope.
+    /// Drain all pending loopback packets and update the smoothed energy envelope at 1.0x gain.
     /// Returns `Err` if the audio device was invalidated (e.g. default device changed).
     pub fn poll_energy(&mut self) -> Result<AudioEnergy, i32> {
+        self.poll_energy_with_gain(1.0)
+    }
+
+    /// Drain all pending loopback packets and update the smoothed energy envelope with an explicit
+    /// amplifier gain multiplier (`0.25..=5.0`, where `1.0` is unity gain).
+    pub fn poll_energy_with_gain(&mut self, gain: f32) -> Result<AudioEnergy, i32> {
         let mut sum_sq = 0.0f64;
         let mut bass_sq = 0.0f64;
         let mut total_frames = 0usize;
@@ -364,27 +370,36 @@ impl WasapiLoopback {
             (0.0, 0.0)
         };
 
-        Ok(self.step_envelope(raw_rms, raw_bass))
+        Ok(self.step_envelope(raw_rms, raw_bass, gain))
     }
 
-    fn step_envelope(&mut self, raw_rms: f32, raw_bass: f32) -> AudioEnergy {
-        // Auto-gain peak tracker: rises quickly on loud music, slowly relaxes on quiet tracks,
-        // with a sensible noise floor so silence never amplifies background hiss.
+    fn step_envelope(&mut self, raw_rms: f32, raw_bass: f32, gain: f32) -> AudioEnergy {
+        let g = gain.clamp(0.25, 5.0);
+
+        // Auto-gain peak tracker tracks the un-amplified raw audio so the Music Sync Amplifier
+        // genuinely boosts quiet tracks or tames loud tracks without auto-gain fighting it.
         if raw_rms > self.auto_gain_peak {
             self.auto_gain_peak = self.auto_gain_peak * 0.75 + raw_rms * 0.25;
         } else {
             self.auto_gain_peak = (self.auto_gain_peak * 0.992).max(0.14);
         }
 
-        let norm_level = if raw_rms < 0.0025 {
+        // Scale the noise floor inversely with gain while still rejecting true digital silence.
+        let noise_floor = (0.0025 / g).clamp(0.0004, 0.003);
+
+        let norm_level = if raw_rms < noise_floor {
             0.0
         } else {
-            (raw_rms / self.auto_gain_peak).clamp(0.0, 1.0).powf(0.75)
+            ((raw_rms / self.auto_gain_peak) * g)
+                .clamp(0.0, 1.0)
+                .powf(0.75)
         };
-        let norm_bass = if raw_bass < 0.0025 {
+        let norm_bass = if raw_bass < noise_floor {
             0.0
         } else {
-            (raw_bass / (self.auto_gain_peak * 0.85)).clamp(0.0, 1.0).powf(0.8)
+            ((raw_bass / (self.auto_gain_peak * 0.85)) * g)
+                .clamp(0.0, 1.0)
+                .powf(0.8)
         };
 
         let prev_bass = self.env_bass;
@@ -396,7 +411,7 @@ impl WasapiLoopback {
         self.env_level += level_alpha * (norm_level - self.env_level);
         self.env_bass += bass_alpha * (norm_bass - self.env_bass);
 
-        let beat = ((self.env_bass - prev_bass) * 3.0).clamp(0.0, 1.0);
+        let beat = ((self.env_bass - prev_bass) * 3.0 * g.sqrt()).clamp(0.0, 1.0);
 
         AudioEnergy {
             level: self.env_level.clamp(0.0, 1.0),
@@ -547,6 +562,47 @@ mod tests {
         );
         assert_eq!(loud.3, 80); // capped at user's brightness
         assert!(loud.0 > 220.0); // subtle hue accent on bass beat
+    }
+
+    #[test]
+    fn music_gain_amplifies_quiet_signal_and_keeps_silence_gated() {
+        let mut a = WasapiLoopback {
+            com_owned: false,
+            audio_client: null_mut(),
+            capture_client: null_mut(),
+            channels: 2,
+            sample_rate: 48_000.0,
+            sample_kind: SampleKind::Float32,
+            lp_state: 0.0,
+            env_level: 0.0,
+            env_bass: 0.0,
+            auto_gain_peak: 0.18,
+        };
+        let mut b = WasapiLoopback {
+            com_owned: false,
+            audio_client: null_mut(),
+            capture_client: null_mut(),
+            channels: 2,
+            sample_rate: 48_000.0,
+            sample_kind: SampleKind::Float32,
+            lp_state: 0.0,
+            env_level: 0.0,
+            env_bass: 0.0,
+            auto_gain_peak: 0.18,
+        };
+
+        // True silence stays 0.0 even at maximum 5.0x gain.
+        let silent = b.step_envelope(0.0, 0.0, 5.0);
+        assert_eq!(silent.level, 0.0);
+        assert_eq!(silent.bass, 0.0);
+        assert_eq!(silent.beat, 0.0);
+
+        // Quiet audio responds dramatically stronger at 3.5x gain than 1.0x gain.
+        let e1 = a.step_envelope(0.02, 0.015, 1.0);
+        let e3 = b.step_envelope(0.02, 0.015, 3.5);
+        assert!(e3.level > e1.level * 1.8);
+        assert!(e3.bass > e1.bass * 1.8);
+        assert!(e3.beat > e1.beat);
     }
 
     #[test]

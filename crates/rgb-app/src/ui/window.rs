@@ -5,7 +5,8 @@ use core::ptr::{null, null_mut};
 use rgb_core::{
     evaluate_effect_frame, evaluate_music_palette_frame, mode_uses_software_engine, AppConfig,
     ChannelOrder, Controller, ControllerInfo, DetectedController, HardwareMode, HeaderConfig,
-    HeaderKind, Hsv, Rgb, ThemePreference, CUSTOM_COLOR_SLOTS, MAX_MODE_COLORS, PRESET_SWATCHES,
+    HeaderKind, Hsv, Rgb, ThemePreference, CUSTOM_COLOR_SLOTS, MAX_LEDS_PER_FAN, MAX_MODE_COLORS,
+    MAX_MUSIC_GAIN, MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN, PRESET_SWATCHES,
 };
 use rgb_drivers::{
     apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, GpuDeviceInfo,
@@ -76,7 +77,7 @@ const APP_ICON_RES_ID: usize = 1;
 const TRAY_ICON_UID: u32 = 1;
 
 const BASE_WIDTH: i32 = 480;
-const BASE_HEIGHT: i32 = 708;
+const BASE_HEIGHT: i32 = 752;
 const ROW_HEIGHT_HEADER: i32 = 40;
 
 const TIMER_DEBOUNCE_PREVIEW: usize = 1;
@@ -93,6 +94,7 @@ const ID_SAVE_CUSTOM_BTN: i32 = 105;
 const ID_BRIGHT_SLIDER: i32 = 106;
 const ID_POWER_BTN: i32 = 108;
 const ID_APPLY_SAVE_BTN: i32 = 109;
+const ID_LIGHT_MUSIC_GAIN_SLIDER: i32 = 110;
 
 // Control IDs — Headers tab
 const ID_HDR_RESET_BTN: i32 = 201;
@@ -114,6 +116,8 @@ const ID_THEME_COMBO: i32 = 607;
 const ID_SET_TWO_COLOR_CHK: i32 = 608;
 const ID_SET_MODE_ADD_BTN: i32 = 609;
 const ID_SET_MODE_RESET_BTN: i32 = 610;
+const ID_SET_FAN_LEDS_EDIT: i32 = 611;
+const ID_SET_MUSIC_GAIN_SLIDER: i32 = 612;
 
 // Tray popup menu command IDs
 const ID_TRAY_OPEN: usize = 9001;
@@ -155,6 +159,8 @@ struct EffectSnapshot {
     mode: HardwareMode,
     palette: Vec<Rgb>,
     brightness: u8,
+    leds_per_fan: u16,
+    music_gain: u16,
     headers: Vec<HeaderConfig>,
     controller: Option<DetectedController>,
     gpu: Option<GpuDeviceInfo>,
@@ -187,14 +193,17 @@ impl EffectEngine {
             let mut last_sent: Option<(Rgb, u8, Vec<Rgb>)> = None;
             let mut frame_idx: u64 = 0;
             let started = Instant::now();
-            let mut beat_step: usize = 0;
-            let mut last_beat = Instant::now();
+            let mut last_tick = Instant::now();
+            let mut rot_phase: f32 = 0.0;
 
             while run_flag.load(Ordering::Relaxed) {
                 let snap = match snap_ref.lock() {
                     Ok(g) => g.clone(),
                     Err(_) => break,
                 };
+                let now = Instant::now();
+                let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.0, 0.25);
+                last_tick = now;
 
                 let frame = if snap.mode == HardwareMode::MusicSync {
                     if loopback.is_none() {
@@ -220,7 +229,8 @@ impl EffectEngine {
                         }
                     }
 
-                    let energy = match loopback.as_mut().unwrap().poll_energy() {
+                    let gain = (snap.music_gain.clamp(MIN_MUSIC_GAIN, MAX_MUSIC_GAIN) as f32) / 100.0;
+                    let energy = match loopback.as_mut().unwrap().poll_energy_with_gain(gain) {
                         Ok(e) => e,
                         Err(_) => {
                             loopback = None;
@@ -234,10 +244,9 @@ impl EffectEngine {
                         .round() as u8;
                     lvl_ref.store(meter, Ordering::Relaxed);
 
-                    if energy.beat > 0.32 && last_beat.elapsed() >= Duration::from_millis(280) {
-                        beat_step = beat_step.wrapping_add(1);
-                        last_beat = Instant::now();
-                    }
+                    // Rotate dual/multi-color fan ring smoothly and accelerate on bass & beat hits.
+                    rot_phase = (rot_phase + dt * (0.20 + energy.bass * 0.45 + energy.beat * 0.90))
+                        .rem_euclid(1.0);
 
                     evaluate_music_palette_frame(
                         &snap.palette,
@@ -245,8 +254,8 @@ impl EffectEngine {
                         energy.level,
                         energy.bass,
                         energy.beat,
-                        beat_step,
-                        11,
+                        rot_phase,
+                        snap.leds_per_fan as usize,
                     )
                 } else {
                     if loopback.is_some() {
@@ -258,19 +267,19 @@ impl EffectEngine {
                         &snap.palette,
                         started.elapsed().as_secs_f32(),
                         snap.brightness,
-                        11,
+                        snap.leds_per_fan as usize,
                     )
                 };
 
                 let changed = match last_sent {
                     None => true,
-                    Some((pr, pb, ref pz)) => {
+                    Some((pr, pb, ref pf)) => {
                         pr.r.abs_diff(frame.primary_color.r) >= 2
                             || pr.g.abs_diff(frame.primary_color.g) >= 2
                             || pr.b.abs_diff(frame.primary_color.b) >= 2
                             || pb.abs_diff(frame.brightness) >= 2
-                            || pz.len() != frame.zone_colors.len()
-                            || pz.iter().zip(frame.zone_colors.iter()).any(|(a, b)| {
+                            || pf.len() != frame.fan_led_colors.len()
+                            || pf.iter().zip(frame.fan_led_colors.iter()).any(|(a, b)| {
                                 a.r.abs_diff(b.r) >= 2
                                     || a.g.abs_diff(b.g) >= 2
                                     || a.b.abs_diff(b.b) >= 2
@@ -282,7 +291,7 @@ impl EffectEngine {
                     last_sent = Some((
                         frame.primary_color,
                         frame.brightness,
-                        frame.zone_colors.clone(),
+                        frame.fan_led_colors.clone(),
                     ));
                     // Throttle GPU I2C to every 2nd animated frame (~10 Hz) while board runs ~20 Hz.
                     let send_gpu_this_frame = snap.sync_gpu && (frame_idx % 2 == 0);
@@ -296,6 +305,7 @@ impl EffectEngine {
                         save_to_flash: false,
                         headers: snap.headers,
                         zone_colors: frame.zone_colors,
+                        fan_led_colors: frame.fan_led_colors,
                         smooth_rgb_scaling: true,
                     };
                     let _ = worker_tx.send(WorkerJob {
@@ -365,6 +375,7 @@ struct AppState {
     active_color_slot: u8,
     updating_color_inputs: bool,
     updating_header_names: bool,
+    updating_fan_leds: bool,
 
     use_mock: bool,
     controller: Option<DetectedController>,
@@ -397,6 +408,7 @@ struct AppState {
     preset_rects: [RECT; 8],
     custom_rects: [RECT; CUSTOM_COLOR_SLOTS],
     brightness_row_rect: RECT,
+    music_gain_row_rect: RECT,
     mode_pill_rect: RECT,
     status_bar_rect: RECT,
     conflict_rect: RECT,
@@ -406,9 +418,8 @@ struct AppState {
     set_card_bg_rect: RECT,
     set_card_gpu_rect: RECT,
     set_card_app_rect: RECT,
-    set_c1_rect: RECT,
-    set_c2_rect: RECT,
     set_mode_swatch_rects: [RECT; MAX_MODE_COLORS],
+    set_music_gain_row_rect: RECT,
 
     // Lighting child controls
     hex_edit: HWND,
@@ -417,6 +428,7 @@ struct AppState {
     b_edit: HWND,
     save_custom_btn: HWND,
     bright_slider: HWND,
+    light_music_gain_slider: HWND,
     power_btn: HWND,
     apply_save_btn: HWND,
 
@@ -428,8 +440,10 @@ struct AppState {
     // Settings child controls
     mode_combo: HWND,
     set_two_color_chk: HWND,
+    set_fan_leds_edit: HWND,
     set_mode_add_btn: HWND,
     set_mode_reset_btn: HWND,
+    set_music_gain_slider: HWND,
     theme_combo: HWND,
     set_bg_chk: HWND,
     set_startup_chk: HWND,
@@ -477,7 +491,7 @@ impl AppState {
             }
         }
 
-        let hsv = config.color.to_hsv();
+        let hsv = config.active_slot_color(0).to_hsv();
 
         let (tx, rx) = mpsc::channel::<WorkerJob>();
         thread::spawn(move || {
@@ -587,6 +601,7 @@ impl AppState {
             active_color_slot: 0,
             updating_color_inputs: false,
             updating_header_names: false,
+            updating_fan_leds: false,
             use_mock,
             controller,
             controller_info,
@@ -614,6 +629,7 @@ impl AppState {
             preset_rects: [zero_rect(); 8],
             custom_rects: [zero_rect(); CUSTOM_COLOR_SLOTS],
             brightness_row_rect: zero_rect(),
+            music_gain_row_rect: zero_rect(),
             mode_pill_rect: zero_rect(),
             status_bar_rect: zero_rect(),
             conflict_rect: zero_rect(),
@@ -621,15 +637,15 @@ impl AppState {
             set_card_bg_rect: zero_rect(),
             set_card_gpu_rect: zero_rect(),
             set_card_app_rect: zero_rect(),
-            set_c1_rect: zero_rect(),
-            set_c2_rect: zero_rect(),
             set_mode_swatch_rects: [zero_rect(); MAX_MODE_COLORS],
+            set_music_gain_row_rect: zero_rect(),
             hex_edit: null_mut(),
             r_edit: null_mut(),
             g_edit: null_mut(),
             b_edit: null_mut(),
             save_custom_btn: null_mut(),
             bright_slider: null_mut(),
+            light_music_gain_slider: null_mut(),
             power_btn: null_mut(),
             apply_save_btn: null_mut(),
             hdr_reset_btn: null_mut(),
@@ -637,8 +653,10 @@ impl AppState {
             header_rows: Vec::new(),
             mode_combo: null_mut(),
             set_two_color_chk: null_mut(),
+            set_fan_leds_edit: null_mut(),
             set_mode_add_btn: null_mut(),
             set_mode_reset_btn: null_mut(),
+            set_music_gain_slider: null_mut(),
             theme_combo: null_mut(),
             set_bg_chk: null_mut(),
             set_startup_chk: null_mut(),
@@ -804,30 +822,21 @@ impl AppState {
     }
 
     fn editing_color(&self) -> Rgb {
-        if self.config.two_color_mode && self.active_color_slot == 1 {
-            self.config.secondary_color
+        let slot = if self.config.two_color_mode && self.active_color_slot == 1 {
+            1
         } else {
-            self.config.color
-        }
+            0
+        };
+        self.config.active_slot_color(slot)
     }
 
     fn set_editing_color(&mut self, c: Rgb) {
-        let idx = if self.config.two_color_mode && self.active_color_slot == 1 {
-            self.config.secondary_color = c;
-            1usize
+        let slot = if self.config.two_color_mode && self.active_color_slot == 1 {
+            1
         } else {
-            self.config.color = c;
-            0usize
+            0
         };
-        if self.config.mode == HardwareMode::Static
-            && self.config.has_custom_mode_colors(HardwareMode::Static)
-        {
-            let mut pal = self.config.colors_for_mode(HardwareMode::Static);
-            if idx < pal.len() {
-                pal[idx] = c;
-                self.config.set_mode_colors(HardwareMode::Static, pal);
-            }
-        }
+        self.config.set_active_slot_color(slot, c);
     }
 
     fn select_color_slot(&mut self, hwnd: HWND, slot: u8) {
@@ -845,18 +854,20 @@ impl AppState {
 
     fn tray_tooltip_text(&self) -> String {
         if self.config.power_on {
+            let c1 = self.config.active_slot_color(0);
             if self.config.two_color_mode {
+                let c2 = self.config.active_slot_color(1);
                 format!(
                     "Minimal RGB — {} + {} ({}% · {})",
-                    self.config.color.to_hex(),
-                    self.config.secondary_color.to_hex(),
+                    c1.to_hex(),
+                    c2.to_hex(),
                     self.config.brightness,
                     self.config.mode.display_name()
                 )
             } else {
                 format!(
                     "Minimal RGB — {} ({}% · {})",
-                    self.config.color.to_hex(),
+                    c1.to_hex(),
                     self.config.brightness,
                     self.config.mode.display_name()
                 )
@@ -872,6 +883,8 @@ impl AppState {
             mode: self.config.mode,
             palette: self.config.active_mode_colors(),
             brightness: self.config.brightness,
+            leds_per_fan: self.config.leds_per_fan,
+            music_gain: self.config.music_gain,
             headers: self.config.headers.clone(),
             controller: self.controller.clone(),
             gpu: self.gpu.clone(),
@@ -1053,6 +1066,16 @@ impl AppState {
                     ShowWindow(h, show_light);
                 }
             }
+            if !self.light_music_gain_slider.is_null() {
+                let show_gain = if self.active_tab == ActiveTab::Lighting
+                    && self.config.mode == HardwareMode::MusicSync
+                {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                };
+                ShowWindow(self.light_music_gain_slider, show_gain);
+            }
 
             for h in [self.hdr_reset_btn, self.hdr_reset_names_btn] {
                 if !h.is_null() {
@@ -1073,8 +1096,10 @@ impl AppState {
             for h in [
                 self.mode_combo,
                 self.set_two_color_chk,
+                self.set_fan_leds_edit,
                 self.set_mode_add_btn,
                 self.set_mode_reset_btn,
+                self.set_music_gain_slider,
                 self.theme_combo,
                 self.set_bg_chk,
                 self.set_startup_chk,
@@ -1148,10 +1173,11 @@ impl AppState {
             self.slot2_pill_rect = zero_rect();
         }
 
-        let sv_h = if self.config.two_color_mode {
-            self.s(196)
-        } else {
-            self.s(226)
+        let is_music_mode = self.config.mode == HardwareMode::MusicSync;
+        let sv_h = match (self.config.two_color_mode, is_music_mode) {
+            (true, true) => self.s(184),
+            (true, false) | (false, true) => self.s(202),
+            (false, false) => self.s(226),
         };
         self.sv_rect = RECT {
             left: pad,
@@ -1259,7 +1285,30 @@ impl AppState {
                 1,
             );
         }
-        y += self.s(36);
+        y += self.s(34);
+
+        // Live Music Sync Amplifier slider (shown directly on Lighting tab when Music Sync is active)
+        if is_music_mode {
+            self.music_gain_row_rect = RECT {
+                left: pad,
+                top: y,
+                right: pad + inner_w,
+                bottom: y + self.s(26),
+            };
+            unsafe {
+                MoveWindow(
+                    self.light_music_gain_slider,
+                    pad + lbl_w,
+                    y,
+                    inner_w - lbl_w - pct_w,
+                    self.s(26),
+                    1,
+                );
+            }
+            y += self.s(34);
+        } else {
+            self.music_gain_row_rect = zero_rect();
+        }
 
         // Active Mode readout pill (click to open Settings) + Lights On/Off button
         let power_w = self.s(102);
@@ -1378,8 +1427,8 @@ impl AppState {
         // ==================== TAB 3: SETTINGS ====================
         let mut sy = content_y;
 
-        // Card 1: Lighting Mode & Colors (Mode selector + 2-color toggle + Per-mode palette + Theme)
-        let card0_h = self.s(188);
+        // Card 1: Lighting Mode & Colors (Mode + 2-color + Mode Colors + LEDs/fan + Music Amp + Theme)
+        let card0_h = self.s(202);
         self.set_card_appear_rect = RECT {
             left: pad,
             top: sy,
@@ -1388,42 +1437,17 @@ impl AppState {
         };
         let combo_x = pad + self.s(120);
         let combo_w = inner_w - self.s(134);
+        let two_w = self.s(118);
+        let two_x = pad + inner_w - self.s(14) - two_w;
+        let mode_combo_w = (two_x - combo_x - self.s(10)).max(self.s(140));
         unsafe {
-            MoveWindow(self.mode_combo, combo_x, sy + self.s(32), combo_w, self.s(220), 1);
+            // Row 1: Lighting Mode [ dropdown ]  [x] Use 2 colors
+            MoveWindow(self.mode_combo, combo_x, sy + self.s(32), mode_combo_w, self.s(220), 1);
+            MoveWindow(self.set_two_color_chk, two_x, sy + self.s(32), two_w, self.s(24), 1);
         }
 
-        // Row 2: [x] Use 2 colors   [● Color 1] [● Color 2]
-        let two_row_y = sy + self.s(64);
-        let c_pill_w = self.s(86);
-        let c_pill_h = self.s(24);
-        let c_pill_gap = self.s(6);
-        let c2_left = pad + inner_w - self.s(14) - c_pill_w;
-        let c1_left = c2_left - c_pill_gap - c_pill_w;
-        self.set_c1_rect = RECT {
-            left: c1_left,
-            top: two_row_y,
-            right: c1_left + c_pill_w,
-            bottom: two_row_y + c_pill_h,
-        };
-        self.set_c2_rect = RECT {
-            left: c2_left,
-            top: two_row_y,
-            right: c2_left + c_pill_w,
-            bottom: two_row_y + c_pill_h,
-        };
-        unsafe {
-            MoveWindow(
-                self.set_two_color_chk,
-                pad + self.s(14),
-                two_row_y,
-                (c1_left - (pad + self.s(18))).max(self.s(120)),
-                c_pill_h,
-                1,
-            );
-        }
-
-        // Row 3: Mode Colors: [sw0][sw1][sw2][sw3][sw4][sw5]  [+ Add] [Reset]
-        let pal_y = sy + self.s(96);
+        // Row 2: Mode Colors: [sw0][sw1][sw2][sw3][sw4][sw5]  [+ Add] [Reset]
+        let pal_y = sy + self.s(64);
         let pal_sw_sz = self.s(24);
         let pal_sw_gap = self.s(6);
         let pal_start_x = pad + self.s(106);
@@ -1445,14 +1469,47 @@ impl AppState {
             MoveWindow(self.set_mode_reset_btn, reset_x, pal_y, reset_w, pal_sw_sz, 1);
         }
 
+        // Row 3: LEDs per fan [ 12 ]  (combines & rotates colors on each individual fan)
+        let fan_y = sy + self.s(112);
+        unsafe {
+            MoveWindow(
+                self.set_fan_leds_edit,
+                pad + self.s(106),
+                fan_y,
+                self.s(54),
+                self.s(24),
+                1,
+            );
+        }
+
+        // Row 4: Music Sync Amplifier slider
+        let amp_y = sy + self.s(142);
+        let amp_val_w = self.s(44);
+        self.set_music_gain_row_rect = RECT {
+            left: pad + self.s(14),
+            top: amp_y,
+            right: pad + inner_w - self.s(14),
+            bottom: amp_y + self.s(24),
+        };
+        unsafe {
+            MoveWindow(
+                self.set_music_gain_slider,
+                pad + self.s(106),
+                amp_y,
+                (inner_w - self.s(120) - amp_val_w).max(self.s(120)),
+                self.s(24),
+                1,
+            );
+        }
+
         // Row 5: App Theme dropdown
         unsafe {
-            MoveWindow(self.theme_combo, combo_x, sy + self.s(150), combo_w, self.s(140), 1);
+            MoveWindow(self.theme_combo, combo_x, sy + self.s(170), combo_w, self.s(140), 1);
         }
         sy += card0_h + self.s(8);
 
         // Card 2: System Tray & Startup
-        let card1_h = self.s(86);
+        let card1_h = self.s(82);
         self.set_card_bg_rect = RECT {
             left: pad,
             top: sy,
@@ -1463,7 +1520,7 @@ impl AppState {
             MoveWindow(
                 self.set_bg_chk,
                 pad + self.s(14),
-                sy + self.s(30),
+                sy + self.s(28),
                 inner_w - self.s(28),
                 self.s(24),
                 1,
@@ -1471,7 +1528,7 @@ impl AppState {
             MoveWindow(
                 self.set_startup_chk,
                 pad + self.s(14),
-                sy + self.s(56),
+                sy + self.s(54),
                 inner_w - self.s(28),
                 self.s(24),
                 1,
@@ -1480,7 +1537,7 @@ impl AppState {
         sy += card1_h + self.s(8);
 
         // Card 3: GPU RGB Sync
-        let card2_h = self.s(82);
+        let card2_h = self.s(76);
         self.set_card_gpu_rect = RECT {
             left: pad,
             top: sy,
@@ -1492,7 +1549,7 @@ impl AppState {
             MoveWindow(
                 self.set_gpu_chk,
                 pad + self.s(14),
-                sy + self.s(30),
+                sy + self.s(28),
                 inner_w - rescan_w - self.s(36),
                 self.s(24),
                 1,
@@ -1500,7 +1557,7 @@ impl AppState {
             MoveWindow(
                 self.set_rescan_btn,
                 pad + inner_w - rescan_w - self.s(12),
-                sy + self.s(28),
+                sy + self.s(26),
                 rescan_w,
                 self.s(26),
                 1,
@@ -1509,7 +1566,7 @@ impl AppState {
         sy += card2_h + self.s(8);
 
         // Card 4: App Integration & Hardware Info
-        let card3_h = self.s(138);
+        let card3_h = self.s(130);
         self.set_card_app_rect = RECT {
             left: pad,
             top: sy,
@@ -1583,6 +1640,7 @@ impl AppState {
             self.hdr_reset_names_btn,
             self.mode_combo,
             self.set_two_color_chk,
+            self.set_fan_leds_edit,
             self.set_mode_add_btn,
             self.set_mode_reset_btn,
             self.theme_combo,
@@ -1898,9 +1956,11 @@ impl AppState {
 
         // Optional 2-color slot selector bar when Use 2 Colors is enabled in Settings
         if self.config.two_color_mode {
+            let c1 = self.config.active_slot_color(0);
+            let c2 = self.config.active_slot_color(1);
             for (slot_idx, rect, label, col) in [
-                (0u8, &self.slot1_pill_rect, "Color 1", self.config.color),
-                (1u8, &self.slot2_pill_rect, "Color 2", self.config.secondary_color),
+                (0u8, &self.slot1_pill_rect, "Color 1", c1),
+                (1u8, &self.slot2_pill_rect, "Color 2", c2),
             ] {
                 let selected = self.active_color_slot == slot_idx;
                 let fill = if selected {
@@ -2161,6 +2221,38 @@ impl AppState {
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
 
+        // Live Music Sync Amplifier row (when Music Sync mode is selected)
+        if self.config.mode == HardwareMode::MusicSync && self.music_gain_row_rect.bottom > self.music_gain_row_rect.top {
+            let amp_lbl = RECT {
+                left: self.music_gain_row_rect.left,
+                top: self.music_gain_row_rect.top,
+                right: self.music_gain_row_rect.left + self.s(82),
+                bottom: self.music_gain_row_rect.bottom,
+            };
+            draw_text(
+                hdc,
+                self.font_regular,
+                self.theme.text,
+                "Music Amp",
+                &amp_lbl,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            let amp_val_rc = RECT {
+                left: self.music_gain_row_rect.right - self.s(44),
+                top: self.music_gain_row_rect.top,
+                right: self.music_gain_row_rect.right,
+                bottom: self.music_gain_row_rect.bottom,
+            };
+            draw_text(
+                hdc,
+                self.font_bold,
+                self.theme.text,
+                &format!("{:.1}x", self.config.music_gain as f32 / 100.0),
+                &amp_val_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+
         // Active Mode readout pill (click to switch to Settings tab!)
         let is_music = self.config.power_on && self.config.mode == HardwareMode::MusicSync;
         draw_rounded_box(
@@ -2200,7 +2292,7 @@ impl AppState {
                     hdc,
                     &fill_rc,
                     self.s(4),
-                    rgb_to_colorref(self.config.color),
+                    rgb_to_colorref(self.config.active_slot_color(0)),
                     self.theme.accent,
                 );
             }
@@ -2317,7 +2409,7 @@ impl AppState {
             let is_custom = cfg_opt.and_then(|c| c.color_override).is_some();
             let c = cfg_opt
                 .and_then(|c| c.color_override)
-                .unwrap_or(self.config.color);
+                .unwrap_or_else(|| self.config.active_slot_color(0));
             draw_rounded_box(
                 hdc,
                 &row.swatch_rect,
@@ -2378,61 +2470,13 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
-        // Color 1 & Color 2 quick picker pills right inside Settings
-        for (rect, label, col, highlighted) in [
-            (&self.set_c1_rect, "Color 1", self.config.color, true),
-            (
-                &self.set_c2_rect,
-                "Color 2",
-                self.config.secondary_color,
-                self.config.two_color_mode,
-            ),
-        ] {
-            draw_rounded_box(
-                hdc,
-                rect,
-                self.s(6),
-                self.theme.surface_alt,
-                if highlighted {
-                    self.theme.accent
-                } else {
-                    self.theme.border
-                },
-            );
-            let sq = self.s(14);
-            let sq_rc = RECT {
-                left: rect.left + self.s(6),
-                top: rect.top + (rect.bottom - rect.top - sq) / 2,
-                right: rect.left + self.s(6) + sq,
-                bottom: rect.top + (rect.bottom - rect.top - sq) / 2 + sq,
-            };
-            draw_rounded_box(hdc, &sq_rc, self.s(4), rgb_to_colorref(col), self.theme.border);
-            let trc = RECT {
-                left: sq_rc.right + self.s(5),
-                top: rect.top,
-                right: rect.right - self.s(4),
-                bottom: rect.bottom,
-            };
-            draw_text(
-                hdc,
-                self.font_small,
-                if highlighted {
-                    self.theme.text
-                } else {
-                    self.theme.muted
-                },
-                label,
-                &trc,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-            );
-        }
-
-        // Row 3: Mode Colors palette swatches for the currently selected Lighting Mode
+        // Row 2: Mode Colors palette swatches for the currently selected Lighting Mode
+        let active_palette = self.config.active_mode_colors();
         let pal_lbl = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(96),
+            top: self.set_card_appear_rect.top + self.s(64),
             right: self.set_card_appear_rect.left + self.s(102),
-            bottom: self.set_card_appear_rect.top + self.s(120),
+            bottom: self.set_card_appear_rect.top + self.s(88),
         };
         draw_text(
             hdc,
@@ -2443,7 +2487,6 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
-        let active_palette = self.config.active_mode_colors();
         for i in 0..MAX_MODE_COLORS {
             let r = self.set_mode_swatch_rects[i];
             if let Some(&c) = active_palette.get(i) {
@@ -2463,9 +2506,9 @@ impl AppState {
 
         let pal_hint_rc = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(124),
+            top: self.set_card_appear_rect.top + self.s(90),
             right: self.set_card_appear_rect.right - self.s(14),
-            bottom: self.set_card_appear_rect.top + self.s(142),
+            bottom: self.set_card_appear_rect.top + self.s(106),
         };
         draw_text(
             hdc,
@@ -2479,11 +2522,71 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
+        // Row 3: LEDs per fan
+        let fan_lbl = RECT {
+            left: lbl_x,
+            top: self.set_card_appear_rect.top + self.s(112),
+            right: self.set_card_appear_rect.left + self.s(102),
+            bottom: self.set_card_appear_rect.top + self.s(136),
+        };
+        draw_text(
+            hdc,
+            self.font_regular,
+            self.theme.text,
+            "LEDs / Fan",
+            &fan_lbl,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let fan_hint = RECT {
+            left: self.set_card_appear_rect.left + self.s(168),
+            top: self.set_card_appear_rect.top + self.s(112),
+            right: self.set_card_appear_rect.right - self.s(14),
+            bottom: self.set_card_appear_rect.top + self.s(136),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            "Combines & rotates colors per fan",
+            &fan_hint,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
+        // Row 4: Music Sync Amplifier slider label + multiplier readout
+        let amp_lbl = RECT {
+            left: lbl_x,
+            top: self.set_music_gain_row_rect.top,
+            right: self.set_card_appear_rect.left + self.s(102),
+            bottom: self.set_music_gain_row_rect.bottom,
+        };
+        draw_text(
+            hdc,
+            self.font_regular,
+            self.theme.text,
+            "Music Amp",
+            &amp_lbl,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let amp_val = RECT {
+            left: self.set_music_gain_row_rect.right - self.s(42),
+            top: self.set_music_gain_row_rect.top,
+            right: self.set_music_gain_row_rect.right,
+            bottom: self.set_music_gain_row_rect.bottom,
+        };
+        draw_text(
+            hdc,
+            self.font_bold,
+            self.theme.text,
+            &format!("{:.1}x", self.config.music_gain as f32 / 100.0),
+            &amp_val,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+
         let theme_lbl = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(150),
+            top: self.set_card_appear_rect.top + self.s(170),
             right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(174),
+            bottom: self.set_card_appear_rect.top + self.s(194),
         };
         draw_text(
             hdc,
@@ -2959,70 +3062,22 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             } else if st.active_tab == ActiveTab::Settings {
-                if pt_in_rect(x, y, &st.set_c1_rect) {
-                    if let Some(picked) = pick_native_color(hwnd, st.config.color, &st.config) {
-                        st.config.color = picked;
-                        if st.active_color_slot == 0 || !st.config.two_color_mode {
-                            st.hsv = picked.to_hsv();
-                            st.sync_color_inputs(null_mut());
-                        }
-                        st.config.power_on = true;
-                        st.sync_power_button();
-                        st.save_config_silent();
-                        InvalidateRect(hwnd, null(), 0);
-                        st.send_apply(hwnd, false);
-                    }
-                    return 0;
-                }
-                if pt_in_rect(x, y, &st.set_c2_rect) {
-                    if let Some(picked) =
-                        pick_native_color(hwnd, st.config.secondary_color, &st.config)
-                    {
-                        st.config.secondary_color = picked;
-                        if !st.config.two_color_mode {
-                            st.config.two_color_mode = true;
-                            SendMessageW(st.set_two_color_chk, BM_SETCHECK, 1, 0);
-                            st.layout_controls(hwnd);
-                        }
-                        if st.active_color_slot == 1 {
-                            st.hsv = picked.to_hsv();
-                            st.sync_color_inputs(null_mut());
-                        }
-                        st.config.power_on = true;
-                        st.sync_power_button();
-                        st.save_config_silent();
-                        InvalidateRect(hwnd, null(), 0);
-                        st.send_apply(hwnd, false);
-                    }
-                    return 0;
-                }
                 for i in 0..MAX_MODE_COLORS {
                     if pt_in_rect(x, y, &st.set_mode_swatch_rects[i]) {
-                        let mut pal = st.config.active_mode_colors();
+                        let pal = st.config.active_mode_colors();
                         let initial = pal.get(i).copied().unwrap_or_else(|| {
                             PRESET_SWATCHES[i % PRESET_SWATCHES.len()].1
                         });
                         if let Some(picked) = pick_native_color(hwnd, initial, &st.config) {
-                            if i < pal.len() {
-                                pal[i] = picked;
-                            } else if pal.len() < MAX_MODE_COLORS {
-                                pal.push(picked);
+                            st.config.set_mode_color_at(st.config.mode, i, picked);
+                            if st.config.active_mode_colors().len() >= 2 && !st.config.two_color_mode
+                            {
+                                st.config.set_two_color_mode(true);
+                                SendMessageW(st.set_two_color_chk, BM_SETCHECK, 1, 0);
+                                st.layout_controls(hwnd);
                             }
-                            if st.config.mode == HardwareMode::Static {
-                                if i == 0 {
-                                    st.config.color = picked;
-                                } else if i == 1 {
-                                    st.config.secondary_color = picked;
-                                    if !st.config.two_color_mode {
-                                        st.config.two_color_mode = true;
-                                        SendMessageW(st.set_two_color_chk, BM_SETCHECK, 1, 0);
-                                        st.layout_controls(hwnd);
-                                    }
-                                }
-                                st.hsv = st.editing_color().to_hsv();
-                                st.sync_color_inputs(null_mut());
-                            }
-                            st.config.set_mode_colors(st.config.mode, pal);
+                            st.hsv = st.editing_color().to_hsv();
+                            st.sync_color_inputs(null_mut());
                             st.config.power_on = true;
                             st.sync_power_button();
                             st.save_config_silent();
@@ -3072,10 +3127,19 @@ unsafe extern "system" fn wnd_proc(
             } else if st.active_tab == ActiveTab::Settings {
                 for i in 0..MAX_MODE_COLORS {
                     if pt_in_rect(x, y, &st.set_mode_swatch_rects[i]) {
-                        let mut pal = st.config.active_mode_colors();
-                        if i < pal.len() && pal.len() > 1 {
-                            pal.remove(i);
-                            st.config.set_mode_colors(st.config.mode, pal);
+                        if st.config.remove_mode_color_at(st.config.mode, i) {
+                            SendMessageW(
+                                st.set_two_color_chk,
+                                BM_SETCHECK,
+                                if st.config.two_color_mode { 1 } else { 0 },
+                                0,
+                            );
+                            if !st.config.two_color_mode {
+                                st.active_color_slot = 0;
+                            }
+                            st.hsv = st.editing_color().to_hsv();
+                            st.sync_color_inputs(null_mut());
+                            st.layout_controls(hwnd);
                             st.save_config_silent();
                             InvalidateRect(hwnd, null(), 0);
                             st.send_apply(hwnd, false);
@@ -3120,13 +3184,31 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_HSCROLL => {
-            if (lparam as HWND) == st.bright_slider {
+            let src = lparam as HWND;
+            if src == st.bright_slider {
                 let pos = SendMessageW(st.bright_slider, TBM_GETPOS, 0, 0) as i32;
                 let clamped = pos.clamp(0, 100) as u8;
                 if clamped != st.config.brightness {
                     st.config.brightness = clamped;
                     InvalidateRect(hwnd, null(), 0);
                     st.schedule_live_preview(hwnd);
+                }
+            } else if src == st.light_music_gain_slider || src == st.set_music_gain_slider {
+                let pos = SendMessageW(src, TBM_GETPOS, 0, 0) as i32;
+                let clamped = pos.clamp(MIN_MUSIC_GAIN as i32, MAX_MUSIC_GAIN as i32) as u16;
+                if clamped != st.config.music_gain {
+                    st.config.music_gain = clamped;
+                    if src != st.light_music_gain_slider && !st.light_music_gain_slider.is_null() {
+                        SendMessageW(st.light_music_gain_slider, TBM_SETPOS, 1, clamped as LPARAM);
+                    }
+                    if src != st.set_music_gain_slider && !st.set_music_gain_slider.is_null() {
+                        SendMessageW(st.set_music_gain_slider, TBM_SETPOS, 1, clamped as LPARAM);
+                    }
+                    st.save_config_silent();
+                    InvalidateRect(hwnd, null(), 0);
+                    if st.needs_effect_engine() {
+                        st.sync_effect_engine(hwnd);
+                    }
                 }
             }
             0
@@ -3162,10 +3244,11 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
     let hinst = GetModuleHandleW(null());
 
     // ==================== Lighting Tab Controls ====================
+    let init_col = st.config.active_slot_color(0);
     st.hex_edit = CreateWindowExW(
         0,
         to_wide("EDIT").as_ptr(),
-        to_wide(&st.config.color.to_hex()).as_ptr(),
+        to_wide(&init_col.to_hex()).as_ptr(),
         WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
         0,
         0,
@@ -3193,9 +3276,9 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
             null(),
         )
     };
-    st.r_edit = make_rgb_edit(st.config.color.r, ID_R_EDIT);
-    st.g_edit = make_rgb_edit(st.config.color.g, ID_G_EDIT);
-    st.b_edit = make_rgb_edit(st.config.color.b, ID_B_EDIT);
+    st.r_edit = make_rgb_edit(init_col.r, ID_R_EDIT);
+    st.g_edit = make_rgb_edit(init_col.g, ID_G_EDIT);
+    st.b_edit = make_rgb_edit(init_col.b, ID_B_EDIT);
 
     st.save_custom_btn = CreateWindowExW(
         0,
@@ -3232,6 +3315,34 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         TBM_SETPOS,
         1,
         st.config.brightness as LPARAM,
+    );
+
+    st.light_music_gain_slider = CreateWindowExW(
+        0,
+        TRACKBAR_CLASSW,
+        null(),
+        WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+        0,
+        0,
+        200,
+        26,
+        hwnd,
+        ID_LIGHT_MUSIC_GAIN_SLIDER as _,
+        hinst,
+        null(),
+    );
+    let gain_range = ((MAX_MUSIC_GAIN as usize) << 16) | (MIN_MUSIC_GAIN as usize);
+    SendMessageW(
+        st.light_music_gain_slider,
+        TBM_SETRANGE,
+        1,
+        gain_range as LPARAM,
+    );
+    SendMessageW(
+        st.light_music_gain_slider,
+        TBM_SETPOS,
+        1,
+        st.config.music_gain as LPARAM,
     );
 
     st.power_btn = CreateWindowExW(
@@ -3451,6 +3562,21 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
     );
 
+    st.set_fan_leds_edit = CreateWindowExW(
+        0,
+        to_wide("EDIT").as_ptr(),
+        to_wide(&st.config.leds_per_fan.to_string()).as_ptr(),
+        WS_CHILD | WS_BORDER | WS_TABSTOP | ES_NUMBER as u32,
+        0,
+        0,
+        54,
+        24,
+        hwnd,
+        ID_SET_FAN_LEDS_EDIT as _,
+        hinst,
+        null(),
+    );
+
     st.set_mode_add_btn = CreateWindowExW(
         0,
         to_wide("BUTTON").as_ptr(),
@@ -3479,6 +3605,34 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         ID_SET_MODE_RESET_BTN as _,
         hinst,
         null(),
+    );
+
+    st.set_music_gain_slider = CreateWindowExW(
+        0,
+        TRACKBAR_CLASSW,
+        null(),
+        WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+        0,
+        0,
+        200,
+        24,
+        hwnd,
+        ID_SET_MUSIC_GAIN_SLIDER as _,
+        hinst,
+        null(),
+    );
+    let set_gain_range = ((MAX_MUSIC_GAIN as usize) << 16) | (MIN_MUSIC_GAIN as usize);
+    SendMessageW(
+        st.set_music_gain_slider,
+        TBM_SETRANGE,
+        1,
+        set_gain_range as LPARAM,
+    );
+    SendMessageW(
+        st.set_music_gain_slider,
+        TBM_SETPOS,
+        1,
+        st.config.music_gain as LPARAM,
     );
 
     st.theme_combo = CreateWindowExW(
@@ -3680,41 +3834,65 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             if let Some(&mode) = st.controller_info.supported_modes.get(sel) {
                 st.config.mode = mode;
                 st.config.power_on = true;
+                st.hsv = st.editing_color().to_hsv();
+                st.sync_color_inputs(null_mut());
                 st.sync_power_button();
+                st.layout_controls(hwnd);
+                st.sync_tab_visibility();
                 st.save_config_silent();
                 InvalidateRect(hwnd, null(), 0);
                 st.send_apply(hwnd, false);
             }
         }
+        ID_SET_FAN_LEDS_EDIT if code == EN_CHANGE && !st.updating_fan_leds => {
+            if let Ok(val) = read_window_text(st.set_fan_leds_edit).trim().parse::<u16>() {
+                let clamped = val.clamp(MIN_LEDS_PER_FAN, MAX_LEDS_PER_FAN);
+                if clamped != st.config.leds_per_fan {
+                    st.config.leds_per_fan = clamped;
+                    st.save_config_silent();
+                    st.send_apply(hwnd, false);
+                }
+            }
+        }
         ID_SET_TWO_COLOR_CHK => {
-            let checked = SendMessageW(st.set_two_color_chk, BM_GETCHECK, 0, 0) != 0;
-            st.config.two_color_mode = checked;
+            let checked = SendMessageW(st.set_two_color_chk, BM_SETCHECK, 0, 0) != 0;
+            st.config.set_two_color_mode(checked);
             if !checked {
                 st.active_color_slot = 0;
-                st.hsv = st.config.color.to_hsv();
-                st.sync_color_inputs(null_mut());
             }
+            st.hsv = st.editing_color().to_hsv();
+            st.sync_color_inputs(null_mut());
             st.layout_controls(hwnd);
             st.save_config_silent();
+            InvalidateRect(hwnd, null(), 0);
             st.send_apply(hwnd, false);
         }
         ID_SET_MODE_ADD_BTN => {
-            let mut pal = st.config.active_mode_colors();
+            let pal = st.config.active_mode_colors();
             if pal.len() < MAX_MODE_COLORS {
                 let seed = PRESET_SWATCHES[pal.len() % PRESET_SWATCHES.len()].1;
                 if let Some(picked) = pick_native_color(hwnd, seed, &st.config) {
-                    pal.push(picked);
-                    st.config.set_mode_colors(st.config.mode, pal);
-                    st.config.power_on = true;
-                    st.sync_power_button();
-                    st.save_config_silent();
-                    InvalidateRect(hwnd, null(), 0);
-                    st.send_apply(hwnd, false);
+                    if st.config.add_mode_color(st.config.mode, picked) {
+                        if st.config.active_mode_colors().len() >= 2 && !st.config.two_color_mode {
+                            st.config.set_two_color_mode(true);
+                            SendMessageW(st.set_two_color_chk, BM_SETCHECK, 1, 0);
+                            st.layout_controls(hwnd);
+                        }
+                        st.hsv = st.editing_color().to_hsv();
+                        st.sync_color_inputs(null_mut());
+                        st.config.power_on = true;
+                        st.sync_power_button();
+                        st.save_config_silent();
+                        InvalidateRect(hwnd, null(), 0);
+                        st.send_apply(hwnd, false);
+                    }
                 }
             }
         }
         ID_SET_MODE_RESET_BTN => {
             st.config.clear_mode_colors(st.config.mode);
+            st.hsv = st.editing_color().to_hsv();
+            st.sync_color_inputs(null_mut());
             st.save_config_silent();
             InvalidateRect(hwnd, null(), 0);
             st.send_apply(hwnd, false);
@@ -3912,6 +4090,7 @@ fn preferred_startup_exe() -> std::io::Result<std::path::PathBuf> {
 
 fn is_settings_checkbox(st: &AppState, ctrl: HWND) -> bool {
     ctrl == st.set_two_color_chk
+        || ctrl == st.set_music_gain_slider
         || ctrl == st.set_bg_chk
         || ctrl == st.set_startup_chk
         || ctrl == st.set_gpu_chk
@@ -4095,7 +4274,7 @@ fn pt_in_rect(x: i32, y: i32, r: &RECT) -> bool {
 }
 
 fn rgb_to_colorref(c: Rgb) -> COLORREF {
-    (c.r as u32) | ((c.g as u32) << 8) | ((c.b as u32) << 16)
+    c.to_colorref()
 }
 
 const fn zero_rect() -> RECT {

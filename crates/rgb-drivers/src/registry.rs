@@ -90,8 +90,11 @@ pub fn apply_to_detected(
         Vendor::Gigabyte => {
             let chip = gigabyte_ite_usb::IteChip::from_pid(target.info.pid)
                 .ok_or_else(|| DriverError::UnsupportedDevice("unknown ITE PID".into()))?;
-            let mut ctrl =
-                gigabyte_ite_usb::GigabyteIteController::new(chip, target.info.clone(), transport);
+            let mut ctrl = gigabyte_ite_usb::GigabyteIteController::with_shared_cache(
+                chip,
+                target.info.clone(),
+                transport,
+            );
             ctrl.apply(request)
         }
         Vendor::Asus => {

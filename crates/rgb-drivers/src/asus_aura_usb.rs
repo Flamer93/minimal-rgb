@@ -109,15 +109,13 @@ pub fn encode_color_packet(channel: u8, led_mask: u16, r: u8, g: u8, b: u8) -> [
     pkt
 }
 
-/// Encode direct addressable packets (`0xEC 0x40`) for a uniform ARGB header of `led_count` LEDs.
-pub fn encode_direct_argb_packets(
+/// Encode direct addressable packets (`0xEC 0x40`) for a per-LED RGB strip (clamped to 120 LEDs).
+pub fn encode_direct_argb_strip_packets(
     header_idx: u8,
-    led_count: u16,
-    r: u8,
-    g: u8,
-    b: u8,
+    leds: &[rgb_core::Rgb],
+    order: rgb_core::ChannelOrder,
 ) -> Vec<[u8; REPORT_LEN]> {
-    let total = led_count.clamp(1, 120) as usize;
+    let total = leds.len().clamp(1, 120);
     let mut packets = Vec::new();
     let mut offset = 0usize;
     while offset < total {
@@ -130,6 +128,7 @@ pub fn encode_direct_argb_packets(
         pkt[3] = offset as u8;
         pkt[4] = chunk as u8;
         for i in 0..chunk {
+            let (r, g, b) = leds[offset + i].reorder(order);
             let base = 5 + i * 3;
             pkt[base] = r;
             pkt[base + 1] = g;
@@ -139,6 +138,19 @@ pub fn encode_direct_argb_packets(
         offset += chunk;
     }
     packets
+}
+
+/// Encode direct addressable packets (`0xEC 0x40`) for a uniform ARGB header of `led_count` LEDs.
+pub fn encode_direct_argb_packets(
+    header_idx: u8,
+    led_count: u16,
+    r: u8,
+    g: u8,
+    b: u8,
+) -> Vec<[u8; REPORT_LEN]> {
+    let total = led_count.clamp(1, 120) as usize;
+    let leds = vec![rgb_core::Rgb::new(r, g, b); total];
+    encode_direct_argb_strip_packets(header_idx, &leds, rgb_core::ChannelOrder::Rgb)
 }
 
 pub fn encode_flash_commit_packet() -> [u8; REPORT_LEN] {
@@ -185,18 +197,23 @@ impl<T: HidTransport> Controller for AsusAuraController<T> {
             .enumerate()
         {
             let channel_id = (idx + 1) as u8;
-            let (enabled, scaled, led_count, _) = request.effective_header_rgb(hdr);
+            let (enabled, scaled, led_count, order) = request.effective_header_rgb(hdr);
             let mode_pkt = encode_effect_mode_packet(channel_id, request.mode, enabled);
             self.transport.write_output(&mode_pkt)?;
 
-            if matches!(request.mode, HardwareMode::Static | HardwareMode::MusicSync) || !enabled {
-                for pkt in
-                    encode_direct_argb_packets(idx as u8, led_count, scaled.r, scaled.g, scaled.b)
-                {
+            if request.has_fan_led_pattern() {
+                let (_en, strip) = request.effective_argb_strip(hdr);
+                for pkt in encode_direct_argb_strip_packets(idx as u8, &strip, order) {
+                    self.transport.write_output(&pkt)?;
+                }
+            } else if matches!(request.mode, HardwareMode::Static | HardwareMode::MusicSync) || !enabled {
+                let (r, g, b) = scaled.reorder(order);
+                for pkt in encode_direct_argb_packets(idx as u8, led_count, r, g, b) {
                     self.transport.write_output(&pkt)?;
                 }
             } else {
-                let color_pkt = encode_color_packet(channel_id, 0xFFFF, scaled.r, scaled.g, scaled.b);
+                let (r, g, b) = scaled.reorder(order);
+                let color_pkt = encode_color_packet(channel_id, 0xFFFF, r, g, b);
                 self.transport.write_output(&color_pkt)?;
             }
         }
@@ -277,6 +294,7 @@ mod tests {
             save_to_flash: true,
             headers: Vec::new(),
             zone_colors: Vec::new(),
+            fan_led_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
         ctrl.apply(&req).unwrap();

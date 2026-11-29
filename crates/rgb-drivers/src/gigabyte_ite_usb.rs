@@ -1,7 +1,11 @@
 use rgb_core::{
     ApplyRequest, ChannelOrder, Controller, ControllerInfo, DriverError, HardwareMode, HeaderInfo,
-    HeaderKind, HidDeviceInfo, HidTransport, Vendor,
+    HeaderKind, HidDeviceInfo, HidTransport, Rgb, Vendor,
 };
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::Duration;
 
 pub const GIGABYTE_ITE_VID: u16 = 0x048D;
 pub const PID_IT8297: u16 = 0x8297;
@@ -19,10 +23,48 @@ pub const CMD_APPLY: u8 = 0x28;
 pub const CMD_SYNC_RESET: u8 = 0x31;
 pub const CMD_EFFECT_ENGINE_STATE: u8 = 0x32;
 pub const CMD_CALIBRATION: u8 = 0x33;
+pub const CMD_SET_LED_COUNT: u8 = 0x34;
+pub const CMD_DIRECT_D_LED1: u8 = 0x58;
+pub const CMD_DIRECT_D_LED2: u8 = 0x59;
+pub const CMD_SAVE_FLASH: u8 = 0x5E;
 pub const CMD_INFO: u8 = 0x60;
+pub const CMD_INFO_EXT: u8 = 0x61;
+pub const CMD_DIRECT_D_LED3: u8 = 0x62;
 
 pub const ZONE_MASK_8: u32 = 0x00FF;
 pub const ZONE_MASK_IT5711: u32 = 0x07FF;
+
+/// Factory calibration values from Gigabyte's ITE lookup table (LSB..MSB = [bo_b, bo_g, bo_r, 0]).
+pub const CAL_GRB: u32 = 0x0001_0002; // Standard WS2812B 5V ARGB (G=0, R=1, B=2)
+pub const CAL_RGB: u32 = 0x0000_0102; // Standard 12V RGB / mainboard (R=0, G=1, B=2)
+
+/// Per-LED byte offsets inside a Gigabyte `PktRGB` 3-byte tuple.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectByteOrder {
+    pub r: usize,
+    pub g: usize,
+    pub b: usize,
+}
+
+impl DirectByteOrder {
+    pub const GRB: Self = Self { r: 1, g: 0, b: 2 };
+    pub const RGB: Self = Self { r: 0, g: 1, b: 2 };
+
+    pub fn from_cal_u32(val: u32) -> Option<Self> {
+        if val == 0 {
+            return None;
+        }
+        let b = (val & 0xFF) as usize;
+        let g = ((val >> 8) & 0xFF) as usize;
+        let r = ((val >> 16) & 0xFF) as usize;
+        let reserved = (val >> 24) & 0xFF;
+        if reserved == 0 && r < 3 && g < 3 && b < 3 && r != g && r != b && g != b {
+            Some(Self { r, g, b })
+        } else {
+            None
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IteChip {
@@ -180,6 +222,26 @@ impl IteChip {
             _ => None,
         }
     }
+
+    /// Direct per-LED `PktRGB` header command byte (`0x58`, `0x59`, `0x62`).
+    pub fn direct_header_cmd(self, header_id: &str) -> Option<u8> {
+        match header_id {
+            "d_led1" => Some(CMD_DIRECT_D_LED1),
+            "d_led2" => Some(CMD_DIRECT_D_LED2),
+            "d_led3" if self == Self::It5711 => Some(CMD_DIRECT_D_LED3),
+            _ => None,
+        }
+    }
+
+    /// Bit inside `0xCC 0x32` disable mask that switches a 5V ARGB header into direct `PktRGB` mode.
+    pub fn direct_disable_bit(self, header_id: &str) -> u8 {
+        match header_id {
+            "d_led1" => 0x01,
+            "d_led2" => 0x02,
+            "d_led3" if self == Self::It5711 => 0x08,
+            _ => 0x00,
+        }
+    }
 }
 
 /// Register command byte for a given zone index (`0..=7` -> `0x20..=0x27`, `8..=10` -> `0x90..=0x92`).
@@ -188,6 +250,21 @@ pub const fn zone_command_byte(zone_index: u8) -> u8 {
         CMD_ZONE_BASE + zone_index
     } else {
         CMD_ZONE_EXT_BASE + (zone_index - 8)
+    }
+}
+
+/// Hardware strip-length division enum for `0xCC 0x34`.
+pub const fn led_count_to_enum(count: u16) -> u8 {
+    if count <= 32 {
+        0
+    } else if count <= 64 {
+        1
+    } else if count <= 256 {
+        2
+    } else if count <= 512 {
+        3
+    } else {
+        4
     }
 }
 
@@ -326,7 +403,7 @@ pub fn encode_zone_packet(
     pkt
 }
 
-/// Encode the 64-byte Gigabyte `0xCC 0x31` sync/override reset packet (`0x00` clears software sync).
+/// Encode the 64-byte Gigabyte `0xCC 0x31` beat/sync reset packet (`0x00` clears software sync).
 pub fn encode_sync_reset_packet() -> [u8; REPORT_LEN] {
     let mut pkt = [0u8; REPORT_LEN];
     pkt[0] = REPORT_ID;
@@ -335,13 +412,23 @@ pub fn encode_sync_reset_packet() -> [u8; REPORT_LEN] {
 }
 
 /// Encode the 64-byte Gigabyte `0xCC 0x32` built-in hardware effect engine state packet.
-/// `disable_mask = 0x00` enables the MCU hardware effect engine on all channels (exiting any
-/// leftover software/direct `PktRGB` override left behind by vendor suites).
+/// `disable_mask = 0x00` enables the MCU hardware effect engine on all channels;
+/// setting bits (`0x01` D_LED1, `0x02` D_LED2, `0x08` D_LED3 on IT5711) enables direct per-LED `PktRGB`.
 pub fn encode_effect_engine_state_packet(disable_mask: u8) -> [u8; REPORT_LEN] {
     let mut pkt = [0u8; REPORT_LEN];
     pkt[0] = REPORT_ID;
     pkt[1] = CMD_EFFECT_ENGINE_STATE;
     pkt[2] = disable_mask;
+    pkt
+}
+
+/// Encode the 64-byte Gigabyte `0xCC 0x34` addressable LED count divisions packet.
+pub fn encode_led_count_packet(c0: u16, c1: u16, c2: u16) -> [u8; REPORT_LEN] {
+    let mut pkt = [0u8; REPORT_LEN];
+    pkt[0] = REPORT_ID;
+    pkt[1] = CMD_SET_LED_COUNT;
+    pkt[2] = (led_count_to_enum(c1) << 4) | led_count_to_enum(c0);
+    pkt[3] = led_count_to_enum(c2);
     pkt
 }
 
@@ -355,38 +442,257 @@ pub fn encode_apply_packet(zone_mask: u32) -> [u8; REPORT_LEN] {
     pkt
 }
 
-/// Encode the 64-byte Gigabyte `0xCC 0x33` 12V RGB channel-order calibration packet.
-pub fn encode_calibration_packet(order: ChannelOrder) -> [u8; REPORT_LEN] {
+/// Encode a complete, valid 64-byte Gigabyte `0xCC 0x33` hardware calibration packet matching
+/// `CMD_0x33` (used to repair corrupted calibration registers back to clean factory defaults).
+pub fn encode_full_calibration_packet(
+    d_strip_c0: u32,
+    d_strip_c1: u32,
+    rgb_cali: u32,
+    c_spare0: u32,
+    c_spare1: u32,
+    d_strip_c2: u32,
+) -> [u8; REPORT_LEN] {
     let mut pkt = [0u8; REPORT_LEN];
     pkt[0] = REPORT_ID;
     pkt[1] = CMD_CALIBRATION;
-    // Encodes output wire permutation for analog 12V RGB header (B, G, R nibble positions).
-    let (c0, c1, c2) = match order {
-        ChannelOrder::Rgb => (0x00, 0x01, 0x02),
-        ChannelOrder::Grb => (0x01, 0x00, 0x02),
-        ChannelOrder::Brg => (0x02, 0x00, 0x01),
-        ChannelOrder::Bgr => (0x02, 0x01, 0x00),
-        ChannelOrder::Rbg => (0x00, 0x02, 0x01),
-        ChannelOrder::Gbr => (0x01, 0x02, 0x00),
-    };
-    pkt[2] = c0;
-    pkt[3] = c1;
-    pkt[4] = c2;
+    pkt[2..6].copy_from_slice(&d_strip_c0.to_le_bytes());
+    pkt[6..10].copy_from_slice(&d_strip_c1.to_le_bytes());
+    pkt[10..14].copy_from_slice(&rgb_cali.to_le_bytes());
+    pkt[14..18].copy_from_slice(&c_spare0.to_le_bytes());
+    pkt[18..22].copy_from_slice(&c_spare1.to_le_bytes());
+    pkt[22..26].copy_from_slice(&d_strip_c2.to_le_bytes());
     pkt
+}
+
+/// Encode `0xCC <cmd>` simple command packets (`0x60`, `0x61`, `0x5E`).
+pub fn encode_simple_cmd_packet(cmd: u8) -> [u8; REPORT_LEN] {
+    let mut pkt = [0u8; REPORT_LEN];
+    pkt[0] = REPORT_ID;
+    pkt[1] = cmd;
+    pkt
+}
+
+/// Encode a strip of per-LED RGB colors into 64-byte Gigabyte `PktRGB` direct feature reports
+/// (up to 19 LEDs / 57 bytes per packet), applying per-header software `channel_order` and
+/// hardware calibration `hw_order`.
+pub fn encode_direct_rgb_packets(
+    header_cmd: u8,
+    leds: &[Rgb],
+    channel_order: ChannelOrder,
+    hw_order: DirectByteOrder,
+) -> Vec<[u8; REPORT_LEN]> {
+    let mut packets = Vec::with_capacity((leds.len() + 18) / 19);
+    let mut led_start = 0usize;
+    while led_start < leds.len() {
+        let chunk_len = (leds.len() - led_start).min(19);
+        let mut pkt = [0u8; REPORT_LEN];
+        pkt[0] = REPORT_ID;
+        pkt[1] = header_cmd;
+        let boffset = (led_start * 3) as u16;
+        pkt[2..4].copy_from_slice(&boffset.to_le_bytes());
+        pkt[4] = (chunk_len * 3) as u8;
+        for i in 0..chunk_len {
+            let (r, g, b) = leds[led_start + i].reorder(channel_order);
+            let base = 5 + i * 3;
+            pkt[base + hw_order.r] = r;
+            pkt[base + hw_order.g] = g;
+            pkt[base + hw_order.b] = b;
+        }
+        packets.push(pkt);
+        led_start += chunk_len;
+    }
+    packets
+}
+
+/// Cached per-device runtime state so 20 Hz direct animations don't re-query `0x60`/`0x61`
+/// or sleep on `0x32` transitions every frame.
+#[derive(Debug, Clone)]
+pub struct IteSessionState {
+    pub cal_checked: bool,
+    pub order_d_led1: DirectByteOrder,
+    pub order_d_led2: DirectByteOrder,
+    pub order_d_led3: DirectByteOrder,
+    pub last_disable_mask: Option<u8>,
+    pub last_led_enums: Option<[u8; 3]>,
+}
+
+impl Default for IteSessionState {
+    fn default() -> Self {
+        Self {
+            cal_checked: false,
+            order_d_led1: DirectByteOrder::GRB,
+            order_d_led2: DirectByteOrder::GRB,
+            order_d_led3: DirectByteOrder::GRB,
+            last_disable_mask: None,
+            last_led_enums: None,
+        }
+    }
+}
+
+fn shared_session_store() -> &'static Mutex<HashMap<String, IteSessionState>> {
+    static STORE: OnceLock<Mutex<HashMap<String, IteSessionState>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub struct GigabyteIteController<T: HidTransport> {
     chip: IteChip,
     info: ControllerInfo,
     transport: T,
+    session: IteSessionState,
+    use_shared_cache: bool,
 }
 
 impl<T: HidTransport> GigabyteIteController<T> {
+    /// Create an isolated controller instance (ideal for deterministic unit tests).
     pub fn new(chip: IteChip, info: ControllerInfo, transport: T) -> Self {
         Self {
             chip,
             info,
             transport,
+            session: IteSessionState::default(),
+            use_shared_cache: false,
+        }
+    }
+
+    /// Create a controller backed by the process-wide per-device session cache (used in live runs).
+    pub fn with_shared_cache(chip: IteChip, info: ControllerInfo, transport: T) -> Self {
+        let session = shared_session_store()
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&info.device_path).cloned())
+            .unwrap_or_default();
+        Self {
+            chip,
+            info,
+            transport,
+            session,
+            use_shared_cache: true,
+        }
+    }
+
+    fn persist_session(&self) {
+        if self.use_shared_cache {
+            if let Ok(mut map) = shared_session_store().lock() {
+                map.insert(self.info.device_path.clone(), self.session.clone());
+            }
+        }
+    }
+
+    /// Read hardware calibration from `0x60` (and `0x61` on IT5711). If a previous broken `0x33`
+    /// write zeroed out or corrupted the calibration table, automatically repair it to clean
+    /// Gigabyte factory defaults (GRB on 5V ARGB strips, RGB on 12V RGB) and save to flash.
+    fn ensure_calibration_loaded(&mut self) {
+        if self.session.cal_checked || !self.use_shared_cache {
+            return;
+        }
+        self.session.cal_checked = true;
+
+        let mut buf60 = [0u8; REPORT_LEN];
+        buf60[0] = REPORT_ID;
+        let ok60 = self
+            .transport
+            .set_feature(&encode_simple_cmd_packet(CMD_INFO))
+            .is_ok()
+            && self
+                .transport
+                .get_feature(&mut buf60)
+                .map(|n| n >= REPORT_LEN)
+                .unwrap_or(false);
+
+        if !ok60 {
+            return;
+        }
+
+        let cal_spare0 = u32::from_le_bytes([buf60[40], buf60[41], buf60[42], buf60[43]]);
+        let cal_strip0 = u32::from_le_bytes([buf60[44], buf60[45], buf60[46], buf60[47]]);
+        let cal_strip1 = u32::from_le_bytes([buf60[48], buf60[49], buf60[50], buf60[51]]);
+        let rgb_cali = u32::from_le_bytes([buf60[52], buf60[53], buf60[54], buf60[55]]);
+        let cal_spare1 = u32::from_le_bytes([buf60[60], buf60[61], buf60[62], buf60[63]]);
+
+        let mut cal_strip2 = CAL_GRB;
+        let mut ok61 = false;
+        if self.chip == IteChip::It5711 {
+            let mut buf61 = [0u8; REPORT_LEN];
+            buf61[0] = REPORT_ID;
+            ok61 = self
+                .transport
+                .set_feature(&encode_simple_cmd_packet(CMD_INFO_EXT))
+                .is_ok()
+                && self
+                    .transport
+                    .get_feature(&mut buf61)
+                    .map(|n| n >= REPORT_LEN)
+                    .unwrap_or(false);
+            if ok61 {
+                cal_strip2 = u32::from_le_bytes([buf61[4], buf61[5], buf61[6], buf61[7]]);
+            }
+        }
+
+        let o0 = DirectByteOrder::from_cal_u32(cal_strip0);
+        let o1 = DirectByteOrder::from_cal_u32(cal_strip1);
+        let o_mb = DirectByteOrder::from_cal_u32(rgb_cali);
+        let o2 = if self.chip == IteChip::It5711 && ok61 {
+            DirectByteOrder::from_cal_u32(cal_strip2)
+        } else {
+            Some(DirectByteOrder::GRB)
+        };
+
+        // Detect corrupted/wiped calibration (e.g. if an earlier short 0x33 packet zeroed d_strip_c1 / rgb_cali / d_strip_c2).
+        if o0.is_none() || o1.is_none() || o_mb.is_none() || o2.is_none() {
+            let fixed_spare0 = if DirectByteOrder::from_cal_u32(cal_spare0).is_some() {
+                cal_spare0
+            } else {
+                CAL_RGB
+            };
+            let fixed_spare1 = if DirectByteOrder::from_cal_u32(cal_spare1).is_some() {
+                cal_spare1
+            } else {
+                CAL_RGB
+            };
+            let repair = encode_full_calibration_packet(
+                CAL_GRB,
+                CAL_GRB,
+                CAL_RGB,
+                fixed_spare0,
+                fixed_spare1,
+                if self.chip == IteChip::It5711 {
+                    CAL_GRB
+                } else {
+                    0
+                },
+            );
+            if self.transport.set_feature(&repair).is_ok() {
+                // Reset zone registers and persist repaired calibration to MCU flash.
+                for z in 0..self.chip.total_zones() {
+                    let _ = self
+                        .transport
+                        .set_feature(&encode_simple_cmd_packet(zone_command_byte(z)));
+                }
+                let _ = self
+                    .transport
+                    .set_feature(&encode_apply_packet(self.chip.full_zone_mask()));
+                thread::sleep(Duration::from_millis(20));
+                let _ = self
+                    .transport
+                    .set_feature(&encode_simple_cmd_packet(CMD_SAVE_FLASH));
+                thread::sleep(Duration::from_millis(20));
+            }
+            self.session.order_d_led1 = DirectByteOrder::GRB;
+            self.session.order_d_led2 = DirectByteOrder::GRB;
+            self.session.order_d_led3 = DirectByteOrder::GRB;
+        } else {
+            self.session.order_d_led1 = o0.unwrap_or(DirectByteOrder::GRB);
+            self.session.order_d_led2 = o1.unwrap_or(DirectByteOrder::GRB);
+            self.session.order_d_led3 = o2.unwrap_or(DirectByteOrder::GRB);
+        }
+    }
+
+    fn hw_order_for_header(&self, header_id: &str) -> DirectByteOrder {
+        match header_id {
+            "d_led1" => self.session.order_d_led1,
+            "d_led2" => self.session.order_d_led2,
+            "d_led3" => self.session.order_d_led3,
+            _ => DirectByteOrder::GRB,
         }
     }
 }
@@ -397,15 +703,142 @@ impl<T: HidTransport> Controller for GigabyteIteController<T> {
     }
 
     fn apply(&mut self, request: &ApplyRequest) -> Result<(), DriverError> {
-        let mut rgb12v_order = ChannelOrder::Rgb;
+        self.ensure_calibration_loaded();
 
-        // On IT5711, clear software sync/direct overrides (0x31=0, 0x32=0) so the MCU
-        // hardware effect engine accepts PktEffect writes even after GCC/Dynamic Lighting ran.
-        if self.chip == IteChip::It5711 {
-            let sync_reset = encode_sync_reset_packet();
-            self.transport.set_feature(&sync_reset)?;
-            let enable_hw = encode_effect_engine_state_packet(0x00);
-            self.transport.set_feature(&enable_hw)?;
+        let use_direct_argb = request.has_fan_led_pattern();
+
+        if use_direct_argb {
+            // Collect configured LED counts for d_led1/d_led2/d_led3 and the direct disable mask.
+            let mut counts = [60u16; 3];
+            let mut direct_mask: u8 = 0;
+            let mut direct_zone_bits: u32 = 0;
+
+            for h in &self.info.headers {
+                if h.kind == HeaderKind::Argb5V {
+                    let cfg = request.headers.iter().find(|c| c.id == h.id);
+                    let cnt = cfg
+                        .map(|c| c.led_count.clamp(1, h.max_led_count.max(1)))
+                        .unwrap_or(h.default_led_count.max(1));
+                    match h.id.as_str() {
+                        "d_led1" => counts[0] = cnt,
+                        "d_led2" => counts[1] = cnt,
+                        "d_led3" => counts[2] = cnt,
+                        _ => {}
+                    }
+                    direct_mask |= self.chip.direct_disable_bit(&h.id);
+                    if let Some(z) = self.chip.zone_index_for_header(&h.id) {
+                        direct_zone_bits |= 1u32 << z;
+                    }
+                }
+            }
+
+            let count_enums = [
+                led_count_to_enum(counts[0]),
+                led_count_to_enum(counts[1]),
+                led_count_to_enum(counts[2]),
+            ];
+            if self.session.last_led_enums != Some(count_enums) {
+                let pkt = encode_led_count_packet(counts[0], counts[1], counts[2]);
+                self.transport.set_feature(&pkt)?;
+                self.session.last_led_enums = Some(count_enums);
+            }
+
+            if self.session.last_disable_mask != Some(direct_mask) {
+                if self.chip == IteChip::It5711 {
+                    self.transport.set_feature(&encode_sync_reset_packet())?;
+                }
+                self.transport
+                    .set_feature(&encode_effect_engine_state_packet(direct_mask))?;
+                if self.use_shared_cache {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                self.session.last_disable_mask = Some(direct_mask);
+            }
+
+            // Stream per-LED PktRGB data to every 5V ARGB header (repeating the rotating fan pattern).
+            for h in self.info.headers.clone() {
+                if h.kind != HeaderKind::Argb5V {
+                    continue;
+                }
+                let Some(direct_cmd) = self.chip.direct_header_cmd(&h.id) else {
+                    continue;
+                };
+                let (_enabled, strip) = request.effective_argb_strip(&h);
+                let user_order = request
+                    .headers
+                    .iter()
+                    .find(|c| c.id == h.id)
+                    .map(|c| c.channel_order)
+                    .unwrap_or(ChannelOrder::Rgb);
+                let hw_order = self.hw_order_for_header(&h.id);
+                for pkt in encode_direct_rgb_packets(direct_cmd, &strip, user_order, hw_order) {
+                    self.transport.set_feature(&pkt)?;
+                }
+            }
+
+            // Keep 12V RGB and unmapped motherboard zones smoothly synced with primary color
+            // without touching the direct-mode ARGB zones.
+            let non_direct_mask = self.chip.full_zone_mask() & !direct_zone_bits;
+            let total = self.chip.total_zones();
+            for zone_idx in 0..total {
+                if (direct_zone_bits & (1u32 << zone_idx)) != 0 {
+                    continue;
+                }
+                let mapped_header = self
+                    .info
+                    .headers
+                    .iter()
+                    .find(|h| self.chip.zone_index_for_header(&h.id) == Some(zone_idx));
+                let (enabled, r, g, b) = if let Some(h) = mapped_header {
+                    let (en, scaled, _, order) =
+                        request.effective_header_rgb_at(h, zone_idx as usize);
+                    let (r, g, b) = scaled.reorder(order);
+                    (en, r, g, b)
+                } else {
+                    let scaled = request
+                        .effective_zone_rgb(zone_idx as usize)
+                        .scale_gamma(request.brightness);
+                    (true, scaled.r, scaled.g, scaled.b)
+                };
+                let pkt = encode_zone_packet(
+                    self.chip,
+                    zone_idx,
+                    HardwareMode::Static,
+                    enabled,
+                    r,
+                    g,
+                    b,
+                    request.brightness,
+                );
+                self.transport.set_feature(&pkt)?;
+            }
+            if non_direct_mask != 0 {
+                self.transport
+                    .set_feature(&encode_apply_packet(non_direct_mask))?;
+            }
+
+            self.persist_session();
+            return Ok(());
+        }
+
+        // Standard MCU effect / uniform / off path: ensure built-in hardware effect engine is enabled.
+        let need_hw_enable =
+            self.chip == IteChip::It5711 || self.session.last_disable_mask.unwrap_or(0) != 0;
+        let transitioning_from_direct = self.session.last_disable_mask.unwrap_or(0) != 0;
+
+        if need_hw_enable {
+            if self.chip == IteChip::It5711 && (!self.use_shared_cache || self.session.last_disable_mask != Some(0x00)) {
+                let sync_reset = encode_sync_reset_packet();
+                self.transport.set_feature(&sync_reset)?;
+            }
+            if !self.use_shared_cache || self.session.last_disable_mask != Some(0x00) {
+                let enable_hw = encode_effect_engine_state_packet(0x00);
+                self.transport.set_feature(&enable_hw)?;
+                if transitioning_from_direct && self.use_shared_cache {
+                    thread::sleep(Duration::from_millis(25));
+                }
+            }
+            self.session.last_disable_mask = Some(0x00);
         }
 
         let global_enabled = request.power_on && request.mode != HardwareMode::Off;
@@ -421,18 +854,11 @@ impl<T: HidTransport> Controller for GigabyteIteController<T> {
             let (enabled, r, g, b) = if let Some(h) = mapped_header {
                 let (en, scaled, _led_count, order) =
                     request.effective_header_rgb_at(h, zone_idx as usize);
-                if h.id == "led_c1" {
-                    rgb12v_order = order;
-                }
-                let (r, g, b) = if h.kind == HeaderKind::Rgb12V {
-                    scaled.reorder(order)
-                } else {
-                    (scaled.r, scaled.g, scaled.b)
-                };
+                // Apply per-header channel order cleanly in software on ALL headers (both 5V ARGB & 12V RGB)
+                // so switching RGB -> GRB -> BRG -> RGB always takes effect immediately and reversibly!
+                let (r, g, b) = scaled.reorder(order);
                 (en, r, g, b)
             } else {
-                // Keep all unmapped onboard / extended zones synchronized to global or per-zone state
-                // so no motherboard zone stays stuck in factory rainbow.
                 let zone_scaled = request
                     .effective_zone_rgb(zone_idx as usize)
                     .scale_gamma(request.brightness);
@@ -457,13 +883,9 @@ impl<T: HidTransport> Controller for GigabyteIteController<T> {
             self.transport.set_feature(&pkt)?;
         }
 
-        if rgb12v_order != ChannelOrder::Rgb {
-            let cal = encode_calibration_packet(rgb12v_order);
-            let _ = self.transport.set_feature(&cal);
-        }
-
         let apply_pkt = encode_apply_packet(self.chip.full_zone_mask());
         self.transport.set_feature(&apply_pkt)?;
+        self.persist_session();
         Ok(())
     }
 }
@@ -562,6 +984,7 @@ mod tests {
                 channel_order: ChannelOrder::Rgb,
             }],
             zone_colors: Vec::new(),
+            fan_led_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
 
@@ -569,11 +992,9 @@ mod tests {
         let sent = &ctrl.transport.features;
         // 1 sync reset (0x31) + 1 effect-engine enable (0x32) + 11 zones (0x20..0x27, 0x90..0x92) + 1 apply (0x28)
         assert_eq!(sent.len(), 14);
-        // Packet 0: 0xCC 0x31 0x00 (clear software sync)
         assert_eq!(&sent[0][0..3], &[0xCC, 0x31, 0x00]);
-        // Packet 1: 0xCC 0x32 0x00 (re-enable built-in hardware effects)
         assert_eq!(&sent[1][0..3], &[0xCC, 0x32, 0x00]);
-        // Zone 5 (d_led1) is at sent[2 + 5] = sent[7]: cmd 0x25, mask 0x20, max_bri 0xFF, BGR (CC,BB,AA)
+        // Zone 5 (d_led1) at sent[7]: cmd 0x25, mask 0x20, max_bri 0xFF, BGR (CC,BB,AA)
         assert_eq!(sent[7][0], 0xCC);
         assert_eq!(sent[7][1], 0x25);
         assert_eq!(sent[7][2], 0x20);
@@ -582,15 +1003,163 @@ mod tests {
         assert_eq!(sent[7][14], 0xCC);
         assert_eq!(sent[7][15], 0xBB);
         assert_eq!(sent[7][16], 0xAA);
-        // Zone 8 (extended) is at sent[2 + 8] = sent[10]: cmd 0x90, mask 0x0100 LE
+        // Zone 8 (extended) at sent[10]: cmd 0x90, mask 0x0100 LE
         assert_eq!(sent[10][1], 0x90);
         assert_eq!(&sent[10][2..4], &[0x00, 0x01]);
-        // Final packet is Apply with full 11-bit mask 0x07FF (0xCC 0x28 0xFF 0x07)
+        // Final packet is Apply with full 11-bit mask 0x07FF
         assert_eq!(&sent[13][0..4], &[0xCC, 0x28, 0xFF, 0x07]);
     }
 
     #[test]
-    fn gigabyte_off_mode_and_12v_calibration() {
+    fn channel_order_switches_reversibly_in_software_without_mutating_mcu_0x33() {
+        let dev = HidDeviceInfo {
+            path: "mock_order".into(),
+            vid: 0x048D,
+            pid: 0x5711,
+            version_number: 3,
+            usage_page: 0xFF89,
+            usage: 0x00CC,
+            input_report_len: 0,
+            output_report_len: 0,
+            feature_report_len: 64,
+            manufacturer: String::new(),
+            product: String::new(),
+            can_open_rw: true,
+        };
+        let info = controller_info_for_device(&dev, IteChip::It5711);
+        let mut ctrl = GigabyteIteController::new(
+            IteChip::It5711,
+            info,
+            RecordingTransport {
+                features: Vec::new(),
+            },
+        );
+
+        let mut req = ApplyRequest {
+            power_on: true,
+            color: Rgb::new(0xFF, 0x20, 0x10),
+            brightness: 100,
+            mode: HardwareMode::Static,
+            save_to_flash: false,
+            headers: vec![HeaderConfig {
+                id: "d_led1".into(),
+                custom_name: None,
+                enabled: true,
+                color_override: None,
+                led_count: 12,
+                channel_order: ChannelOrder::Grb,
+            }],
+            zone_colors: Vec::new(),
+            fan_led_colors: Vec::new(),
+            smooth_rgb_scaling: false,
+        };
+        ctrl.apply(&req).unwrap();
+        // Must NEVER send 0x33 during normal channel_order switch
+        assert!(!ctrl.transport.features.iter().any(|p| p[1] == CMD_CALIBRATION));
+        // Zone 5 (d_led1) has GRB software swap: R=0x20, G=0xFF, B=0x10 -> wire BGR=(0x10, 0xFF, 0x20)
+        let z5_grb = ctrl.transport.features.iter().find(|p| p[1] == 0x25).unwrap();
+        assert_eq!(&z5_grb[14..17], &[0x10, 0xFF, 0x20]);
+
+        // Switching back to RGB restores exact RGB immediately!
+        ctrl.transport.features.clear();
+        req.headers[0].channel_order = ChannelOrder::Rgb;
+        ctrl.apply(&req).unwrap();
+        let z5_rgb = ctrl.transport.features.iter().find(|p| p[1] == 0x25).unwrap();
+        assert_eq!(&z5_rgb[14..17], &[0x10, 0x20, 0xFF]);
+    }
+
+    #[test]
+    fn direct_per_fan_rgb_streams_chunked_packets_on_all_3_it5711_argb_headers() {
+        let dev = HidDeviceInfo {
+            path: "mock_direct".into(),
+            vid: 0x048D,
+            pid: 0x5711,
+            version_number: 3,
+            usage_page: 0xFF89,
+            usage: 0x00CC,
+            input_report_len: 0,
+            output_report_len: 0,
+            feature_report_len: 64,
+            manufacturer: String::new(),
+            product: String::new(),
+            can_open_rw: true,
+        };
+        let info = controller_info_for_device(&dev, IteChip::It5711);
+        let mut ctrl = GigabyteIteController::new(
+            IteChip::It5711,
+            info,
+            RecordingTransport {
+                features: Vec::new(),
+            },
+        );
+
+        let red = Rgb::new(255, 0, 0);
+        let blue = Rgb::new(0, 0, 255);
+        let req = ApplyRequest {
+            power_on: true,
+            color: red,
+            brightness: 100,
+            mode: HardwareMode::Static,
+            save_to_flash: false,
+            headers: vec![
+                HeaderConfig {
+                    id: "d_led1".into(),
+                    custom_name: None,
+                    enabled: true,
+                    color_override: None,
+                    led_count: 24,
+                    channel_order: ChannelOrder::Rgb,
+                },
+                HeaderConfig {
+                    id: "d_led2".into(),
+                    custom_name: None,
+                    enabled: true,
+                    color_override: None,
+                    led_count: 12,
+                    channel_order: ChannelOrder::Rgb,
+                },
+                HeaderConfig {
+                    id: "d_led3".into(),
+                    custom_name: None,
+                    enabled: true,
+                    color_override: None,
+                    led_count: 12,
+                    channel_order: ChannelOrder::Rgb,
+                },
+            ],
+            zone_colors: Vec::new(),
+            fan_led_colors: vec![red, red, red, red, red, red, blue, blue, blue, blue, blue, blue],
+            smooth_rgb_scaling: true,
+        };
+
+        ctrl.apply(&req).unwrap();
+        let sent = &ctrl.transport.features;
+        // 0x34 LED count packet emitted
+        assert!(sent.iter().any(|p| p[1] == CMD_SET_LED_COUNT));
+        // 0x32 direct disable mask = 0x01 | 0x02 | 0x08 = 0x0B
+        assert!(sent
+            .iter()
+            .any(|p| p[1] == CMD_EFFECT_ENGINE_STATE && p[2] == 0x0B));
+        // Direct packets sent to d_led1 (0x58, 2 chunks for 24 LEDs), d_led2 (0x59), d_led3 (0x62)
+        let d1: Vec<_> = sent.iter().filter(|p| p[1] == CMD_DIRECT_D_LED1).collect();
+        let d2: Vec<_> = sent.iter().filter(|p| p[1] == CMD_DIRECT_D_LED2).collect();
+        let d3: Vec<_> = sent.iter().filter(|p| p[1] == CMD_DIRECT_D_LED3).collect();
+        assert_eq!(d1.len(), 2);
+        assert_eq!(d1[0][4], 19 * 3);
+        assert_eq!(d1[1][4], 5 * 3);
+        // LED 0 on d_led1 is Red in GRB wire order: [0, 255, 0]
+        assert_eq!(&d1[0][5..8], &[0, 255, 0]);
+        // LED 6 on d_led1 is Blue in GRB wire order: [0, 0, 255]
+        assert_eq!(&d1[0][5 + 6 * 3..8 + 6 * 3], &[0, 0, 255]);
+        assert_eq!(d2.len(), 1);
+        assert_eq!(d3.len(), 1);
+        // Non-direct Apply mask excludes bits 5,6,7 (0x00E0): 0x07FF & !0x00E0 = 0x071F
+        let apply = sent.last().unwrap();
+        assert_eq!(&apply[0..4], &[0xCC, CMD_APPLY, 0x1F, 0x07]);
+    }
+
+    #[test]
+    fn gigabyte_off_mode_clears_all_zones_cleanly() {
         let dev = HidDeviceInfo {
             path: "mock".into(),
             vid: 0x048D,
@@ -629,18 +1198,15 @@ mod tests {
                 channel_order: ChannelOrder::Grb,
             }],
             zone_colors: Vec::new(),
+            fan_led_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
         ctrl.apply(&req).unwrap();
         let sent = &ctrl.transport.features;
-        // All 8 zone packets must emit 0 brightness & 0 RGB when power_on = false
         for pkt in &sent[0..8] {
             assert_eq!(pkt[12], 0);
             assert_eq!(&pkt[14..17], &[0, 0, 0]);
         }
-        // Calibration packet 0xCC 0x33 emitted for non-RGB channel order
-        assert!(sent.iter().any(|p| p[0] == 0xCC && p[1] == CMD_CALIBRATION));
-        // Final packet is Apply with 8-bit mask 0x00FF
         let last = sent.last().unwrap();
         assert_eq!(&last[0..4], &[0xCC, 0x28, 0xFF, 0x00]);
     }

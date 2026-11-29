@@ -333,18 +333,18 @@ fn run_apply(
     let cfg_path = AppConfig::default_path();
     let mut cfg = AppConfig::load_or_default(&cfg_path);
 
-    if let Some(c) = color {
-        cfg.color = c;
-        cfg.power_on = true;
-    }
-    if let Some(b) = brightness {
-        cfg.brightness = b;
-    }
     if let Some(m) = mode {
         cfg.mode = m;
         if m == HardwareMode::Off {
             cfg.power_on = false;
         }
+    }
+    if let Some(c) = color {
+        cfg.set_active_slot_color(0, c);
+        cfg.power_on = true;
+    }
+    if let Some(b) = brightness {
+        cfg.brightness = b;
     }
     if off {
         cfg.power_on = false;

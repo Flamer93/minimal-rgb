@@ -68,10 +68,14 @@ pub fn encode_blackwell_zone_packet(
     pkt[9] = zone;
 
     if !power_on || mode == HardwareMode::Off || brightness_pct == 0 {
-        // Mode 0x00 with reg 0x12 turns the GPU zone off cleanly.
-        pkt[2] = 0x00;
+        // Static (0x01) with RGB (0, 0, 0) turns off every Gigabyte Blackwell / RDNA 4 zone reliably
+        // (mode 0x00 is Direct on RX 9000 / RTX 5000 firmware and does not turn LEDs off on reg 0x12).
+        pkt[2] = 0x01;
         pkt[3] = 0x03;
         pkt[4] = 0x01;
+        pkt[5] = 0x00;
+        pkt[6] = 0x00;
+        pkt[7] = 0x00;
         return pkt;
     }
 
@@ -509,7 +513,7 @@ mod tests {
         assert_eq!(wave[2], 0x06);
 
         let off = encode_blackwell_zone_packet(0, HardwareMode::Static, false, 255, 255, 255, 100);
-        assert_eq!(off[2], 0x00);
+        assert_eq!(off[2], 0x01);
         assert_eq!(&off[5..8], &[0, 0, 0]);
     }
 }
