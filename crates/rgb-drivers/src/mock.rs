@@ -50,9 +50,6 @@ impl MockController {
                 supported_modes: vec![
                     HardwareMode::Static,
                     HardwareMode::Breathing,
-                    HardwareMode::Flash,
-                    HardwareMode::DoubleFlash,
-                    HardwareMode::ColorCycle,
                     HardwareMode::Wave,
                     HardwareMode::Sweep,
                     HardwareMode::MusicSync,

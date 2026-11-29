@@ -295,9 +295,6 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo, chip: IteChip) -> Control
         supported_modes: vec![
             HardwareMode::Static,
             HardwareMode::Breathing,
-            HardwareMode::Flash,
-            HardwareMode::DoubleFlash,
-            HardwareMode::ColorCycle,
             HardwareMode::Wave,
             HardwareMode::Sweep,
             HardwareMode::MusicSync,
@@ -351,39 +348,6 @@ pub fn encode_zone_packet(
             pkt[22..24].copy_from_slice(&1000u16.to_le_bytes()); // fade in
             pkt[24..26].copy_from_slice(&1000u16.to_le_bytes()); // fade out
             pkt[26..28].copy_from_slice(&500u16.to_le_bytes()); // hold
-        }
-        HardwareMode::Flash => {
-            pkt[11] = 0x03;
-            pkt[12] = max_bri;
-            pkt[13] = 0x00;
-            pkt[14] = b;
-            pkt[15] = g;
-            pkt[16] = r;
-            pkt[22..24].copy_from_slice(&120u16.to_le_bytes()); // flash on
-            pkt[24..26].copy_from_slice(&120u16.to_le_bytes()); // flash off
-            pkt[26..28].copy_from_slice(&900u16.to_le_bytes()); // pause between flashes
-            pkt[30] = 0x01; // single flash count
-        }
-        HardwareMode::DoubleFlash => {
-            pkt[11] = 0x03;
-            pkt[12] = max_bri;
-            pkt[13] = 0x00;
-            pkt[14] = b;
-            pkt[15] = g;
-            pkt[16] = r;
-            pkt[22..24].copy_from_slice(&100u16.to_le_bytes()); // flash on
-            pkt[24..26].copy_from_slice(&100u16.to_le_bytes()); // flash off
-            pkt[26..28].copy_from_slice(&900u16.to_le_bytes()); // pause between double flashes
-            pkt[30] = 0x02; // double flash count
-        }
-        HardwareMode::ColorCycle => {
-            pkt[11] = 0x04;
-            let scaled_bri = ((brightness_pct.min(100) as u16 * max_bri as u16) / 100) as u8;
-            pkt[12] = scaled_bri;
-            pkt[13] = 0x00;
-            pkt[22..24].copy_from_slice(&1600u16.to_le_bytes());
-            pkt[24..26].copy_from_slice(&800u16.to_le_bytes());
-            pkt[30] = 0x07; // number of colors in cycle
         }
         HardwareMode::Wave | HardwareMode::Sweep => {
             // Rainbow wave / digital wave effect (0x07 on IT5711/IT5702, 0x04 fallback on IT8297).

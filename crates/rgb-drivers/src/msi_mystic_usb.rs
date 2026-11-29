@@ -74,9 +74,6 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo) -> ControllerInfo {
         supported_modes: vec![
             HardwareMode::Static,
             HardwareMode::Breathing,
-            HardwareMode::Flash,
-            HardwareMode::DoubleFlash,
-            HardwareMode::ColorCycle,
             HardwareMode::Wave,
             HardwareMode::Sweep,
             HardwareMode::MusicSync,
@@ -103,9 +100,6 @@ fn mode_to_msi_byte(mode: HardwareMode, enabled: bool) -> u8 {
         HardwareMode::Off => 0x00,
         HardwareMode::Static | HardwareMode::MusicSync => 0x01,
         HardwareMode::Breathing => 0x02,
-        HardwareMode::Flash => 0x03,
-        HardwareMode::DoubleFlash => 0x04,
-        HardwareMode::ColorCycle => 0x19,
         HardwareMode::Wave | HardwareMode::Sweep => 0x1B,
     }
 }

@@ -32,23 +32,14 @@ pub struct EffectFrame {
 pub const fn mode_uses_software_engine(mode: HardwareMode, palette_len: usize) -> bool {
     match mode {
         HardwareMode::Off => false,
-        HardwareMode::Static => palette_len > 1,
-        HardwareMode::ColorCycle
-        | HardwareMode::Wave
-        | HardwareMode::Sweep
-        | HardwareMode::MusicSync => true,
-        HardwareMode::Breathing | HardwareMode::Flash | HardwareMode::DoubleFlash => {
-            palette_len > 1
-        }
+        HardwareMode::Static | HardwareMode::Breathing => palette_len > 1,
+        HardwareMode::Wave | HardwareMode::Sweep | HardwareMode::MusicSync => true,
     }
 }
 
 /// Returns `true` when `mode` evaluates per-device/per-LED positions using the 2D spatial layout.
 pub const fn mode_uses_spatial_layout(mode: HardwareMode) -> bool {
-    matches!(
-        mode,
-        HardwareMode::Wave | HardwareMode::Sweep | HardwareMode::ColorCycle
-    )
+    matches!(mode, HardwareMode::Wave | HardwareMode::Sweep)
 }
 
 /// Build one fan's repeating per-LED color ring (`len == leds_per_fan`) for a 2+ color palette
@@ -117,19 +108,6 @@ pub fn evaluate_effect_frame(
                     gpu_zone_colors: Vec::new(),
                     brightness: max_bri,
                 }
-            }
-        }
-        HardwareMode::ColorCycle => {
-            let cycle_period = (palette.len().max(2) as f32) * 3.0;
-            let phase = (t / cycle_period).rem_euclid(1.0);
-            let c = Rgb::sample_palette(palette, phase);
-            EffectFrame {
-                primary_color: c,
-                zone_colors: Vec::new(),
-                fan_led_colors: Vec::new(),
-                header_led_colors: Vec::new(),
-                gpu_zone_colors: Vec::new(),
-                brightness: max_bri,
             }
         }
         HardwareMode::Wave => {
@@ -201,80 +179,6 @@ pub fn evaluate_effect_frame(
                 }
             }
         }
-        HardwareMode::Flash => {
-            // 1.15s period: bright crisp flash then dark rest; with 2+ colors, rotates on each fan.
-            let period = 1.15f32;
-            let u = (t / period).fract();
-            let factor = if u < 0.22 {
-                1.0
-            } else if u < 0.34 {
-                1.0 - (u - 0.22) / 0.12
-            } else {
-                0.0
-            };
-            let bri = ((max_bri as f32) * factor).round().clamp(0.0, 100.0) as u8;
-            if palette.len() > 1 {
-                let rot_phase = (t / 3.4).rem_euclid(1.0);
-                let fan_led_colors = build_rotating_fan_ring(palette, leds_per_fan, rot_phase);
-                let primary = fan_led_colors.first().copied().unwrap_or(palette[0]);
-                EffectFrame {
-                    primary_color: primary,
-                    zone_colors: Vec::new(),
-                    fan_led_colors,
-                    header_led_colors: Vec::new(),
-                    gpu_zone_colors: Vec::new(),
-                    brightness: bri,
-                }
-            } else {
-                EffectFrame {
-                    primary_color: palette[0],
-                    zone_colors: Vec::new(),
-                    fan_led_colors: Vec::new(),
-                    header_led_colors: Vec::new(),
-                    gpu_zone_colors: Vec::new(),
-                    brightness: bri,
-                }
-            }
-        }
-        HardwareMode::DoubleFlash => {
-            // 1.30s period: double pulse then pause; with 2+ colors, rotates on each fan.
-            let period = 1.30f32;
-            let u = (t / period).fract();
-            let factor = if u < 0.11 {
-                1.0
-            } else if u < 0.20 {
-                0.0
-            } else if u < 0.31 {
-                1.0
-            } else if u < 0.39 {
-                1.0 - (u - 0.31) / 0.08
-            } else {
-                0.0
-            };
-            let bri = ((max_bri as f32) * factor).round().clamp(0.0, 100.0) as u8;
-            if palette.len() > 1 {
-                let rot_phase = (t / 3.4).rem_euclid(1.0);
-                let fan_led_colors = build_rotating_fan_ring(palette, leds_per_fan, rot_phase);
-                let primary = fan_led_colors.first().copied().unwrap_or(palette[0]);
-                EffectFrame {
-                    primary_color: primary,
-                    zone_colors: Vec::new(),
-                    fan_led_colors,
-                    header_led_colors: Vec::new(),
-                    gpu_zone_colors: Vec::new(),
-                    brightness: bri,
-                }
-            } else {
-                EffectFrame {
-                    primary_color: palette[0],
-                    zone_colors: Vec::new(),
-                    fan_led_colors: Vec::new(),
-                    header_led_colors: Vec::new(),
-                    gpu_zone_colors: Vec::new(),
-                    brightness: bri,
-                }
-            }
-        }
         HardwareMode::MusicSync => EffectFrame {
             primary_color: palette[0],
             zone_colors: Vec::new(),
@@ -287,7 +191,7 @@ pub fn evaluate_effect_frame(
 }
 
 /// Evaluate one animation frame using the 2D custom layout canvas for spatial modes
-/// (`Wave`, `Sweep`, and `ColorCycle`) so sweeps and waves travel across every header and synced
+/// (`Wave` and `Sweep`) so sweeps and waves travel across every header and synced
 /// GPU in the physical direction configured on the Position tab.
 ///
 /// Non-spatial modes delegate directly to [`evaluate_effect_frame`] with zero overhead.
@@ -322,12 +226,6 @@ pub fn evaluate_spatial_effect_frame(
             HardwareMode::Sweep => {
                 let cycles = t / 2.0;
                 sample_spatial_sweep_color(palette, spatial_t, cycles)
-            }
-            HardwareMode::ColorCycle => {
-                let cycle_period = (palette.len().max(2) as f32) * 3.0;
-                let time_phase = (t / cycle_period).rem_euclid(1.0);
-                let phase = (time_phase - 0.35 * spatial_t).rem_euclid(1.0);
-                Rgb::sample_palette(palette, phase)
             }
             _ => palette[0],
         }
@@ -439,17 +337,11 @@ mod tests {
         assert!(mode_uses_software_engine(HardwareMode::Static, 2));
         assert!(!mode_uses_software_engine(HardwareMode::Breathing, 1));
         assert!(mode_uses_software_engine(HardwareMode::Breathing, 2));
-        assert!(!mode_uses_software_engine(HardwareMode::Flash, 1));
-        assert!(mode_uses_software_engine(HardwareMode::Flash, 2));
-        assert!(!mode_uses_software_engine(HardwareMode::DoubleFlash, 1));
-        assert!(mode_uses_software_engine(HardwareMode::DoubleFlash, 3));
-        assert!(mode_uses_software_engine(HardwareMode::ColorCycle, 1));
         assert!(mode_uses_software_engine(HardwareMode::Wave, 2));
         assert!(mode_uses_software_engine(HardwareMode::Sweep, 1));
         assert!(mode_uses_software_engine(HardwareMode::MusicSync, 1));
         assert!(mode_uses_spatial_layout(HardwareMode::Wave));
         assert!(mode_uses_spatial_layout(HardwareMode::Sweep));
-        assert!(mode_uses_spatial_layout(HardwareMode::ColorCycle));
         assert!(!mode_uses_spatial_layout(HardwareMode::Static));
     }
 
@@ -582,14 +474,14 @@ mod tests {
     }
 
     #[test]
-    fn color_cycle_and_wave_stay_strictly_within_user_palette() {
+    fn sweep_and_wave_stay_strictly_within_user_palette() {
         let red = Rgb::new(255, 0, 0);
         let blue = Rgb::new(0, 0, 255);
         let pal = [red, blue];
 
         for step in 0..24 {
             let f = evaluate_effect_frame(
-                HardwareMode::ColorCycle,
+                HardwareMode::Sweep,
                 &pal,
                 step as f32 * 0.25,
                 80,
@@ -597,7 +489,8 @@ mod tests {
             );
             assert_eq!(f.primary_color.g, 0);
             assert_eq!(f.brightness, 80);
-            assert!(f.fan_led_colors.is_empty());
+            assert_eq!(f.fan_led_colors.len(), 12);
+            assert!(f.fan_led_colors.iter().all(|c| c.g == 0));
         }
 
         let w = evaluate_effect_frame(HardwareMode::Wave, &pal, 0.5, 90, 8);

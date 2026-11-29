@@ -6,6 +6,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=minimal-rgb.manifest");
     println!("cargo:rerun-if-changed=assets/minimal-rgb.ico");
+    println!("cargo:rerun-if-changed=assets/bg-wave.jpg");
     println!("cargo:rerun-if-changed=build.rs");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -22,8 +23,8 @@ fn main() {
 1 24 "{manifest_escaped}"
 
 1 VERSIONINFO
-FILEVERSION 0,2,0,0
-PRODUCTVERSION 0,2,0,0
+FILEVERSION 0,6,0,0
+PRODUCTVERSION 0,6,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -36,11 +37,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Minimal RGB"
             VALUE "FileDescription", "Minimal RGB - Motherboard & GPU RGB Controller"
-            VALUE "FileVersion", "0.2.0.0"
+            VALUE "FileVersion", "0.6.0.0"
             VALUE "InternalName", "MinimalRGB"
             VALUE "OriginalFilename", "minimal-rgb.exe"
             VALUE "ProductName", "Minimal RGB"
-            VALUE "ProductVersion", "0.2.0.0"
+            VALUE "ProductVersion", "0.6.0.0"
         END
     END
     BLOCK "VarFileInfo"

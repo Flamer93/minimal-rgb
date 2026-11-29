@@ -55,8 +55,6 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo) -> ControllerInfo {
         supported_modes: vec![
             HardwareMode::Static,
             HardwareMode::Breathing,
-            HardwareMode::Flash,
-            HardwareMode::ColorCycle,
             HardwareMode::Wave,
             HardwareMode::Sweep,
             HardwareMode::MusicSync,
@@ -95,8 +93,6 @@ pub fn encode_zone_packet(
             HardwareMode::Off => 0x00,
             HardwareMode::Static | HardwareMode::MusicSync => 0x01,
             HardwareMode::Breathing => 0x02,
-            HardwareMode::Flash | HardwareMode::DoubleFlash => 0x03,
-            HardwareMode::ColorCycle => 0x04,
             HardwareMode::Wave | HardwareMode::Sweep => 0x07,
         }
     };

@@ -53,9 +53,6 @@ pub enum HardwareMode {
     #[default]
     Static,
     Breathing,
-    Flash,
-    DoubleFlash,
-    ColorCycle,
     Wave,
     Sweep,
     MusicSync,
@@ -67,9 +64,6 @@ impl HardwareMode {
         match self {
             Self::Static => "static",
             Self::Breathing => "breathing",
-            Self::Flash => "flash",
-            Self::DoubleFlash => "double_flash",
-            Self::ColorCycle => "color_cycle",
             Self::Wave => "wave",
             Self::Sweep => "sweep",
             Self::MusicSync => "music_sync",
@@ -81,9 +75,6 @@ impl HardwareMode {
         match self {
             Self::Static => "Static",
             Self::Breathing => "Breathing",
-            Self::Flash => "Flash",
-            Self::DoubleFlash => "Double Flash",
-            Self::ColorCycle => "Color Cycle",
             Self::Wave => "Wave",
             Self::Sweep => "Sweep",
             Self::MusicSync => "Music Sync",
@@ -95,9 +86,6 @@ impl HardwareMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "static" => Some(Self::Static),
             "breathing" | "pulse" => Some(Self::Breathing),
-            "flash" | "flashing" | "strobe" => Some(Self::Flash),
-            "double_flash" | "doubleflash" | "dual_flash" | "dualflash" => Some(Self::DoubleFlash),
-            "color_cycle" | "colorcycle" | "cycle" | "spectrum" => Some(Self::ColorCycle),
             "wave" | "rainbow" | "rainbow_wave" => Some(Self::Wave),
             "sweep" | "wipe" | "scan" => Some(Self::Sweep),
             "music_sync" | "musicsync" | "music" | "audio" => Some(Self::MusicSync),

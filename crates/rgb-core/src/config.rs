@@ -13,43 +13,8 @@ pub const MAX_LEDS_PER_FAN: u16 = 64;
 pub const DEFAULT_MUSIC_GAIN: u16 = 100;
 pub const MIN_MUSIC_GAIN: u16 = 25;
 pub const MAX_MUSIC_GAIN: u16 = 500;
+/// Fixed Sky Blue UI accent color.
 pub const DEFAULT_ACCENT_COLOR: Rgb = Rgb::new(96, 165, 250);
-
-/// Curated UI accent palette shown in Settings alongside a custom color picker.
-pub const ACCENT_PRESETS: [(&str, Rgb); 16] = [
-    ("Sky Blue", Rgb::new(96, 165, 250)),
-    ("Cobalt", Rgb::new(59, 130, 246)),
-    ("Indigo", Rgb::new(129, 140, 248)),
-    ("Violet", Rgb::new(167, 139, 250)),
-    ("Orchid", Rgb::new(192, 132, 252)),
-    ("Fuchsia", Rgb::new(232, 121, 249)),
-    ("Hot Pink", Rgb::new(244, 114, 182)),
-    ("Rose", Rgb::new(251, 113, 133)),
-    ("Crimson", Rgb::new(239, 68, 68)),
-    ("Coral", Rgb::new(255, 107, 74)),
-    ("Sunset", Rgb::new(251, 146, 60)),
-    ("Amber", Rgb::new(245, 158, 11)),
-    ("Gold", Rgb::new(250, 204, 21)),
-    ("Lime", Rgb::new(132, 204, 22)),
-    ("Emerald", Rgb::new(52, 211, 153)),
-    ("Cyan", Rgb::new(34, 211, 238)),
-];
-
-pub fn accent_preset_name(color: Rgb) -> Option<&'static str> {
-    ACCENT_PRESETS
-        .iter()
-        .find_map(|&(name, c)| (c == color).then_some(name))
-}
-
-pub fn parse_accent_color(s: &str) -> Option<Rgb> {
-    if let Some(rgb) = Rgb::from_hex(s) {
-        return Some(rgb);
-    }
-    let norm = s.trim().to_ascii_lowercase();
-    ACCENT_PRESETS
-        .iter()
-        .find_map(|&(name, c)| (name.to_ascii_lowercase() == norm).then_some(c))
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModePalette {
@@ -109,7 +74,6 @@ pub struct AppConfig {
     pub music_gain: u16,
     pub mode: HardwareMode,
     pub theme: ThemePreference,
-    pub accent_color: Rgb,
     pub apply_at_startup: bool,
     pub run_in_background: bool,
     pub sync_gpu: bool,
@@ -131,7 +95,6 @@ impl Default for AppConfig {
             music_gain: DEFAULT_MUSIC_GAIN,
             mode: HardwareMode::Static,
             theme: ThemePreference::System,
-            accent_color: DEFAULT_ACCENT_COLOR,
             apply_at_startup: false,
             run_in_background: true,
             sync_gpu: true,
@@ -185,7 +148,7 @@ impl AppConfig {
             }
         }
         match mode {
-            HardwareMode::ColorCycle | HardwareMode::Wave | HardwareMode::Sweep => {
+            HardwareMode::Wave | HardwareMode::Sweep => {
                 vec![self.color, self.secondary_color]
             }
             HardwareMode::Off => vec![Rgb::BLACK],
@@ -255,10 +218,7 @@ impl AppConfig {
                     self.set_mode_colors(self.mode, pal);
                 }
             } else if pal.len() == 2
-                && !matches!(
-                    self.mode,
-                    HardwareMode::ColorCycle | HardwareMode::Wave | HardwareMode::Sweep
-                )
+                && !matches!(self.mode, HardwareMode::Wave | HardwareMode::Sweep)
             {
                 pal.truncate(1);
                 self.set_mode_colors(self.mode, pal);
@@ -404,7 +364,6 @@ impl AppConfig {
             self.layout.sweep_direction.as_str()
         ));
         out.push_str(&format!("theme = \"{}\"\n", self.theme.as_str()));
-        out.push_str(&format!("accent_color = \"{}\"\n", self.accent_color.to_hex()));
         out.push_str(&format!("apply_at_startup = {}\n", self.apply_at_startup));
         out.push_str(&format!("close_to_tray = {}\n", self.run_in_background));
         out.push_str(&format!("sync_gpu = {}\n", self.sync_gpu));
@@ -698,9 +657,8 @@ impl AppConfig {
                         }
                     }
                     "mode" => {
-                        if let Some(m) = HardwareMode::parse(&unquote(val)) {
-                            cfg.mode = m;
-                        }
+                        cfg.mode = HardwareMode::parse(&unquote(val))
+                            .unwrap_or(HardwareMode::Static);
                     }
                     "sweep_direction" => {
                         if let Some(d) = SweepDirection::parse(&unquote(val)) {
@@ -713,9 +671,7 @@ impl AppConfig {
                         }
                     }
                     "accent_color" | "accent" => {
-                        if let Some(c) = parse_accent_color(&unquote(val)) {
-                            cfg.accent_color = c;
-                        }
+                        // Legacy accent preference ignored; UI uses default Sky Blue.
                     }
                     "apply_at_startup" => {
                         if let Some(b) = parse_bool(val) {
@@ -844,7 +800,6 @@ mod tests {
             music_gain: 240,
             mode: HardwareMode::MusicSync,
             theme: ThemePreference::Light,
-            accent_color: Rgb::new(52, 211, 153),
             apply_at_startup: true,
             run_in_background: false,
             sync_gpu: true,
@@ -855,7 +810,7 @@ mod tests {
                     colors: vec![Rgb::new(255, 0, 80), Rgb::new(0, 212, 255), Rgb::new(160, 48, 255)],
                 },
                 ModePalette {
-                    mode: HardwareMode::ColorCycle,
+                    mode: HardwareMode::Sweep,
                     colors: vec![Rgb::new(255, 107, 0), Rgb::new(24, 216, 88)],
                 },
             ],
@@ -1041,5 +996,48 @@ mod tests {
         assert!(!cfg.two_color_mode);
         assert_eq!(cfg.active_mode_colors(), vec![peach]);
         assert_eq!(cfg.active_slot_color(0), peach);
+    }
+
+    #[test]
+    fn removed_modes_and_legacy_accent_color_fallback_cleanly_to_static() {
+        for legacy_mode in ["flash", "double_flash", "color_cycle", "strobe", "spectrum"] {
+            let toml = format!(
+                r##"
+                power_on = true
+                color = "#00D4FF"
+                brightness = 70
+                mode = "{legacy_mode}"
+                theme = "dark"
+                accent_color = "#34D399"
+
+                [[mode_colors]]
+                mode = "flash"
+                colors = ["#FF0000", "#00FF00"]
+
+                [[mode_colors]]
+                mode = "double_flash"
+                colors = ["#FF8800"]
+
+                [[mode_colors]]
+                mode = "color_cycle"
+                colors = ["#FF0080", "#00D4FF"]
+
+                [[mode_colors]]
+                mode = "wave"
+                colors = ["#112233", "#445566"]
+            "##
+            );
+            let parsed = AppConfig::parse_toml(&toml);
+            assert_eq!(parsed.mode, HardwareMode::Static);
+            assert_eq!(parsed.color, Rgb::new(0x00, 0xD4, 0xFF));
+            assert_eq!(parsed.brightness, 70);
+            assert_eq!(parsed.theme, ThemePreference::Dark);
+            assert_eq!(parsed.mode_palettes.len(), 1);
+            assert_eq!(parsed.mode_palettes[0].mode, HardwareMode::Wave);
+            assert_eq!(
+                parsed.mode_palettes[0].colors,
+                vec![Rgb::new(0x11, 0x22, 0x33), Rgb::new(0x44, 0x55, 0x66)]
+            );
+        }
     }
 }

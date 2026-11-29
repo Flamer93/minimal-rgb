@@ -85,9 +85,6 @@ pub fn encode_blackwell_zone_packet(
     let hw_mode = match mode {
         HardwareMode::Static | HardwareMode::MusicSync => 0x01,
         HardwareMode::Breathing => 0x02,
-        HardwareMode::Flash => 0x03,
-        HardwareMode::DoubleFlash => 0x04,
-        HardwareMode::ColorCycle => 0x05,
         HardwareMode::Wave | HardwareMode::Sweep => 0x06,
         HardwareMode::Off => 0x00,
     };
@@ -146,9 +143,6 @@ pub fn encode_legacy_gpu_mode_packet(
     let hw_mode = match mode {
         HardwareMode::Static | HardwareMode::MusicSync => 0x01,
         HardwareMode::Breathing => 0x02,
-        HardwareMode::Flash => 0x03,
-        HardwareMode::DoubleFlash => 0x04,
-        HardwareMode::ColorCycle => 0x05,
         HardwareMode::Wave | HardwareMode::Sweep => 0x06,
         HardwareMode::Off => 0x00,
     };
@@ -880,8 +874,8 @@ mod tests {
         assert_eq!(breath[2], 0x02);
         assert_eq!(breath[4], 0x0A); // breathing quirk forces max brightness
 
-        let dbl = encode_blackwell_zone_packet(1, HardwareMode::DoubleFlash, true, 0, 255, 0, 100);
-        assert_eq!(dbl[2], 0x04);
+        let sweep = encode_blackwell_zone_packet(1, HardwareMode::Sweep, true, 0, 255, 0, 100);
+        assert_eq!(sweep[2], 0x06);
 
         let wave = encode_blackwell_zone_packet(2, HardwareMode::Wave, true, 0, 0, 255, 100);
         assert_eq!(wave[2], 0x06);

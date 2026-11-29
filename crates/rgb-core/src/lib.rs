@@ -7,10 +7,9 @@ pub mod traits;
 
 pub use color::{ChannelOrder, Hsv, Rgb, PRESET_SWATCHES};
 pub use config::{
-    accent_preset_name, parse_accent_color, AppConfig, ModePalette, ThemePreference,
-    ACCENT_PRESETS, CUSTOM_COLOR_SLOTS, DEFAULT_ACCENT_COLOR, DEFAULT_LEDS_PER_FAN,
-    DEFAULT_MUSIC_GAIN, MAX_LEDS_PER_FAN, MAX_MODE_COLORS, MAX_MUSIC_GAIN, MIN_LEDS_PER_FAN,
-    MIN_MUSIC_GAIN,
+    AppConfig, ModePalette, ThemePreference, CUSTOM_COLOR_SLOTS, DEFAULT_ACCENT_COLOR,
+    DEFAULT_LEDS_PER_FAN, DEFAULT_MUSIC_GAIN, MAX_LEDS_PER_FAN, MAX_MODE_COLORS, MAX_MUSIC_GAIN,
+    MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN,
 };
 pub use effects::{
     build_rotating_fan_ring, evaluate_effect_frame, evaluate_music_palette_frame,
