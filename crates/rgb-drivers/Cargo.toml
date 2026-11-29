@@ -1,0 +1,10 @@
+[package]
+name = "rgb-drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rgb-core = { workspace = true }
+rgb-hid = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }

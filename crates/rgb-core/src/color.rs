@@ -1,0 +1,278 @@
+use core::fmt;
+
+/// 24-bit RGB color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    pub const BLACK: Self = Self { r: 0, g: 0, b: 0 };
+    pub const WHITE: Self = Self {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
+
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    /// Parse `#RRGGBB` or `RRGGBB` (case-insensitive, optional leading/trailing whitespace).
+    pub fn from_hex(s: &str) -> Option<Self> {
+        let s = s.trim();
+        let hex = s.strip_prefix('#').unwrap_or(s);
+        if hex.len() != 6 || !hex.is_ascii() {
+            return None;
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some(Self { r, g, b })
+    }
+
+    /// Format as uppercase `#RRGGBB`.
+    pub fn to_hex(self) -> String {
+        format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+
+    /// Apply perceptual brightness scaling (`0..=100`) using gamma 2.2 so low
+    /// brightness levels look visually smooth on LEDs instead of washed out.
+    pub fn scale_gamma(self, brightness_pct: u8) -> Self {
+        let pct = brightness_pct.min(100);
+        if pct == 0 {
+            return Self::BLACK;
+        }
+        if pct == 100 {
+            return self;
+        }
+        let factor = (f64::from(pct) / 100.0).powf(2.2);
+        Self {
+            r: scale_channel(self.r, factor),
+            g: scale_channel(self.g, factor),
+            b: scale_channel(self.b, factor),
+        }
+    }
+
+    /// Reorder channels for 12V analog RGB headers with swapped wire pinouts.
+    pub const fn reorder(self, order: ChannelOrder) -> (u8, u8, u8) {
+        match order {
+            ChannelOrder::Rgb => (self.r, self.g, self.b),
+            ChannelOrder::Grb => (self.g, self.r, self.b),
+            ChannelOrder::Brg => (self.b, self.r, self.g),
+            ChannelOrder::Bgr => (self.b, self.g, self.r),
+            ChannelOrder::Rbg => (self.r, self.b, self.g),
+            ChannelOrder::Gbr => (self.g, self.b, self.r),
+        }
+    }
+
+    /// Convert to HSV (hue `0.0..360.0`, sat `0.0..=1.0`, val `0.0..=1.0`).
+    pub fn to_hsv(self) -> Hsv {
+        let r = f32::from(self.r) / 255.0;
+        let g = f32::from(self.g) / 255.0;
+        let b = f32::from(self.b) / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+
+        let h = if delta <= 1e-6 {
+            0.0
+        } else if (max - r).abs() <= 1e-6 {
+            60.0 * (((g - b) / delta).rem_euclid(6.0))
+        } else if (max - g).abs() <= 1e-6 {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+
+        let s = if max <= 1e-6 { 0.0 } else { delta / max };
+        Hsv { h, s, v: max }
+    }
+
+    /// Pack into Win32 `COLORREF` (`0x00BBGGRR`).
+    pub const fn to_colorref(self) -> u32 {
+        (self.r as u32) | ((self.g as u32) << 8) | ((self.b as u32) << 16)
+    }
+}
+
+fn scale_channel(val: u8, factor: f64) -> u8 {
+    if val == 0 {
+        return 0;
+    }
+    let scaled = (f64::from(val) * factor).round();
+    scaled.clamp(0.0, 255.0) as u8
+}
+
+impl fmt::Display for Rgb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+}
+
+/// HSV color representation for the 2D Saturation/Value + Hue picker.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hsv {
+    /// Hue in degrees `[0.0, 360.0)`.
+    pub h: f32,
+    /// Saturation `[0.0, 1.0]`.
+    pub s: f32,
+    /// Value `[0.0, 1.0]`.
+    pub v: f32,
+}
+
+impl Hsv {
+    pub fn new(h: f32, s: f32, v: f32) -> Self {
+        Self {
+            h: h.rem_euclid(360.0),
+            s: s.clamp(0.0, 1.0),
+            v: v.clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn to_rgb(self) -> Rgb {
+        let h = self.h.rem_euclid(360.0);
+        let s = self.s.clamp(0.0, 1.0);
+        let v = self.v.clamp(0.0, 1.0);
+
+        let c = v * s;
+        let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+        let m = v - c;
+
+        let (r1, g1, b1) = if h < 60.0 {
+            (c, x, 0.0)
+        } else if h < 120.0 {
+            (x, c, 0.0)
+        } else if h < 180.0 {
+            (0.0, c, x)
+        } else if h < 240.0 {
+            (0.0, x, c)
+        } else if h < 300.0 {
+            (x, 0.0, c)
+        } else {
+            (c, 0.0, x)
+        };
+
+        Rgb {
+            r: ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            g: ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            b: ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        }
+    }
+}
+
+/// Wire channel order for 12V analog RGB headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChannelOrder {
+    #[default]
+    Rgb,
+    Grb,
+    Brg,
+    Bgr,
+    Rbg,
+    Gbr,
+}
+
+impl ChannelOrder {
+    pub const ALL: [Self; 6] = [
+        Self::Rgb,
+        Self::Grb,
+        Self::Brg,
+        Self::Bgr,
+        Self::Rbg,
+        Self::Gbr,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rgb => "RGB",
+            Self::Grb => "GRB",
+            Self::Brg => "BRG",
+            Self::Bgr => "BGR",
+            Self::Rbg => "RBG",
+            Self::Gbr => "GBR",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "RGB" => Some(Self::Rgb),
+            "GRB" => Some(Self::Grb),
+            "BRG" => Some(Self::Brg),
+            "BGR" => Some(Self::Bgr),
+            "RBG" => Some(Self::Rbg),
+            "GBR" => Some(Self::Gbr),
+            _ => None,
+        }
+    }
+}
+
+/// 8 quick-access swatches: Warm White, Neutral White, Red, Amber, Cyan, Blue, Purple, Green.
+pub const PRESET_SWATCHES: [(&str, Rgb); 8] = [
+    ("Warm White", Rgb::new(255, 214, 153)),
+    ("Neutral White", Rgb::new(255, 248, 240)),
+    ("Red", Rgb::new(255, 32, 32)),
+    ("Amber", Rgb::new(255, 107, 0)),
+    ("Cyan", Rgb::new(0, 212, 255)),
+    ("Blue", Rgb::new(32, 96, 255)),
+    ("Purple", Rgb::new(160, 48, 255)),
+    ("Green", Rgb::new(24, 216, 88)),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_roundtrip_and_validation() {
+        assert_eq!(Rgb::from_hex("#FF6B00"), Some(Rgb::new(255, 107, 0)));
+        assert_eq!(Rgb::from_hex("00d4ff"), Some(Rgb::new(0, 212, 255)));
+        assert_eq!(Rgb::from_hex("  #12ab34  "), Some(Rgb::new(0x12, 0xAB, 0x34)));
+        assert_eq!(Rgb::new(255, 107, 0).to_hex(), "#FF6B00");
+
+        assert_eq!(Rgb::from_hex(""), None);
+        assert_eq!(Rgb::from_hex("#FFF"), None);
+        assert_eq!(Rgb::from_hex("#GGGGGG"), None);
+        assert_eq!(Rgb::from_hex("#1234567"), None);
+    }
+
+    #[test]
+    fn gamma_brightness_scaling() {
+        let white = Rgb::WHITE;
+        assert_eq!(white.scale_gamma(0), Rgb::BLACK);
+        assert_eq!(white.scale_gamma(100), Rgb::WHITE);
+        // Gamma 2.2 at 50%: 0.5^2.2 ~= 0.2176 -> ~55 (significantly darker than linear 128)
+        let half = white.scale_gamma(50);
+        assert_eq!(half.r, 55);
+        assert_eq!(half.g, 55);
+        assert_eq!(half.b, 55);
+        // Gamma 2.2 at 20%: 0.2^2.2 ~= 0.029 -> ~7
+        let dim = white.scale_gamma(20);
+        assert!(dim.r > 0 && dim.r <= 10);
+        // Zero channels stay zero
+        let pure_red = Rgb::new(255, 0, 0).scale_gamma(50);
+        assert_eq!(pure_red, Rgb::new(55, 0, 0));
+    }
+
+    #[test]
+    fn channel_reordering() {
+        let c = Rgb::new(10, 20, 30);
+        assert_eq!(c.reorder(ChannelOrder::Rgb), (10, 20, 30));
+        assert_eq!(c.reorder(ChannelOrder::Grb), (20, 10, 30));
+        assert_eq!(c.reorder(ChannelOrder::Brg), (30, 10, 20));
+        assert_eq!(c.reorder(ChannelOrder::Bgr), (30, 20, 10));
+        assert_eq!(c.reorder(ChannelOrder::Rbg), (10, 30, 20));
+        assert_eq!(c.reorder(ChannelOrder::Gbr), (20, 30, 10));
+    }
+
+    #[test]
+    fn hsv_rgb_roundtrip() {
+        for &(_, rgb) in &PRESET_SWATCHES {
+            let back = rgb.to_hsv().to_rgb();
+            assert!((i16::from(rgb.r) - i16::from(back.r)).abs() <= 1);
+            assert!((i16::from(rgb.g) - i16::from(back.g)).abs() <= 1);
+            assert!((i16::from(rgb.b) - i16::from(back.b)).abs() <= 1);
+        }
+    }
+}

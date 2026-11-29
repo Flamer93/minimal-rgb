@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rgb-core",
+    "crates/rgb-hid",
+    "crates/rgb-drivers",
+    "crates/rgb-platform",
+    "crates/rgb-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+rgb-core = { path = "crates/rgb-core" }
+rgb-hid = { path = "crates/rgb-hid" }
+rgb-drivers = { path = "crates/rgb-drivers" }
+rgb-platform = { path = "crates/rgb-platform" }
+windows-sys = { version = "0.59", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
