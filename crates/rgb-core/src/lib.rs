@@ -17,10 +17,12 @@ pub use effects::{
     EffectFrame,
 };
 pub use layout::{
-    default_gpu_item, default_item_for_header, item_axis_vector, normalize_rotation,
-    quantize_coord, sample_item_center_t, sample_item_led_t, sample_led_position,
+    clamp_fan_count, default_gpu_item, default_item_for_header, item_axis_vector,
+    normalize_rotation, quantize_coord, quantize_scale, sample_fan_center_position,
+    sample_fan_center_t, sample_item_center_t, sample_item_led_t, sample_led_position,
     sample_spatial_sweep_color, sample_spatial_wave_color, spatial_coordinate, LayoutConfig,
-    LayoutItem, LayoutItemKind, SweepDirection, GPU_LAYOUT_ID,
+    LayoutItem, LayoutItemKind, SweepDirection, DEFAULT_LAYOUT_SCALE, GPU_LAYOUT_ID,
+    MAX_LAYOUT_FAN_COUNT, MAX_LAYOUT_SCALE, MIN_LAYOUT_FAN_COUNT, MIN_LAYOUT_SCALE,
 };
 pub use model::{
     ApplyRequest, ControllerInfo, DetectedController, HardwareMode, HeaderConfig, HeaderInfo,

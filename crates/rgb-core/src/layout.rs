@@ -3,23 +3,30 @@ use crate::model::{HeaderConfig, HeaderInfo, HeaderKind};
 
 /// Stable layout identifier used for the synced GPU on the 2D canvas.
 pub const GPU_LAYOUT_ID: &str = "gpu";
+pub const DEFAULT_LAYOUT_SCALE: f32 = 1.0;
+pub const MIN_LAYOUT_SCALE: f32 = 0.50;
+pub const MAX_LAYOUT_SCALE: f32 = 2.20;
+pub const MIN_LAYOUT_FAN_COUNT: u8 = 1;
+pub const MAX_LAYOUT_FAN_COUNT: u8 = 8;
 
 /// Visual & physical device shape on the 2D PC-case layout canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LayoutItemKind {
     #[default]
     Fan,
+    Aio,
     Strip,
     Ram,
     Gpu,
 }
 
 impl LayoutItemKind {
-    pub const ALL: [Self; 4] = [Self::Fan, Self::Strip, Self::Ram, Self::Gpu];
+    pub const ALL: [Self; 5] = [Self::Fan, Self::Aio, Self::Strip, Self::Ram, Self::Gpu];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Fan => "fan",
+            Self::Aio => "aio",
             Self::Strip => "strip",
             Self::Ram => "ram",
             Self::Gpu => "gpu",
@@ -29,6 +36,7 @@ impl LayoutItemKind {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Fan => "Fan",
+            Self::Aio => "AIO",
             Self::Strip => "Strip",
             Self::Ram => "RAM",
             Self::Gpu => "GPU",
@@ -37,7 +45,8 @@ impl LayoutItemKind {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "fan" | "fans" | "aio" => Some(Self::Fan),
+            "fan" | "fans" => Some(Self::Fan),
+            "aio" | "pump" | "cooler" | "radiator" | "waterblock" => Some(Self::Aio),
             "strip" | "led_strip" | "bar" => Some(Self::Strip),
             "ram" | "dimm" | "memory" => Some(Self::Ram),
             "gpu" | "graphics" | "vga" => Some(Self::Gpu),
@@ -45,11 +54,16 @@ impl LayoutItemKind {
         }
     }
 
-    /// Physical length of the item in normalized canvas coordinates when sampling
+    pub const fn supports_fan_count(self) -> bool {
+        matches!(self, Self::Fan | Self::Aio)
+    }
+
+    /// Physical length of a single unit in normalized canvas coordinates when sampling
     /// multi-LED strips or multi-zone devices along their placed orientation axis.
     pub const fn default_span(self) -> f32 {
         match self {
-            Self::Fan => 0.24,
+            Self::Fan => 0.16,
+            Self::Aio => 0.17,
             Self::Strip => 0.34,
             Self::Ram => 0.16,
             Self::Gpu => 0.30,
@@ -118,6 +132,26 @@ pub fn quantize_coord(v: f32) -> f32 {
     (v.clamp(0.0, 1.0) * 1000.0).round() / 1000.0
 }
 
+/// Quantize a device visual/spatial scale factor into `[MIN_LAYOUT_SCALE, MAX_LAYOUT_SCALE]`
+/// at 0.01 precision so TOML serialization and deserialization round-trip cleanly.
+pub fn quantize_scale(v: f32) -> f32 {
+    if !v.is_finite() {
+        return DEFAULT_LAYOUT_SCALE;
+    }
+    (v.clamp(MIN_LAYOUT_SCALE, MAX_LAYOUT_SCALE) * 100.0).round() / 100.0
+}
+
+/// Clamp fan count on a Fan or AIO layout item into `[MIN_LAYOUT_FAN_COUNT, MAX_LAYOUT_FAN_COUNT]`.
+pub const fn clamp_fan_count(n: u8) -> u8 {
+    if n < MIN_LAYOUT_FAN_COUNT {
+        MIN_LAYOUT_FAN_COUNT
+    } else if n > MAX_LAYOUT_FAN_COUNT {
+        MAX_LAYOUT_FAN_COUNT
+    } else {
+        n
+    }
+}
+
 /// Normalize any degree angle to one of `0`, `90`, `180`, `270`.
 pub const fn normalize_rotation(deg: u16) -> u16 {
     let snapped = ((deg as u32 + 45) / 90) % 4;
@@ -139,6 +173,10 @@ pub struct LayoutItem {
     pub rotation_deg: u16,
     /// Flips the physical LED traversal direction along the item's axis.
     pub reversed: bool,
+    /// Visual and physical spatial scale multiplier (`0.50..=2.20`, default `1.0`).
+    pub scale: f32,
+    /// Number of fans daisy-chained on this item (used by `Fan` and `Aio`, `1..=8`).
+    pub fan_count: u8,
 }
 
 impl LayoutItem {
@@ -157,12 +195,59 @@ impl LayoutItem {
             kind,
             rotation_deg: normalize_rotation(rotation_deg),
             reversed,
+            scale: DEFAULT_LAYOUT_SCALE,
+            fan_count: MIN_LAYOUT_FAN_COUNT,
         }
+    }
+
+    pub fn with_scale(mut self, scale: f32) -> Self {
+        self.scale = quantize_scale(scale);
+        self
+    }
+
+    pub fn with_fan_count(mut self, count: u8) -> Self {
+        self.fan_count = clamp_fan_count(count);
+        self
     }
 
     pub fn set_position(&mut self, x: f32, y: f32) {
         self.x = quantize_coord(x);
         self.y = quantize_coord(y);
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = quantize_scale(scale);
+    }
+
+    pub fn adjust_scale(&mut self, delta: f32) {
+        self.scale = quantize_scale(self.scale + delta);
+    }
+
+    pub fn set_fan_count(&mut self, count: u8) {
+        self.fan_count = clamp_fan_count(count);
+    }
+
+    pub fn effective_fan_count(&self) -> u8 {
+        if self.kind.supports_fan_count() {
+            clamp_fan_count(self.fan_count)
+        } else {
+            1
+        }
+    }
+
+    pub fn effective_span(&self) -> f32 {
+        let base = match self.kind {
+            LayoutItemKind::Fan => {
+                (0.16 + 0.13 * (self.effective_fan_count().saturating_sub(1) as f32)).min(0.92)
+            }
+            LayoutItemKind::Aio => {
+                (0.17 + 0.13 * (self.effective_fan_count().saturating_sub(1) as f32)).min(0.92)
+            }
+            LayoutItemKind::Strip => LayoutItemKind::Strip.default_span(),
+            LayoutItemKind::Ram => LayoutItemKind::Ram.default_span(),
+            LayoutItemKind::Gpu => LayoutItemKind::Gpu.default_span(),
+        };
+        (base * quantize_scale(self.scale)).clamp(0.06, 0.98)
     }
 
     pub fn rotate_90_cw(&mut self) {
@@ -258,6 +343,13 @@ pub fn default_item_for_header(
         LayoutItemKind::Ram
     } else if hint.contains("gpu") || hint.contains("vga") {
         LayoutItemKind::Gpu
+    } else if hint.contains("aio")
+        || hint.contains("pump")
+        || hint.contains("cooler")
+        || hint.contains("water")
+        || hint.contains("rad")
+    {
+        LayoutItemKind::Aio
     } else if hint.contains("strip") || hint.contains("bar") || header.kind == HeaderKind::Rgb12V {
         LayoutItemKind::Strip
     } else {
@@ -276,7 +368,7 @@ pub fn default_item_for_header(
     if hint.contains("rear") || hint.contains("back") || hint.contains("exhaust") {
         return LayoutItem::new(&header.id, 0.15, 0.34, inferred_kind, 90, false);
     }
-    if hint.contains("aio") || hint.contains("pump") || hint.contains("cpu") {
+    if inferred_kind == LayoutItemKind::Aio || hint.contains("cpu") {
         return LayoutItem::new(&header.id, 0.44, 0.38, inferred_kind, 0, false);
     }
     if inferred_kind == LayoutItemKind::Ram {
@@ -312,6 +404,35 @@ pub fn item_axis_vector(rotation_deg: u16, reversed: bool) -> (f32, f32) {
     }
 }
 
+/// Compute the normalized 2D canvas center `(x, y)` in `[0.0, 1.0]^2` for fan slot `fan_index`
+/// out of `item.effective_fan_count()` on a `Fan` or `Aio` layout item.
+pub fn sample_fan_center_position(item: &LayoutItem, fan_index: usize) -> (f32, f32) {
+    let cx = item.x.clamp(0.0, 1.0);
+    let cy = item.y.clamp(0.0, 1.0);
+    let fans = item.effective_fan_count() as usize;
+    if fans <= 1 {
+        return (cx, cy);
+    }
+    let idx = fan_index.min(fans - 1);
+    let span = item.effective_span();
+    let u = ((idx as f32 + 0.5) / fans as f32) - 0.5;
+    let (dx, dy) = item.effective_axis();
+    (
+        (cx + dx * u * span).clamp(0.0, 1.0),
+        (cy + dy * u * span).clamp(0.0, 1.0),
+    )
+}
+
+/// Compute the normalized sweep coordinate `t` in `[0.0, 1.0]` for one fan slot on a `Fan`/`Aio`.
+pub fn sample_fan_center_t(
+    item: &LayoutItem,
+    fan_index: usize,
+    direction: SweepDirection,
+) -> f32 {
+    let (fx, fy) = sample_fan_center_position(item, fan_index);
+    spatial_coordinate(fx, fy, direction)
+}
+
 /// Compute the normalized 2D canvas position `(x, y)` in `[0.0, 1.0]^2` for LED `led_index`
 /// out of `led_count` on `item`. Single-LED/zone items (`led_count <= 1`) return the item center.
 pub fn sample_led_position(item: &LayoutItem, led_index: usize, led_count: usize) -> (f32, f32) {
@@ -321,9 +442,30 @@ pub fn sample_led_position(item: &LayoutItem, led_index: usize, led_count: usize
         return (cx, cy);
     }
     let idx = led_index.min(led_count - 1);
-    let u = (idx as f32 / (led_count - 1) as f32) - 0.5;
-    let span = item.kind.default_span();
+    let span = item.effective_span();
     let (dx, dy) = item.effective_axis();
+
+    if item.kind.supports_fan_count() {
+        let fans = item.effective_fan_count() as usize;
+        let fan_idx = ((idx * fans) / led_count).min(fans - 1);
+        let start = (fan_idx * led_count) / fans;
+        let end = (((fan_idx + 1) * led_count) / fans).max(start + 1);
+        let fan_leds = end - start;
+        let local_idx = idx.saturating_sub(start);
+        let (fx, fy) = sample_fan_center_position(item, fan_idx);
+        if fan_leds <= 1 {
+            return (fx, fy);
+        }
+        let radius = (span / fans as f32) * 0.38;
+        let perp_x = -dy;
+        let perp_y = dx;
+        let theta = (local_idx as f32 / fan_leds as f32) * core::f32::consts::TAU;
+        let lx = fx - dx * radius * theta.cos() + perp_x * radius * theta.sin();
+        let ly = fy - dy * radius * theta.cos() + perp_y * radius * theta.sin();
+        return (lx.clamp(0.0, 1.0), ly.clamp(0.0, 1.0));
+    }
+
+    let u = (idx as f32 / (led_count - 1) as f32) - 0.5;
     (
         (cx + dx * u * span).clamp(0.0, 1.0),
         (cy + dy * u * span).clamp(0.0, 1.0),
@@ -575,6 +717,40 @@ mod tests {
         let gpu = layout.item(GPU_LAYOUT_ID).unwrap();
         let bot = layout.item("d_led1").unwrap();
         assert!(top.y < aio.y && aio.y < gpu.y && gpu.y < bot.y);
+        assert_eq!(aio.kind, LayoutItemKind::Aio);
         assert_eq!(gpu.kind, LayoutItemKind::Gpu);
+    }
+
+    #[test]
+    fn multi_fan_and_aio_scale_adjust_physical_led_sampling() {
+        let bank = LayoutItem::new("d_led3", 0.5, 0.15, LayoutItemKind::Fan, 0, false)
+            .with_fan_count(3)
+            .with_scale(1.25);
+        let (f0x, _) = sample_fan_center_position(&bank, 0);
+        let (f1x, _) = sample_fan_center_position(&bank, 1);
+        let (f2x, _) = sample_fan_center_position(&bank, 2);
+        assert!(f0x < f1x && f1x < f2x);
+        assert!((f1x - 0.5).abs() < 1e-4);
+
+        // First fan's LEDs are physically to the left of the third fan's LEDs
+        let (l0x, _) = sample_led_position(&bank, 0, 36);
+        let (l35x, _) = sample_led_position(&bank, 35, 36);
+        assert!(l0x < l35x);
+
+        // Scaling larger expands the physical span; scaling smaller contracts it
+        let small = LayoutItem::new("d_led1", 0.5, 0.5, LayoutItemKind::Strip, 0, false)
+            .with_scale(0.6);
+        let big = LayoutItem::new("d_led1", 0.5, 0.5, LayoutItemKind::Strip, 0, false)
+            .with_scale(1.8);
+        assert!(big.effective_span() > small.effective_span());
+        let (sx0, _) = sample_led_position(&small, 0, 10);
+        let (bx0, _) = sample_led_position(&big, 0, 10);
+        assert!(bx0 < sx0);
+
+        // AIO supports fan count (1 = pump block, 2-3 = radiator fans)
+        let aio_rad = LayoutItem::new("d_led2", 0.5, 0.2, LayoutItemKind::Aio, 0, false)
+            .with_fan_count(3);
+        assert_eq!(aio_rad.effective_fan_count(), 3);
+        assert!(aio_rad.effective_span() > 0.35);
     }
 }

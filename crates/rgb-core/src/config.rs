@@ -422,6 +422,14 @@ impl AppConfig {
                 crate::layout::normalize_rotation(item.rotation_deg)
             ));
             out.push_str(&format!("reversed = {}\n", item.reversed));
+            out.push_str(&format!(
+                "scale = {:.2}\n",
+                crate::layout::quantize_scale(item.scale)
+            ));
+            out.push_str(&format!(
+                "fan_count = {}\n",
+                crate::layout::clamp_fan_count(item.fan_count)
+            ));
         }
 
         out
@@ -577,6 +585,18 @@ impl AppConfig {
                     "reversed" => {
                         if let Some(b) = parse_bool(val) {
                             item.reversed = b;
+                        }
+                    }
+                    "scale" | "size" => {
+                        if let Ok(f) = val.parse::<f32>() {
+                            if f.is_finite() {
+                                item.scale = crate::layout::quantize_scale(f);
+                            }
+                        }
+                    }
+                    "fan_count" | "fans" => {
+                        if let Ok(n) = val.parse::<u8>() {
+                            item.fan_count = crate::layout::clamp_fan_count(n);
                         }
                     }
                     _ => {}
@@ -798,9 +818,11 @@ mod tests {
                         id: "d_led1".into(),
                         x: 0.25,
                         y: 0.85,
-                        kind: LayoutItemKind::Strip,
+                        kind: LayoutItemKind::Aio,
                         rotation_deg: 90,
                         reversed: true,
+                        scale: 1.35,
+                        fan_count: 3,
                     },
                     LayoutItem {
                         id: "gpu".into(),
@@ -809,6 +831,8 @@ mod tests {
                         kind: LayoutItemKind::Gpu,
                         rotation_deg: 0,
                         reversed: false,
+                        scale: 0.85,
+                        fan_count: 1,
                     },
                 ],
             },
