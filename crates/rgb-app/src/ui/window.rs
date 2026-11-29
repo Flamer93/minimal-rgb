@@ -55,8 +55,8 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW, GetClientRect, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic,
-    IsWindowVisible, KillTimer, LoadCursorW, LoadImageW, MoveWindow, PostMessageW, PostQuitMessage,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextW, IsIconic, IsWindowVisible,
+    KillTimer, LoadCursorW, LoadImageW, MoveWindow, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SendMessageW, SetCursor, SetForegroundWindow,
     SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, SystemParametersInfoW, TrackPopupMenu, TranslateMessage, BM_GETCHECK, BM_SETCHECK,
@@ -65,13 +65,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ES_NUMBER, GWLP_USERDATA, GWL_EXSTYLE, HICON, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW,
     IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON, LR_DEFAULTCOLOR, LWA_ALPHA,
     MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON, SPI_GETWORKAREA, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_HSCROLL, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON,
-    WM_TIMER, WM_USER, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_LAYERED, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HSCROLL,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_TIMER, WM_USER,
+    WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_MINIMIZEBOX,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 const TBM_GETPOS: u32 = WM_USER;
@@ -95,8 +95,8 @@ const TIMER_OPEN_ANIM: usize = 3;
 const DEBOUNCE_MS: u32 = 30;
 const AUDIO_METER_MS: u32 = 60;
 const OPEN_ANIM_TICK_MS: u32 = 16;
-const OPEN_ANIM_WINDOW_SECS: f32 = 0.34;
-const OPEN_ANIM_TOTAL_SECS: f32 = 0.58;
+const OPEN_ANIM_FADE_SECS: f32 = 0.18;
+const OPEN_ANIM_TOTAL_SECS: f32 = 1.24;
 
 // Control IDs — Lighting tab
 const ID_HEX_EDIT: i32 = 101;
@@ -442,6 +442,7 @@ struct AppState {
     theme: Theme,
     dpi: u32,
     font_title: HFONT,
+    font_splash_title: HFONT,
     font_regular: HFONT,
     font_bold: HFONT,
     font_small: HFONT,
@@ -449,6 +450,7 @@ struct AppState {
     surface_brush: HBRUSH,
     app_icon_small: HICON,
     app_icon_large: HICON,
+    app_icon_splash: HICON,
 
     config: AppConfig,
     hsv: Hsv,
@@ -503,10 +505,8 @@ struct AppState {
     set_accent_custom_rect: RECT,
     set_music_gain_row_rect: RECT,
 
-    // Open entrance animation & initial window positioning
+    // Open logo splash animation & initial window positioning
     open_anim_start: Option<Instant>,
-    open_anim_target_pos: (i32, i32),
-    open_anim_offset_y: i32,
     open_anim_layered: bool,
     has_positioned_window: bool,
 
@@ -768,6 +768,7 @@ impl AppState {
             theme,
             dpi: 96,
             font_title: null_mut(),
+            font_splash_title: null_mut(),
             font_regular: null_mut(),
             font_bold: null_mut(),
             font_small: null_mut(),
@@ -775,6 +776,7 @@ impl AppState {
             surface_brush: null_mut(),
             app_icon_small: null_mut(),
             app_icon_large: null_mut(),
+            app_icon_splash: null_mut(),
             config,
             hsv,
             active_color_slot: 0,
@@ -821,8 +823,6 @@ impl AppState {
             set_accent_custom_rect: zero_rect(),
             set_music_gain_row_rect: zero_rect(),
             open_anim_start: None,
-            open_anim_target_pos: (0, 0),
-            open_anim_offset_y: 0,
             open_anim_layered: false,
             has_positioned_window: false,
             hex_edit: null_mut(),
@@ -885,6 +885,7 @@ impl AppState {
             self.bg_brush = CreateSolidBrush(self.theme.bg);
             self.surface_brush = CreateSolidBrush(self.theme.surface);
             self.font_title = make_font(self.s(20), FW_BOLD);
+            self.font_splash_title = make_font(self.s(36), FW_BOLD);
             self.font_regular = make_font(self.s(15), FW_NORMAL);
             self.font_bold = make_font(self.s(15), FW_SEMIBOLD);
             self.font_small = make_font(self.s(12), FW_NORMAL);
@@ -907,40 +908,18 @@ impl AppState {
     }
 
     fn start_open_animation(&mut self, hwnd: HWND) {
+        self.open_anim_start = Some(Instant::now());
+        self.sync_tab_visibility();
         unsafe {
             if IsIconic(hwnd) != 0 {
                 ShowWindow(hwnd, SW_RESTORE);
             }
-            let mut wr: RECT = zeroed();
-            if GetWindowRect(hwnd, &mut wr) == 0 {
-                ShowWindow(hwnd, SW_SHOW);
-                SetForegroundWindow(hwnd);
-                return;
-            }
-            // If an animation is already mid-glide, keep its resting target rather than drifting downward.
-            if self.open_anim_start.is_none() {
-                self.open_anim_target_pos = (wr.left, wr.top);
-            }
-            let (tx, ty) = self.open_anim_target_pos;
-            let offset_y = self.s(26).max(16);
-            self.open_anim_offset_y = offset_y;
-            self.open_anim_start = Some(Instant::now());
-
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             if (ex & WS_EX_LAYERED as isize) == 0 {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
             }
             self.open_anim_layered = true;
             SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                tx,
-                ty + offset_y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
             InvalidateRect(hwnd, null(), 0);
@@ -961,26 +940,12 @@ impl AppState {
             return;
         }
         unsafe {
-            let t_win = (elapsed / OPEN_ANIM_WINDOW_SECS).clamp(0.0, 1.0);
-            let ease_pos = 1.0 - (1.0 - t_win).powi(3);
-            let alpha_t = (t_win * 1.25).clamp(0.0, 1.0);
-            let ease_alpha = 1.0 - (1.0 - alpha_t).powi(2);
-            let alpha = (ease_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-
-            let (tx, ty) = self.open_anim_target_pos;
             if self.open_anim_layered {
-                let dy = ((1.0 - ease_pos) * self.open_anim_offset_y as f32).round() as i32;
+                let t_fade = (elapsed / OPEN_ANIM_FADE_SECS).clamp(0.0, 1.0);
+                let ease = 1.0 - (1.0 - t_fade).powi(2);
+                let alpha = (ease * 255.0).round().clamp(0.0, 255.0) as u8;
                 SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-                SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    tx,
-                    ty + dy,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                if t_win >= 1.0 {
+                if t_fade >= 1.0 {
                     SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
                     let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                     if (ex & WS_EX_LAYERED as isize) != 0 {
@@ -989,13 +954,7 @@ impl AppState {
                     self.open_anim_layered = false;
                 }
             }
-            let header_rc = RECT {
-                left: 0,
-                top: 0,
-                right: self.s(BASE_WIDTH),
-                bottom: self.s(98),
-            };
-            InvalidateRect(hwnd, &header_rc, 0);
+            InvalidateRect(hwnd, null(), 0);
         }
     }
 
@@ -1004,17 +963,7 @@ impl AppState {
         unsafe {
             KillTimer(hwnd, TIMER_OPEN_ANIM);
             if self.open_anim_layered {
-                let (tx, ty) = self.open_anim_target_pos;
                 SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-                SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    tx,
-                    ty,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 if (ex & WS_EX_LAYERED as isize) != 0 {
                     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
@@ -1022,7 +971,13 @@ impl AppState {
                 self.open_anim_layered = false;
             }
             if was_active {
-                InvalidateRect(hwnd, null(), 0);
+                self.sync_tab_visibility();
+                RedrawWindow(
+                    hwnd,
+                    null(),
+                    null_mut(),
+                    RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+                );
             }
         }
     }
@@ -1033,6 +988,7 @@ impl AppState {
                 self.bg_brush as *mut core::ffi::c_void,
                 self.surface_brush as _,
                 self.font_title as _,
+                self.font_splash_title as _,
                 self.font_regular as _,
                 self.font_bold as _,
                 self.font_small as _,
@@ -1044,6 +1000,7 @@ impl AppState {
             self.bg_brush = null_mut();
             self.surface_brush = null_mut();
             self.font_title = null_mut();
+            self.font_splash_title = null_mut();
             self.font_regular = null_mut();
             self.font_bold = null_mut();
             self.font_small = null_mut();
@@ -1068,6 +1025,14 @@ impl AppState {
                 IMAGE_ICON,
                 self.s(32).max(32),
                 self.s(32).max(32),
+                LR_DEFAULTCOLOR,
+            ) as HICON;
+            self.app_icon_splash = LoadImageW(
+                hinst,
+                APP_ICON_RES_ID as *const u16,
+                IMAGE_ICON,
+                256,
+                256,
                 LR_DEFAULTCOLOR,
             ) as HICON;
         }
@@ -1639,17 +1604,18 @@ impl AppState {
     }
 
     fn sync_tab_visibility(&self) {
-        let show_light = if self.active_tab == ActiveTab::Lighting {
+        let splash = self.open_anim_start.is_some();
+        let show_light = if !splash && self.active_tab == ActiveTab::Lighting {
             SW_SHOW
         } else {
             SW_HIDE
         };
-        let show_hdr = if self.active_tab == ActiveTab::Position {
+        let show_hdr = if !splash && self.active_tab == ActiveTab::Position {
             SW_SHOW
         } else {
             SW_HIDE
         };
-        let show_set = if self.active_tab == ActiveTab::Settings {
+        let show_set = if !splash && self.active_tab == ActiveTab::Settings {
             SW_SHOW
         } else {
             SW_HIDE
@@ -1671,7 +1637,8 @@ impl AppState {
                 }
             }
             if !self.light_music_gain_slider.is_null() {
-                let show_gain = if self.active_tab == ActiveTab::Lighting
+                let show_gain = if !splash
+                    && self.active_tab == ActiveTab::Lighting
                     && self.config.mode == HardwareMode::MusicSync
                 {
                     SW_SHOW
@@ -2570,46 +2537,50 @@ impl AppState {
             FillRect(mem_dc, &rc, self.bg_brush);
             SetBkMode(mem_dc, TRANSPARENT as i32);
 
-            self.paint_header_and_tabs(mem_dc, width);
+            if let Some(start) = self.open_anim_start {
+                self.paint_splash_intro(mem_dc, width, height, start.elapsed().as_secs_f32());
+            } else {
+                self.paint_header_and_tabs(mem_dc, width);
 
-            if self.conflicts.has_any() {
-                if let Some(summary) = self.conflicts.summary_line() {
-                    let warn_br = CreateSolidBrush(self.theme.warning_bg);
-                    let warn_pen = CreatePen(PS_SOLID, 1, self.theme.border);
-                    let old_br = SelectObject(mem_dc, warn_br as _);
-                    let old_pen = SelectObject(mem_dc, warn_pen as _);
-                    RoundRect(
-                        mem_dc,
-                        self.conflict_rect.left,
-                        self.conflict_rect.top,
-                        self.conflict_rect.right,
-                        self.conflict_rect.bottom,
-                        self.s(6),
-                        self.s(6),
-                    );
-                    SelectObject(mem_dc, old_br);
-                    SelectObject(mem_dc, old_pen);
-                    DeleteObject(warn_br as _);
-                    DeleteObject(warn_pen as _);
+                if self.conflicts.has_any() {
+                    if let Some(summary) = self.conflicts.summary_line() {
+                        let warn_br = CreateSolidBrush(self.theme.warning_bg);
+                        let warn_pen = CreatePen(PS_SOLID, 1, self.theme.border);
+                        let old_br = SelectObject(mem_dc, warn_br as _);
+                        let old_pen = SelectObject(mem_dc, warn_pen as _);
+                        RoundRect(
+                            mem_dc,
+                            self.conflict_rect.left,
+                            self.conflict_rect.top,
+                            self.conflict_rect.right,
+                            self.conflict_rect.bottom,
+                            self.s(6),
+                            self.s(6),
+                        );
+                        SelectObject(mem_dc, old_br);
+                        SelectObject(mem_dc, old_pen);
+                        DeleteObject(warn_br as _);
+                        DeleteObject(warn_pen as _);
 
-                    let mut text_rc = self.conflict_rect;
-                    text_rc.left += self.s(8);
-                    text_rc.right -= self.s(8);
-                    draw_text(
-                        mem_dc,
-                        self.font_small,
-                        self.theme.warning_text,
-                        &format!("! {summary}"),
-                        &text_rc,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                    );
+                        let mut text_rc = self.conflict_rect;
+                        text_rc.left += self.s(8);
+                        text_rc.right -= self.s(8);
+                        draw_text(
+                            mem_dc,
+                            self.font_small,
+                            self.theme.warning_text,
+                            &format!("! {summary}"),
+                            &text_rc,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                    }
                 }
-            }
 
-            match self.active_tab {
-                ActiveTab::Lighting => self.paint_lighting_tab(mem_dc),
-                ActiveTab::Position => self.paint_position_tab(mem_dc),
-                ActiveTab::Settings => self.paint_settings_tab(mem_dc),
+                match self.active_tab {
+                    ActiveTab::Lighting => self.paint_lighting_tab(mem_dc),
+                    ActiveTab::Position => self.paint_position_tab(mem_dc),
+                    ActiveTab::Settings => self.paint_settings_tab(mem_dc),
+                }
             }
 
             BitBlt(screen_dc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
@@ -2621,52 +2592,201 @@ impl AppState {
         }
     }
 
+    unsafe fn paint_splash_intro(&self, hdc: HDC, width: i32, height: i32, elapsed: f32) {
+        let pad = self.s(BASE_PAD);
+        let center_x = width as f32 * 0.5;
+        let center_y = height as f32 * 0.5 - self.s(42) as f32;
+
+        // Target resting position of the header logo (top-left) so Phase 3 lands seamlessly on it
+        let end_sz = self.s(32) as f32;
+        let end_cx = pad as f32 + end_sz * 0.5;
+        let end_cy = self.s(12) as f32 + end_sz * 0.5;
+
+        // Phase 1 (0.00..0.44s): spring logo entrance + expanding RGB/accent orbital rings
+        // Phase 2 (0.44..0.88s): Minimal RGB title + accent light bar + rotating RGB halo hold
+        // Phase 3 (0.88..1.24s): title & rings dissolve while logo glides smoothly into header slot
+        let p1 = (elapsed / 0.44).clamp(0.0, 1.0);
+        let u1 = p1 - 1.0;
+        let c1 = 1.70158_f32;
+        let c3 = c1 + 1.0;
+        let spring = (1.0 + c3 * u1 * u1 * u1 + c1 * u1 * u1).clamp(0.0, 1.09);
+
+        let p3 = ((elapsed - 0.88) / (OPEN_ANIM_TOTAL_SECS - 0.88)).clamp(0.0, 1.0);
+        let ease3 = if p3 < 0.5 {
+            4.0 * p3 * p3 * p3
+        } else {
+            1.0 - (-2.0 * p3 + 2.0).powi(3) * 0.5
+        };
+
+        let base_logo_sz = self.s(136) as f32;
+        let start_sz = self.s(36) as f32;
+        let hero_sz = start_sz + (base_logo_sz - start_sz) * spring;
+        let logo_sz = (hero_sz + (end_sz - hero_sz) * ease3).round().max(16.0) as i32;
+        let logo_cx = (center_x + (end_cx - center_x) * ease3).round() as i32;
+        let logo_cy = (center_y + (end_cy - center_y) * ease3).round() as i32;
+
+        // Overall ring / title visibility (fades cleanly out as logo launches to header)
+        let ring_in = (elapsed / 0.30).clamp(0.0, 1.0);
+        let ring_out = (1.0 - p3 * 1.65).clamp(0.0, 1.0);
+        let ring_alpha = ring_in * ring_out;
+
+        if ring_alpha > 0.01 {
+            let icx = center_x.round() as i32;
+            let icy = center_y.round() as i32;
+            let hollow = windows_sys::Win32::Graphics::Gdi::GetStockObject(
+                windows_sys::Win32::Graphics::Gdi::HOLLOW_BRUSH,
+            );
+            let old_br = SelectObject(hdc, hollow);
+
+            // Soft concentric glow backdrop halo behind the logo
+            for (scale_mul, strength) in [(1.34_f32, 0.14_f32), (1.16_f32, 0.24_f32)] {
+                let gr = (base_logo_sz * 0.5 * scale_mul * spring.min(1.04)).round() as i32;
+                let gcol = blend_colorref(self.theme.bg, self.theme.accent, ring_alpha * strength);
+                let gbr = CreateSolidBrush(gcol);
+                let gpen = CreatePen(PS_SOLID, 1, gcol);
+                let ob = SelectObject(hdc, gbr as _);
+                let op = SelectObject(hdc, gpen as _);
+                Ellipse(hdc, icx - gr, icy - gr, icx + gr, icy + gr);
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
+                DeleteObject(gbr as _);
+                DeleteObject(gpen as _);
+            }
+
+            // Expanding subtle outer shockwave pulse ring
+            let pulse_t = (elapsed / 0.85).clamp(0.0, 1.0);
+            let pulse_ease = 1.0 - (1.0 - pulse_t).powi(3);
+            let pulse_fade = ((1.0 - pulse_t) * ring_out).clamp(0.0, 1.0);
+            if pulse_fade > 0.01 {
+                let pr = (self.s(76) as f32 + pulse_ease * self.s(72) as f32).round() as i32;
+                let pcol = blend_colorref(self.theme.bg, self.theme.accent, pulse_fade * 0.72);
+                let ppen = CreatePen(PS_SOLID, self.s(2).max(1), pcol);
+                let op = SelectObject(hdc, ppen as _);
+                Ellipse(hdc, icx - pr, icy - pr, icx + pr, icy + pr);
+                SelectObject(hdc, op);
+                DeleteObject(ppen as _);
+            }
+
+            // Rotating 24-segment RGB + Accent orbital ring framing the logo
+            let segs = 24usize;
+            let ring_r = self.s(92) as f32 * (0.65 + 0.35 * spring.min(1.04));
+            let spin = elapsed * 2.35;
+            let seg_w = self.s(4).max(2);
+            for i in 0..segs {
+                let a0 = spin + (i as f32) * (core::f32::consts::TAU / segs as f32);
+                let a1 = a0 + (core::f32::consts::TAU / segs as f32) * 0.72;
+                let hue = ((i as f32 / segs as f32) * 360.0 + elapsed * 140.0).rem_euclid(360.0);
+                let spec_rgb = Hsv { h: hue, s: 0.85, v: 1.0 }.to_rgb();
+                // Blend spectrum smoothly with the user's chosen accent color
+                let seg_col = blend_colorref(
+                    rgb_to_colorref(spec_rgb),
+                    self.theme.accent,
+                    0.45,
+                );
+                let draw_col = blend_colorref(self.theme.bg, seg_col, ring_alpha * 0.92);
+                let spen = CreatePen(PS_SOLID, seg_w, draw_col);
+                let op = SelectObject(hdc, spen as _);
+                let x0 = icx + (a0.cos() * ring_r).round() as i32;
+                let y0 = icy + (a0.sin() * ring_r).round() as i32;
+                let x1 = icx + (a1.cos() * ring_r).round() as i32;
+                let y1 = icy + (a1.sin() * ring_r).round() as i32;
+                MoveToEx(hdc, x0, y0, null_mut());
+                LineTo(hdc, x1, y1);
+                SelectObject(hdc, op);
+                DeleteObject(spen as _);
+            }
+
+            // Crisp inner border circle
+            let inner_r = (self.s(78) as f32 * spring.min(1.04)).round() as i32;
+            let inner_col = blend_colorref(self.theme.bg, self.theme.accent, ring_alpha * 0.55);
+            let ipen = CreatePen(PS_SOLID, self.s(1).max(1), inner_col);
+            let op = SelectObject(hdc, ipen as _);
+            Ellipse(hdc, icx - inner_r, icy - inner_r, icx + inner_r, icy + inner_r);
+            SelectObject(hdc, op);
+            DeleteObject(ipen as _);
+
+            SelectObject(hdc, old_br);
+        }
+
+        // Crisp high-res Minimal RGB Logo (256x256 source scaled cleanly via DrawIconEx)
+        let icon_handle = if !self.app_icon_splash.is_null() {
+            self.app_icon_splash
+        } else {
+            self.app_icon_large
+        };
+        if !icon_handle.is_null() {
+            DrawIconEx(
+                hdc,
+                logo_cx - logo_sz / 2,
+                logo_cy - logo_sz / 2,
+                icon_handle,
+                logo_sz,
+                logo_sz,
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
+        }
+
+        // Brand title + animated accent light bar + hardware subtitle
+        let t_txt = ((elapsed - 0.22) / 0.32).clamp(0.0, 1.0);
+        let ease_txt = 1.0 - (1.0 - t_txt).powi(3);
+        let txt_alpha = ease_txt * ring_out;
+        if txt_alpha > 0.01 {
+            let lift = ((1.0 - ease_txt) * self.s(18) as f32).round() as i32;
+            let title_top = center_y.round() as i32 + self.s(104) + lift;
+            let title_rc = RECT {
+                left: pad,
+                top: title_top,
+                right: width - pad,
+                bottom: title_top + self.s(44),
+            };
+            let title_col = blend_colorref(self.theme.bg, self.theme.text, txt_alpha);
+            draw_text(
+                hdc,
+                self.font_splash_title,
+                title_col,
+                "Minimal RGB",
+                &title_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+
+            // Animated center-expanding accent underline bar
+            let bar_half = (self.s(96) as f32 * ease_txt).round() as i32;
+            let bar_y = title_rc.bottom + self.s(6);
+            let bar_col = blend_colorref(self.theme.bg, self.theme.accent, txt_alpha);
+            let bar_rc = RECT {
+                left: width / 2 - bar_half,
+                top: bar_y,
+                right: width / 2 + bar_half,
+                bottom: bar_y + self.s(3).max(2),
+            };
+            let bar_br = CreateSolidBrush(bar_col);
+            FillRect(hdc, &bar_rc, bar_br);
+            DeleteObject(bar_br as _);
+
+            // Subtle board / tagline subtitle
+            let sub_top = bar_rc.bottom + self.s(12);
+            let sub_rc = RECT {
+                left: pad,
+                top: sub_top,
+                right: width - pad,
+                bottom: sub_top + self.s(22),
+            };
+            let sub_col = blend_colorref(self.theme.bg, self.theme.muted, txt_alpha * 0.90);
+            draw_text(
+                hdc,
+                self.font_regular,
+                sub_col,
+                &self.board_label,
+                &sub_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+    }
+
     unsafe fn paint_header_and_tabs(&self, hdc: HDC, width: i32) {
         let pad = self.s(BASE_PAD);
-
-        // Open entrance animation: expanding luminous top accent bar + icon halo pulse
-        if let Some(start) = self.open_anim_start {
-            let p = (start.elapsed().as_secs_f32() / OPEN_ANIM_TOTAL_SECS).clamp(0.0, 1.0);
-            let expand = 1.0 - (1.0 - (p * 1.45).min(1.0)).powi(3);
-            let fade = if p < 0.62 {
-                1.0
-            } else {
-                (1.0 - (p - 0.62) / 0.38).clamp(0.0, 1.0)
-            };
-            if fade > 0.01 {
-                let beam_col = blend_colorref(self.theme.bg, self.theme.accent, fade);
-                let half_w = ((width as f32 * 0.5) * expand).round() as i32;
-                let cx = width / 2;
-                let bar_rc = RECT {
-                    left: (cx - half_w).max(0),
-                    top: 0,
-                    right: (cx + half_w).min(width),
-                    bottom: self.s(3).max(2),
-                };
-                let bar_br = CreateSolidBrush(beam_col);
-                FillRect(hdc, &bar_rc, bar_br);
-                DeleteObject(bar_br as _);
-
-                // Expanding subtle accent ring pulse around top-left app icon
-                let icon_sz = self.s(32);
-                let icx = pad + icon_sz / 2;
-                let icy = self.s(12) + icon_sz / 2;
-                let ring_r = icon_sz / 2 + self.s(2) + (expand * self.s(11) as f32).round() as i32;
-                let ring_col = blend_colorref(self.theme.bg, self.theme.accent, fade * 0.85);
-                let ring_pen = CreatePen(PS_SOLID, self.s(2).max(1), ring_col);
-                let old_pen = SelectObject(hdc, ring_pen as _);
-                let old_br = SelectObject(
-                    hdc,
-                    windows_sys::Win32::Graphics::Gdi::GetStockObject(
-                        windows_sys::Win32::Graphics::Gdi::HOLLOW_BRUSH,
-                    ),
-                );
-                Ellipse(hdc, icx - ring_r, icy - ring_r, icx + ring_r, icy + ring_r);
-                SelectObject(hdc, old_pen);
-                SelectObject(hdc, old_br);
-                DeleteObject(ring_pen as _);
-            }
-        }
 
         let icon_sz = self.s(32);
         if !self.app_icon_large.is_null() {
@@ -5083,6 +5203,10 @@ unsafe extern "system" fn wnd_proc(
             }
         }
         WM_LBUTTONDOWN => {
+            if st.open_anim_start.is_some() {
+                st.finish_open_animation(hwnd);
+                return 0;
+            }
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
 
@@ -5527,6 +5651,9 @@ unsafe extern "system" fn wnd_proc(
             }
             if !st.app_icon_large.is_null() {
                 DestroyIcon(st.app_icon_large);
+            }
+            if !st.app_icon_splash.is_null() {
+                DestroyIcon(st.app_icon_splash);
             }
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(state_ptr));
