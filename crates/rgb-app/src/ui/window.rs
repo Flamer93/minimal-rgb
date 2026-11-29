@@ -17,7 +17,7 @@ use rgb_platform::{
     place_tray_icon_in_overflow, read_motherboard_info, set_startup_enabled, ConflictReport,
     WasapiLoopback, APP_USER_MODEL_ID,
 };
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -70,8 +70,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const TBM_GETPOS: u32 = WM_USER;
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_APPLY_RESULT: u32 = WM_APP + 2;
+pub const WM_RELOAD_CONFIG: u32 = WM_APP + 3;
 
-const WINDOW_CLASS: &str = "MinimalRgbMainWindow";
+pub const WINDOW_CLASS: &str = "MinimalRgbMainWindow";
 const WAKE_MESSAGE_NAME: &str = "MinimalRgbWakeExistingWindow";
 const APP_ICON_RES_ID: usize = 1;
 const TRAY_ICON_UID: u32 = 1;
@@ -126,6 +127,7 @@ const ID_TRAY_SYNC_NOW: usize = 9003;
 const ID_TRAY_QUIT: usize = 9004;
 
 static LAST_WORKER_STATUS: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static LAST_DETECTED_GPU: OnceLock<Mutex<Option<GpuDeviceInfo>>> = OnceLock::new();
 static WAKE_MSG_ID: OnceLock<u32> = OnceLock::new();
 static TASKBAR_CREATED_MSG_ID: OnceLock<u32> = OnceLock::new();
 
@@ -151,6 +153,29 @@ struct WorkerJob {
     request: rgb_core::ApplyRequest,
     use_mock: bool,
     silent_status: bool,
+    generation: u64,
+    is_animation_frame: bool,
+}
+
+fn is_stale_animation_job(job: &WorkerJob, latest_gen: u64) -> bool {
+    job.is_animation_frame && job.generation < latest_gen
+}
+
+fn coalesce_worker_job(current: WorkerJob, newer: WorkerJob, latest_gen: u64) -> Option<WorkerJob> {
+    if is_stale_animation_job(&newer, latest_gen) {
+        return (!is_stale_animation_job(&current, latest_gen)).then_some(current);
+    }
+    if is_stale_animation_job(&current, latest_gen) {
+        return Some(newer);
+    }
+    let keep_save = current.request.save_to_flash || newer.request.save_to_flash;
+    let keep_gpu = current.sync_gpu || newer.sync_gpu;
+    let silent = current.silent_status && newer.silent_status;
+    let mut merged = newer;
+    merged.request.save_to_flash = keep_save;
+    merged.sync_gpu = keep_gpu;
+    merged.silent_status = silent;
+    Some(merged)
 }
 
 #[derive(Clone)]
@@ -166,6 +191,7 @@ struct EffectSnapshot {
     gpu: Option<GpuDeviceInfo>,
     sync_gpu: bool,
     use_mock: bool,
+    generation: u64,
 }
 
 struct EffectEngine {
@@ -308,6 +334,9 @@ impl EffectEngine {
                         fan_led_colors: frame.fan_led_colors,
                         smooth_rgb_scaling: true,
                     };
+                    if !run_flag.load(Ordering::Acquire) {
+                        break;
+                    }
                     let _ = worker_tx.send(WorkerJob {
                         hwnd_raw: snap.hwnd_raw,
                         controller: snap.controller,
@@ -316,6 +345,8 @@ impl EffectEngine {
                         request: req,
                         use_mock: snap.use_mock,
                         silent_status: true,
+                        generation: snap.generation,
+                        is_animation_frame: true,
                     });
                 }
 
@@ -339,7 +370,7 @@ impl EffectEngine {
     }
 
     fn stop(mut self) {
-        self.running.store(false, Ordering::Relaxed);
+        self.running.store(false, Ordering::Release);
         self.level_pct.store(0, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
@@ -453,6 +484,7 @@ struct AppState {
     set_quit_btn: HWND,
 
     worker_tx: Option<mpsc::Sender<WorkerJob>>,
+    apply_gen: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -494,16 +526,35 @@ impl AppState {
         let hsv = config.active_slot_color(0).to_hsv();
 
         let (tx, rx) = mpsc::channel::<WorkerJob>();
+        let apply_gen = Arc::new(AtomicU64::new(1));
+        let worker_gen = Arc::clone(&apply_gen);
+        let initial_gpu = gpu.clone();
         thread::spawn(move || {
-            while let Ok(mut job) = rx.recv() {
+            let mut cached_gpu = initial_gpu;
+            let mut last_gpu_redetect: Option<Instant> = None;
+
+            while let Ok(first) = rx.recv() {
+                let latest_gen = worker_gen.load(Ordering::Acquire);
+                let mut current: Option<WorkerJob> =
+                    (!is_stale_animation_job(&first, latest_gen)).then_some(first);
+
                 while let Ok(newer) = rx.try_recv() {
-                    let keep_save = job.request.save_to_flash || newer.request.save_to_flash;
-                    let keep_gpu = job.sync_gpu || newer.sync_gpu;
-                    let silent = job.silent_status && newer.silent_status;
-                    job = newer;
-                    job.request.save_to_flash = keep_save;
-                    job.sync_gpu = keep_gpu;
-                    job.silent_status = silent;
+                    let cur_gen = worker_gen.load(Ordering::Acquire);
+                    current = match current {
+                        Some(prev) => coalesce_worker_job(prev, newer, cur_gen),
+                        None => (!is_stale_animation_job(&newer, cur_gen)).then_some(newer),
+                    };
+                }
+
+                let Some(job) = current else {
+                    continue;
+                };
+                if is_stale_animation_job(&job, worker_gen.load(Ordering::Acquire)) {
+                    continue;
+                }
+
+                if job.gpu.is_some() {
+                    cached_gpu = job.gpu.clone();
                 }
 
                 let mut errors: Vec<String> = Vec::new();
@@ -517,10 +568,47 @@ impl AppState {
                         }
                     }
                     if job.sync_gpu {
-                        if let Some(ref gpu_dev) = job.gpu {
-                            match apply_to_gpu(gpu_dev, &job.request) {
+                        let should_probe_missing = cached_gpu.is_none()
+                            && (!job.is_animation_frame
+                                || last_gpu_redetect
+                                    .map(|t| t.elapsed() >= Duration::from_secs(5))
+                                    .unwrap_or(true));
+                        if should_probe_missing {
+                            last_gpu_redetect = Some(Instant::now());
+                            if let Some(found) = detect_gpu_rgb().into_iter().next() {
+                                cached_gpu = Some(found.clone());
+                                let gstore = LAST_DETECTED_GPU.get_or_init(|| Mutex::new(None));
+                                if let Ok(mut g) = gstore.lock() {
+                                    *g = Some(found);
+                                }
+                            }
+                        }
+
+                        if let Some(gpu_dev) = cached_gpu.clone() {
+                            match apply_to_gpu(&gpu_dev, &job.request) {
                                 Ok(()) => synced_parts.push("GPU"),
-                                Err(e) => errors.push(format!("GPU: {e}")),
+                                Err(first_err) => {
+                                    // Recover if ADL adapter index shifted (e.g. display wake/topology change)
+                                    let mut recovered = false;
+                                    if !job.is_animation_frame {
+                                        last_gpu_redetect = Some(Instant::now());
+                                        if let Some(fresh) = detect_gpu_rgb().into_iter().next() {
+                                            cached_gpu = Some(fresh.clone());
+                                            let gstore =
+                                                LAST_DETECTED_GPU.get_or_init(|| Mutex::new(None));
+                                            if let Ok(mut g) = gstore.lock() {
+                                                *g = Some(fresh.clone());
+                                            }
+                                            if apply_to_gpu(&fresh, &job.request).is_ok() {
+                                                synced_parts.push("GPU");
+                                                recovered = true;
+                                            }
+                                        }
+                                    }
+                                    if !recovered {
+                                        errors.push(format!("GPU: {first_err}"));
+                                    }
+                                }
                             }
                         }
                     }
@@ -665,6 +753,7 @@ impl AppState {
             set_install_btn: null_mut(),
             set_quit_btn: null_mut(),
             worker_tx: Some(tx),
+            apply_gen,
         }
     }
 
@@ -877,7 +966,7 @@ impl AppState {
         }
     }
 
-    fn build_effect_snapshot(&self, hwnd: HWND) -> EffectSnapshot {
+    fn build_effect_snapshot(&self, hwnd: HWND, generation: u64) -> EffectSnapshot {
         EffectSnapshot {
             hwnd_raw: hwnd as usize,
             mode: self.config.mode,
@@ -890,6 +979,7 @@ impl AppState {
             gpu: self.gpu.clone(),
             sync_gpu: self.config.sync_gpu,
             use_mock: self.use_mock,
+            generation,
         }
     }
 
@@ -898,10 +988,15 @@ impl AppState {
             && mode_uses_software_engine(self.config.mode, self.config.active_mode_colors().len())
     }
 
-    fn sync_effect_engine(&mut self, hwnd: HWND) {
+    fn bump_apply_gen(&self) -> u64 {
+        self.apply_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn sync_effect_engine(&mut self, hwnd: HWND) -> u64 {
+        let gen = self.bump_apply_gen();
         let should_run = self.needs_effect_engine();
         if should_run {
-            let snap = self.build_effect_snapshot(hwnd);
+            let snap = self.build_effect_snapshot(hwnd, gen);
             let is_music = snap.mode == HardwareMode::MusicSync;
             let mode_name = snap.mode.display_name();
             let color_count = snap.palette.len();
@@ -933,9 +1028,11 @@ impl AppState {
                 KillTimer(hwnd, TIMER_AUDIO_METER);
             }
         }
+        gen
     }
 
     fn stop_effect_engine(&mut self, hwnd: HWND) {
+        let _ = self.bump_apply_gen();
         if let Some(engine) = self.effect_engine.take() {
             engine.stop();
         }
@@ -946,7 +1043,7 @@ impl AppState {
 
     fn schedule_live_preview(&mut self, hwnd: HWND) {
         if self.needs_effect_engine() {
-            self.sync_effect_engine(hwnd);
+            let _ = self.sync_effect_engine(hwnd);
             return;
         }
         unsafe {
@@ -955,7 +1052,10 @@ impl AppState {
     }
 
     fn send_apply(&mut self, hwnd: HWND, save_to_flash: bool) {
-        self.sync_effect_engine(hwnd);
+        unsafe {
+            KillTimer(hwnd, TIMER_DEBOUNCE_PREVIEW);
+        }
+        let gen = self.sync_effect_engine(hwnd);
         if self.needs_effect_engine() && !save_to_flash {
             self.update_tray_tooltip(hwnd);
             return;
@@ -986,6 +1086,8 @@ impl AppState {
                 request: req,
                 use_mock: self.use_mock,
                 silent_status: false,
+                generation: gen,
+                is_animation_frame: false,
             });
         }
         self.update_tray_tooltip(hwnd);
@@ -2949,6 +3051,13 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_APPLY_RESULT => {
             st.status_is_error = wparam != 0;
+            if let Some(gstore) = LAST_DETECTED_GPU.get() {
+                if let Ok(mut guard) = gstore.lock() {
+                    if let Some(found) = guard.take() {
+                        st.gpu = Some(found);
+                    }
+                }
+            }
             if let Some(store) = LAST_WORKER_STATUS.get() {
                 if let Ok(guard) = store.lock() {
                     if let Some(ref text) = *guard {
@@ -2957,6 +3066,57 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             InvalidateRect(hwnd, null(), 0);
+            0
+        }
+        WM_RELOAD_CONFIG => {
+            let mut reloaded = AppConfig::load_or_default(&AppConfig::default_path());
+            reloaded.apply_at_startup = st.config.apply_at_startup;
+            for h in &st.controller_info.headers {
+                if !reloaded.headers.iter().any(|c| c.id == h.id) {
+                    reloaded.headers.push(HeaderConfig::for_header(h));
+                }
+            }
+            st.config = reloaded;
+            st.hsv = st.editing_color().to_hsv();
+            st.sync_color_inputs(null_mut());
+            st.sync_power_button();
+            if !st.bright_slider.is_null() {
+                SendMessageW(
+                    st.bright_slider,
+                    TBM_SETPOS,
+                    1,
+                    st.config.brightness as LPARAM,
+                );
+            }
+            if !st.mode_combo.is_null() {
+                if let Some(idx) = st
+                    .controller_info
+                    .supported_modes
+                    .iter()
+                    .position(|&m| m == st.config.mode)
+                {
+                    SendMessageW(st.mode_combo, CB_SETCURSEL, idx, 0);
+                }
+            }
+            if !st.set_gpu_chk.is_null() {
+                SendMessageW(
+                    st.set_gpu_chk,
+                    BM_SETCHECK,
+                    if st.config.sync_gpu { 1 } else { 0 },
+                    0,
+                );
+            }
+            st.layout_controls(hwnd);
+            st.sync_tab_visibility();
+            InvalidateRect(hwnd, null(), 0);
+            // If CLI passed wparam == 1, CLI already applied (or is applying) to hardware;
+            // still stop/sync the EffectEngine immediately so background frames cannot overwrite it.
+            if wparam == 1 {
+                let _ = st.sync_effect_engine(hwnd);
+                st.update_tray_tooltip(hwnd);
+            } else {
+                st.send_apply(hwnd, false);
+            }
             0
         }
         WM_TRAY_ICON => {
@@ -3833,7 +3993,7 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             let sel = SendMessageW(st.mode_combo, CB_GETCURSEL, 0, 0) as usize;
             if let Some(&mode) = st.controller_info.supported_modes.get(sel) {
                 st.config.mode = mode;
-                st.config.power_on = true;
+                st.config.power_on = mode != HardwareMode::Off;
                 st.hsv = st.editing_color().to_hsv();
                 st.sync_color_inputs(null_mut());
                 st.sync_power_button();
@@ -4288,4 +4448,76 @@ const fn zero_rect() -> RECT {
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(core::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_job(
+        power_on: bool,
+        sync_gpu: bool,
+        save: bool,
+        generation: u64,
+        is_animation_frame: bool,
+    ) -> WorkerJob {
+        WorkerJob {
+            hwnd_raw: 0,
+            controller: None,
+            gpu: None,
+            sync_gpu,
+            request: rgb_core::ApplyRequest {
+                power_on,
+                color: Rgb::new(255, 214, 153),
+                brightness: 100,
+                mode: HardwareMode::Static,
+                save_to_flash: save,
+                headers: Vec::new(),
+                zone_colors: Vec::new(),
+                fan_led_colors: Vec::new(),
+                smooth_rgb_scaling: is_animation_frame,
+            },
+            use_mock: true,
+            silent_status: is_animation_frame,
+            generation,
+            is_animation_frame,
+        }
+    }
+
+    #[test]
+    fn lights_off_supersedes_stale_animation_frames_in_either_order() {
+        let anim_old = mk_job(true, true, false, 4, true);
+        let off_new = mk_job(false, true, false, 5, false);
+
+        // Normal order: animation queued first, then Lights Off arrives
+        let merged = coalesce_worker_job(anim_old, off_new, 5).expect("Lights Off must remain");
+        assert!(!merged.request.power_on);
+        assert!(!merged.is_animation_frame);
+        assert_eq!(merged.generation, 5);
+        assert!(merged.sync_gpu);
+
+        // Race order: late animation frame from generation 4 arrives after Lights Off (gen 5)
+        let off_cur = mk_job(false, true, false, 5, false);
+        let anim_late = mk_job(true, true, false, 4, true);
+        let merged2 = coalesce_worker_job(off_cur, anim_late, 5).expect("Lights Off must win");
+        assert!(!merged2.request.power_on);
+        assert_eq!(merged2.generation, 5);
+    }
+
+    #[test]
+    fn stale_only_animation_frames_are_dropped() {
+        let stale_a = mk_job(true, true, false, 3, true);
+        let stale_b = mk_job(true, false, false, 4, true);
+        assert!(is_stale_animation_job(&stale_a, 5));
+        assert!(coalesce_worker_job(stale_a, stale_b, 5).is_none());
+    }
+
+    #[test]
+    fn active_animation_frames_preserve_gpu_sync_flag_when_coalesced() {
+        let f1 = mk_job(true, true, false, 6, true);
+        let f2 = mk_job(true, false, false, 6, true);
+        let merged = coalesce_worker_job(f1, f2, 6).expect("active animation kept");
+        assert!(merged.sync_gpu);
+        assert!(merged.request.power_on);
+    }
 }

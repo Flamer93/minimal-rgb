@@ -2,6 +2,9 @@ use core::ffi::{c_char, c_int, c_void};
 use core::mem::{size_of, transmute, zeroed};
 use core::ptr::null_mut;
 use rgb_core::{ApplyRequest, HardwareMode};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
@@ -305,21 +308,20 @@ impl AdlSession {
             return Vec::new();
         }
 
-        let mut seen_buses = Vec::new();
-        let mut out = Vec::new();
-        for info in &infos {
-            if info.present == 0 && info.exist == 0 {
-                continue;
-            }
-            if seen_buses.contains(&info.bus_number) {
-                continue;
-            }
-            seen_buses.push(info.bus_number);
-            let name = cstr_to_string(&info.adapter_name);
-            let pnp = cstr_to_string(&info.pnp_string).to_ascii_uppercase();
-            out.push((info.adapter_index, name, pnp));
-        }
-        out
+        let candidates: Vec<(i32, i32, bool, bool, String, String)> = infos
+            .iter()
+            .map(|info| {
+                (
+                    info.adapter_index,
+                    info.bus_number,
+                    info.present != 0,
+                    info.exist != 0,
+                    cstr_to_string(&info.adapter_name),
+                    cstr_to_string(&info.pnp_string).to_ascii_uppercase(),
+                )
+            })
+            .collect();
+        select_unique_adapters(&candidates)
     }
 }
 
@@ -341,15 +343,109 @@ fn cstr_to_string(buf: &[c_char]) -> String {
     String::from_utf8_lossy(&bytes).trim().to_string()
 }
 
-/// Detect any supported user-mode GPU RGB controller (currently Gigabyte AMD Radeon RX 6000/7000/9000
-/// via inbox `atiadlxx.dll`). Never installs or requires a kernel driver.
-pub fn detect_gpu_rgb() -> Vec<GpuDeviceInfo> {
-    let mut found = Vec::new();
-    let Some(adl) = AdlSession::open() else {
-        return found;
-    };
+/// Deduplicate ADL adapter entries by PCI bus, preferring active (`present`) outputs over
+/// disconnected (`exist`-only) display entries on the same GPU.
+fn select_unique_adapters(
+    candidates: &[(i32, i32, bool, bool, String, String)],
+) -> Vec<(i32, String, String)> {
+    let mut buses: Vec<i32> = Vec::new();
+    for &(_, bus, present, exist, _, _) in candidates {
+        if (present || exist) && !buses.contains(&bus) {
+            buses.push(bus);
+        }
+    }
 
-    for (adapter_idx, raw_name, pnp) in adl.unique_adapters() {
+    let mut out = Vec::new();
+    for bus in buses {
+        let picked = candidates
+            .iter()
+            .find(|&&(_, b, present, _, _, _)| b == bus && present)
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .find(|&&(_, b, _, exist, _, _)| b == bus && exist)
+            });
+        if let Some((adapter_idx, _, _, _, name, pnp)) = picked {
+            out.push((*adapter_idx, name.clone(), pnp.clone()));
+        }
+    }
+    out
+}
+
+trait GpuI2cTransport {
+    fn i2c_write(&mut self, adapter_idx: i32, line: i32, addr_7bit: u8, data: &mut [u8]) -> bool;
+    fn i2c_read(&mut self, adapter_idx: i32, line: i32, addr_7bit: u8, buf: &mut [u8]) -> bool;
+    fn sleep(&mut self, dur: Duration);
+}
+
+impl GpuI2cTransport for AdlSession {
+    fn i2c_write(&mut self, adapter_idx: i32, line: i32, addr_7bit: u8, data: &mut [u8]) -> bool {
+        AdlSession::i2c_write(self, adapter_idx, line, addr_7bit, data)
+    }
+
+    fn i2c_read(&mut self, adapter_idx: i32, line: i32, addr_7bit: u8, buf: &mut [u8]) -> bool {
+        AdlSession::i2c_read(self, adapter_idx, line, addr_7bit, buf)
+    }
+
+    fn sleep(&mut self, dur: Duration) {
+        if !dur.is_zero() {
+            thread::sleep(dur);
+        }
+    }
+}
+
+/// Gigabyte Blackwell / RDNA 4 (`0x75`) enforces a ~600ms cooldown after a `0x10 0x01` probe
+/// read; retrying before that window expires returns `ADL_ERR` and extends the lockout.
+const BLACKWELL_PROBE_COOLDOWN: Duration = Duration::from_millis(750);
+const BLACKWELL_OFF_CONFIRM_DELAY: Duration = Duration::from_millis(25);
+const LIVE_WRITE_RETRY_MS: &[u64] = &[20, 80, 300];
+const OFF_WRITE_RETRY_MS: &[u64] = &[25, 100, 350, 650];
+
+static GPU_I2C_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static LAST_BLACKWELL_PROBE: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
+fn gpu_i2c_lock() -> &'static Mutex<()> {
+    GPU_I2C_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn last_blackwell_probe() -> &'static Mutex<Option<Instant>> {
+    LAST_BLACKWELL_PROBE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn is_power_off_request(req: &ApplyRequest) -> bool {
+    !req.power_on || req.mode == HardwareMode::Off || req.brightness == 0
+}
+
+fn is_gigabyte_igpu_pnp(pnp: &str) -> bool {
+    pnp.contains("SUBSYS_D0001458")
+}
+
+fn probe_blackwell_line<T: GpuI2cTransport>(
+    transport: &mut T,
+    adapter_idx: i32,
+    line: i32,
+) -> (bool, bool) {
+    let mut probe = encode_blackwell_probe_packet();
+    let write_ok = transport.i2c_write(adapter_idx, line, BLACKWELL_I2C_ADDR, &mut probe);
+    if !write_ok {
+        return (false, false);
+    }
+    let mut resp = [0u8; 4];
+    let valid = transport.i2c_read(adapter_idx, line, BLACKWELL_I2C_ADDR, &mut resp)
+        && is_valid_blackwell_probe_response(&resp);
+    (true, valid)
+}
+
+fn detect_gpu_rgb_with_transport<T: GpuI2cTransport>(
+    transport: &mut T,
+    adapters: &[(i32, String, String)],
+    last_probe_elapsed: Option<Duration>,
+) -> Vec<GpuDeviceInfo> {
+    let mut found = Vec::new();
+    let mut waited_in_process_cooldown = false;
+
+    for (adapter_idx, raw_name, pnp) in adapters {
+        let adapter_idx = *adapter_idx;
         // Only probe Gigabyte subsystem cards (PCI subsystem vendor 1458) to avoid touching unrelated GPUs.
         let is_gigabyte = pnp.contains("SUBSYS_") && pnp.contains("1458");
         if !is_gigabyte {
@@ -362,15 +458,54 @@ pub fn detect_gpu_rgb() -> Vec<GpuDeviceInfo> {
             format!("Gigabyte {raw_name}")
         };
 
-        // 1) Probe Gigabyte RGB Fusion 2.0 Blackwell / RDNA 4 controller at I2C 0x75
+        if !waited_in_process_cooldown {
+            if let Some(elapsed) = last_probe_elapsed {
+                if elapsed < BLACKWELL_PROBE_COOLDOWN {
+                    transport.sleep(BLACKWELL_PROBE_COOLDOWN - elapsed);
+                }
+            }
+            waited_in_process_cooldown = true;
+        }
+
+        // 1) Probe Gigabyte RGB Fusion 2.0 Blackwell / RDNA 4 controller at I2C 0x75.
+        // Try line 1 first (standard Gigabyte RDNA 4 / Blackwell bus); if the MCU ACK'd 0x75 on
+        // write but NACK'd the read due to its ~600ms probe cooldown, wait quietly before retrying
+        // rather than hammering other lines/addresses (which resets the MCU lockout timer).
         let mut matched = false;
+        let mut acked_lines: Vec<i32> = Vec::new();
         for line in 1..=6 {
-            let mut probe = encode_blackwell_probe_packet();
-            if adl.i2c_write(adapter_idx, line, BLACKWELL_I2C_ADDR, &mut probe) {
-                let mut resp = [0u8; 4];
-                if adl.i2c_read(adapter_idx, line, BLACKWELL_I2C_ADDR, &mut resp)
-                    && is_valid_blackwell_probe_response(&resp)
-                {
+            let (write_ok, valid) = probe_blackwell_line(transport, adapter_idx, line);
+            if valid {
+                found.push(GpuDeviceInfo {
+                    name: display_name.clone(),
+                    backend: "AMD ADL I2C".into(),
+                    adapter_idx,
+                    i2c_line: line,
+                    i2c_addr: BLACKWELL_I2C_ADDR,
+                    protocol: GpuRgbProtocol::GigabyteBlackwellRdna4,
+                    zone_count: 6,
+                });
+                matched = true;
+                break;
+            }
+            if write_ok {
+                acked_lines.push(line);
+                if line == 1 {
+                    // Line 1 ACK'd 0x75 on write — do not disturb the bus with lines 2..=6 before
+                    // letting the MCU's probe cooldown expire.
+                    break;
+                }
+            }
+        }
+        if matched {
+            continue;
+        }
+
+        if !acked_lines.is_empty() {
+            transport.sleep(BLACKWELL_PROBE_COOLDOWN);
+            for &line in &acked_lines {
+                let (_, valid) = probe_blackwell_line(transport, adapter_idx, line);
+                if valid {
                     found.push(GpuDeviceInfo {
                         name: display_name.clone(),
                         backend: "AMD ADL I2C".into(),
@@ -384,9 +519,9 @@ pub fn detect_gpu_rgb() -> Vec<GpuDeviceInfo> {
                     break;
                 }
             }
-        }
-        if matched {
-            continue;
+            if matched {
+                continue;
+            }
         }
 
         // 2) Probe legacy Gigabyte RGB Fusion 2.0 GPU controller (0x73, 0x71, 0x70, 0x62)
@@ -394,9 +529,9 @@ pub fn detect_gpu_rgb() -> Vec<GpuDeviceInfo> {
             let mut hit = false;
             for line in 1..=6 {
                 let mut probe = [0xABu8, 0, 0, 0, 0, 0, 0, 0];
-                if adl.i2c_write(adapter_idx, line, addr, &mut probe) {
+                if transport.i2c_write(adapter_idx, line, addr, &mut probe) {
                     let mut resp = [0u8; 4];
-                    if adl.i2c_read(adapter_idx, line, addr, &mut resp) && resp[0] == 0xAB {
+                    if transport.i2c_read(adapter_idx, line, addr, &mut resp) && resp[0] == 0xAB {
                         found.push(GpuDeviceInfo {
                             name: display_name.clone(),
                             backend: "AMD ADL I2C".into(),
@@ -412,7 +547,29 @@ pub fn detect_gpu_rgb() -> Vec<GpuDeviceInfo> {
                 }
             }
             if hit {
+                matched = true;
                 break;
+            }
+        }
+        if matched {
+            continue;
+        }
+
+        // 3) If a discrete Gigabyte GPU was in the middle of an MCU I2C lockout (even the initial
+        // 0x75 write returned NACK), give it one quiet cooldown window and retry line 1 once.
+        if acked_lines.is_empty() && !is_gigabyte_igpu_pnp(pnp) {
+            transport.sleep(BLACKWELL_PROBE_COOLDOWN);
+            let (_, valid) = probe_blackwell_line(transport, adapter_idx, 1);
+            if valid {
+                found.push(GpuDeviceInfo {
+                    name: display_name,
+                    backend: "AMD ADL I2C".into(),
+                    adapter_idx,
+                    i2c_line: 1,
+                    i2c_addr: BLACKWELL_I2C_ADDR,
+                    protocol: GpuRgbProtocol::GigabyteBlackwellRdna4,
+                    zone_count: 6,
+                });
             }
         }
     }
@@ -420,44 +577,118 @@ pub fn detect_gpu_rgb() -> Vec<GpuDeviceInfo> {
     found
 }
 
-/// Apply the current lighting state to a detected GPU RGB controller.
-pub fn apply_to_gpu(gpu: &GpuDeviceInfo, req: &ApplyRequest) -> Result<(), String> {
-    let adl = AdlSession::open().ok_or_else(|| "atiadlxx.dll unavailable".to_string())?;
+fn write_with_retry<T: GpuI2cTransport>(
+    transport: &mut T,
+    adapter_idx: i32,
+    line: i32,
+    addr: u8,
+    pkt: &[u8],
+    retry_delays_ms: &[u64],
+) -> bool {
+    let mut buf = pkt.to_vec();
+    if transport.i2c_write(adapter_idx, line, addr, &mut buf) {
+        return true;
+    }
+    for &delay_ms in retry_delays_ms {
+        transport.sleep(Duration::from_millis(delay_ms));
+        buf.copy_from_slice(pkt);
+        if transport.i2c_write(adapter_idx, line, addr, &mut buf) {
+            return true;
+        }
+    }
+    false
+}
+
+fn apply_blackwell_pass<T: GpuI2cTransport>(
+    transport: &mut T,
+    gpu: &GpuDeviceInfo,
+    req: &ApplyRequest,
+    retry_delays_ms: &[u64],
+) -> Vec<u8> {
+    let mut failed_zones = Vec::new();
+    for zone in 0..gpu.zone_count {
+        let zc = req.effective_zone_rgb(zone as usize);
+        let effective_mode =
+            if req.smooth_rgb_scaling && req.power_on && req.mode != HardwareMode::Off {
+                HardwareMode::MusicSync
+            } else {
+                req.mode
+            };
+        let pkt = encode_blackwell_zone_packet(
+            zone,
+            effective_mode,
+            req.power_on,
+            zc.r,
+            zc.g,
+            zc.b,
+            req.brightness,
+        );
+        if !write_with_retry(
+            transport,
+            gpu.adapter_idx,
+            gpu.i2c_line,
+            gpu.i2c_addr,
+            &pkt,
+            retry_delays_ms,
+        ) {
+            failed_zones.push(zone);
+        }
+    }
+    failed_zones
+}
+
+fn apply_to_gpu_with_transport<T: GpuI2cTransport>(
+    transport: &mut T,
+    gpu: &GpuDeviceInfo,
+    req: &ApplyRequest,
+) -> Result<(), String> {
+    let is_off = is_power_off_request(req);
+    let retry_delays = if is_off {
+        OFF_WRITE_RETRY_MS
+    } else {
+        LIVE_WRITE_RETRY_MS
+    };
 
     match gpu.protocol {
         GpuRgbProtocol::GigabyteBlackwellRdna4 => {
-            for zone in 0..gpu.zone_count {
-                let zc = req.effective_zone_rgb(zone as usize);
-                let effective_mode = if req.smooth_rgb_scaling && req.power_on && req.mode != HardwareMode::Off {
-                    HardwareMode::MusicSync
-                } else {
-                    req.mode
-                };
-                let mut pkt = encode_blackwell_zone_packet(
-                    zone,
-                    effective_mode,
-                    req.power_on,
-                    zc.r,
-                    zc.g,
-                    zc.b,
-                    req.brightness,
-                );
-                if !adl.i2c_write(gpu.adapter_idx, gpu.i2c_line, gpu.i2c_addr, &mut pkt) {
-                    return Err(format!(
-                        "AMD ADL I2C write failed on {} zone {}",
-                        gpu.name, zone
-                    ));
-                }
+            let first_failed = apply_blackwell_pass(transport, gpu, req, retry_delays);
+
+            // When turning lights off, send a second confirmation pass after a short settle delay
+            // so zones exiting an active hardware effect or rapid Music Sync stream reliably latch
+            // Static (0, 0, 0).
+            let final_failed = if is_off {
+                transport.sleep(BLACKWELL_OFF_CONFIRM_DELAY);
+                apply_blackwell_pass(transport, gpu, req, retry_delays)
+            } else {
+                first_failed
+            };
+
+            if !final_failed.is_empty() {
+                let zones: Vec<String> = final_failed.iter().map(|z| z.to_string()).collect();
+                return Err(format!(
+                    "AMD ADL I2C write failed on {} zone(s) {}",
+                    gpu.name,
+                    zones.join(", ")
+                ));
             }
+
             if req.save_to_flash {
-                let mut save = encode_blackwell_save_packet();
-                let _ = adl.i2c_write(gpu.adapter_idx, gpu.i2c_line, gpu.i2c_addr, &mut save);
+                transport.sleep(Duration::from_millis(10));
+                let save = encode_blackwell_save_packet();
+                let _ = write_with_retry(
+                    transport,
+                    gpu.adapter_idx,
+                    gpu.i2c_line,
+                    gpu.i2c_addr,
+                    &save,
+                    retry_delays,
+                );
             }
             Ok(())
         }
         GpuRgbProtocol::GigabyteFusion2Legacy => {
             let zc = req.effective_zone_rgb(0);
-            let (mut color_pkt, mut mode_pkt) = encode_legacy_gpu_mode_packet(
+            let (color_pkt, mode_pkt) = encode_legacy_gpu_mode_packet(
                 req.mode,
                 req.power_on,
                 zc.r,
@@ -465,9 +696,44 @@ pub fn apply_to_gpu(gpu: &GpuDeviceInfo, req: &ApplyRequest) -> Result<(), Strin
                 zc.b,
                 req.brightness,
             );
-            if !adl.i2c_write(gpu.adapter_idx, gpu.i2c_line, gpu.i2c_addr, &mut color_pkt)
-                || !adl.i2c_write(gpu.adapter_idx, gpu.i2c_line, gpu.i2c_addr, &mut mode_pkt)
-            {
+            let first_ok = write_with_retry(
+                transport,
+                gpu.adapter_idx,
+                gpu.i2c_line,
+                gpu.i2c_addr,
+                &color_pkt,
+                retry_delays,
+            ) && write_with_retry(
+                transport,
+                gpu.adapter_idx,
+                gpu.i2c_line,
+                gpu.i2c_addr,
+                &mode_pkt,
+                retry_delays,
+            );
+
+            let final_ok = if is_off {
+                transport.sleep(BLACKWELL_OFF_CONFIRM_DELAY);
+                write_with_retry(
+                    transport,
+                    gpu.adapter_idx,
+                    gpu.i2c_line,
+                    gpu.i2c_addr,
+                    &color_pkt,
+                    retry_delays,
+                ) && write_with_retry(
+                    transport,
+                    gpu.adapter_idx,
+                    gpu.i2c_line,
+                    gpu.i2c_addr,
+                    &mode_pkt,
+                    retry_delays,
+                )
+            } else {
+                first_ok
+            };
+
+            if !final_ok {
                 return Err(format!("AMD ADL I2C write failed on {}", gpu.name));
             }
             Ok(())
@@ -475,9 +741,115 @@ pub fn apply_to_gpu(gpu: &GpuDeviceInfo, req: &ApplyRequest) -> Result<(), Strin
     }
 }
 
+/// Detect any supported user-mode GPU RGB controller (currently Gigabyte AMD Radeon RX 6000/7000/9000
+/// via inbox `atiadlxx.dll`). Never installs or requires a kernel driver.
+pub fn detect_gpu_rgb() -> Vec<GpuDeviceInfo> {
+    let _guard = gpu_i2c_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut adl) = AdlSession::open() else {
+        return Vec::new();
+    };
+    let adapters = adl.unique_adapters();
+    let last_elapsed = last_blackwell_probe()
+        .lock()
+        .ok()
+        .and_then(|g| g.map(|t| t.elapsed()));
+    let found = detect_gpu_rgb_with_transport(&mut adl, &adapters, last_elapsed);
+    if let Ok(mut guard) = last_blackwell_probe().lock() {
+        *guard = Some(Instant::now());
+    }
+    found
+}
+
+/// Apply the current lighting state to a detected GPU RGB controller.
+pub fn apply_to_gpu(gpu: &GpuDeviceInfo, req: &ApplyRequest) -> Result<(), String> {
+    let _guard = gpu_i2c_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut adl = AdlSession::open().ok_or_else(|| "atiadlxx.dll unavailable".to_string())?;
+    apply_to_gpu_with_transport(&mut adl, gpu, req)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rgb_core::Rgb;
+    use std::collections::VecDeque;
+
+    struct MockI2c {
+        write_results: VecDeque<bool>,
+        read_results: VecDeque<(bool, [u8; 4])>,
+        writes: Vec<(i32, i32, u8, Vec<u8>)>,
+        sleeps: Vec<Duration>,
+    }
+
+    impl MockI2c {
+        fn new() -> Self {
+            Self {
+                write_results: VecDeque::new(),
+                read_results: VecDeque::new(),
+                writes: Vec::new(),
+                sleeps: Vec::new(),
+            }
+        }
+    }
+
+    impl GpuI2cTransport for MockI2c {
+        fn i2c_write(
+            &mut self,
+            adapter_idx: i32,
+            line: i32,
+            addr_7bit: u8,
+            data: &mut [u8],
+        ) -> bool {
+            self.writes.push((adapter_idx, line, addr_7bit, data.to_vec()));
+            self.write_results.pop_front().unwrap_or(true)
+        }
+
+        fn i2c_read(
+            &mut self,
+            _adapter_idx: i32,
+            _line: i32,
+            _addr_7bit: u8,
+            buf: &mut [u8],
+        ) -> bool {
+            let (ok, bytes) = self
+                .read_results
+                .pop_front()
+                .unwrap_or((false, [0u8; 4]));
+            for (dst, src) in buf.iter_mut().zip(bytes.iter()) {
+                *dst = *src;
+            }
+            ok
+        }
+
+        fn sleep(&mut self, dur: Duration) {
+            self.sleeps.push(dur);
+        }
+    }
+
+    fn test_gpu() -> GpuDeviceInfo {
+        GpuDeviceInfo {
+            name: "Gigabyte AMD Radeon RX 9060 XT".into(),
+            backend: "AMD ADL I2C".into(),
+            adapter_idx: 5,
+            i2c_line: 1,
+            i2c_addr: BLACKWELL_I2C_ADDR,
+            protocol: GpuRgbProtocol::GigabyteBlackwellRdna4,
+            zone_count: 6,
+        }
+    }
+
+    fn test_req(power_on: bool, mode: HardwareMode, brightness: u8) -> ApplyRequest {
+        ApplyRequest {
+            power_on,
+            color: Rgb::new(0xFF, 0xD6, 0x99),
+            brightness,
+            mode,
+            save_to_flash: false,
+            headers: Vec::new(),
+            zone_colors: Vec::new(),
+            fan_led_colors: Vec::new(),
+            smooth_rgb_scaling: false,
+        }
+    }
 
     #[test]
     fn blackwell_probe_packet_and_response_validation() {
@@ -515,5 +887,165 @@ mod tests {
         let off = encode_blackwell_zone_packet(0, HardwareMode::Static, false, 255, 255, 255, 100);
         assert_eq!(off[2], 0x01);
         assert_eq!(&off[5..8], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn select_unique_adapters_prefers_present_output_per_bus() {
+        let candidates = vec![
+            (
+                4,
+                3,
+                false,
+                true,
+                "AMD Radeon RX 9060 XT".into(),
+                "PCI\\VEN_1002&DEV_7590&SUBSYS_24381458".into(),
+            ),
+            (
+                5,
+                3,
+                true,
+                true,
+                "AMD Radeon RX 9060 XT".into(),
+                "PCI\\VEN_1002&DEV_7590&SUBSYS_24381458".into(),
+            ),
+        ];
+        let picked = select_unique_adapters(&candidates);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].0, 5);
+    }
+
+    #[test]
+    fn detect_blackwell_recovers_after_probe_cooldown_nack_without_spamming_other_lines() {
+        let mut mock = MockI2c::new();
+        // Attempt 1 on line 1: write ACKs 0x75, read NACKs (MCU cooldown)
+        mock.write_results.push_back(true);
+        mock.read_results.push_back((false, [0; 4]));
+        // Attempt 2 on line 1 after cooldown sleep: write ACKs, read returns valid signature
+        mock.write_results.push_back(true);
+        mock.read_results.push_back((true, [0x01, 0x01, 0x01, 0x00]));
+
+        let adapters = vec![(
+            5,
+            "AMD Radeon RX 9060 XT".into(),
+            "PCI\\VEN_1002&DEV_7590&SUBSYS_24381458".into(),
+        )];
+        let found = detect_gpu_rgb_with_transport(&mut mock, &adapters, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].adapter_idx, 5);
+        assert_eq!(found[0].i2c_line, 1);
+        assert_eq!(found[0].protocol, GpuRgbProtocol::GigabyteBlackwellRdna4);
+        // Should only have touched line 1 twice (no bus spam on lines 2..=6 or legacy addrs)
+        assert_eq!(mock.writes.len(), 2);
+        assert!(mock.writes.iter().all(|w| w.1 == 1 && w.2 == BLACKWELL_I2C_ADDR));
+        assert_eq!(mock.sleeps, vec![BLACKWELL_PROBE_COOLDOWN]);
+    }
+
+    #[test]
+    fn detect_blackwell_waits_remaining_in_process_cooldown_and_skips_igpu_blind_retry() {
+        let mut mock = MockI2c::new();
+        // iGPU: all 6 Blackwell lines + 24 legacy probes fail write
+        for _ in 0..30 {
+            mock.write_results.push_back(false);
+        }
+        // dGPU: line 1 succeeds on first attempt
+        mock.write_results.push_back(true);
+        mock.read_results.push_back((true, [0x01, 0x01, 0x01, 0x00]));
+
+        let adapters = vec![
+            (
+                0,
+                "AMD Radeon(TM) Graphics".into(),
+                "PCI\\VEN_1002&DEV_164E&SUBSYS_D0001458".into(),
+            ),
+            (
+                5,
+                "AMD Radeon RX 9060 XT".into(),
+                "PCI\\VEN_1002&DEV_7590&SUBSYS_24381458".into(),
+            ),
+        ];
+        let found = detect_gpu_rgb_with_transport(
+            &mut mock,
+            &adapters,
+            Some(Duration::from_millis(200)),
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].adapter_idx, 5);
+        // Only waited the remaining 550ms once; did NOT stall 750ms on the iGPU
+        assert_eq!(mock.sleeps, vec![Duration::from_millis(550)]);
+    }
+
+    #[test]
+    fn apply_off_retries_transient_nacks_and_sends_confirmation_pass_for_all_zones() {
+        let mut mock = MockI2c::new();
+        // Pass 1: zone 0 fails once then succeeds; zones 1..5 succeed immediately
+        mock.write_results.push_back(false);
+        mock.write_results.push_back(true);
+        for _ in 1..6 {
+            mock.write_results.push_back(true);
+        }
+        // Pass 2 (confirmation): zone 3 fails twice then succeeds; rest succeed
+        for z in 0..6 {
+            if z == 3 {
+                mock.write_results.push_back(false);
+                mock.write_results.push_back(false);
+                mock.write_results.push_back(true);
+            } else {
+                mock.write_results.push_back(true);
+            }
+        }
+
+        let gpu = test_gpu();
+        let req = test_req(false, HardwareMode::MusicSync, 100);
+        let res = apply_to_gpu_with_transport(&mut mock, &gpu, &req);
+        assert!(res.is_ok(), "expected off apply to recover, got {res:?}");
+
+        // 6 zones pass 1 (+1 retry) + 6 zones pass 2 (+2 retries) = 15 writes
+        assert_eq!(mock.writes.len(), 15);
+        // Every single write must encode Static (0x01) + RGB(0, 0, 0)
+        for (_, _, _, pkt) in &mock.writes {
+            assert_eq!(pkt[0], BLACKWELL_REG_MODE);
+            assert_eq!(pkt[2], 0x01);
+            assert_eq!(&pkt[5..8], &[0, 0, 0]);
+        }
+        assert!(mock.sleeps.contains(&BLACKWELL_OFF_CONFIRM_DELAY));
+    }
+
+    #[test]
+    fn apply_off_does_not_abort_remaining_zones_when_zone_0_fails_permanently() {
+        let mut mock = MockI2c::new();
+        // Pass 1: zone 0 fails all 5 attempts (1 initial + 4 retries), zones 1..5 succeed
+        for _ in 0..5 {
+            mock.write_results.push_back(false);
+        }
+        for _ in 1..6 {
+            mock.write_results.push_back(true);
+        }
+        // Pass 2: zone 0 fails all 5 attempts, zones 1..5 succeed
+        for _ in 0..5 {
+            mock.write_results.push_back(false);
+        }
+        for _ in 1..6 {
+            mock.write_results.push_back(true);
+        }
+
+        let gpu = test_gpu();
+        let req = test_req(false, HardwareMode::Static, 100);
+        let err = apply_to_gpu_with_transport(&mut mock, &gpu, &req).unwrap_err();
+        assert!(err.contains("zone(s) 0"), "unexpected error: {err}");
+        // Zones 1..5 must STILL have been written on both passes
+        for zone in 1u8..6 {
+            let count = mock.writes.iter().filter(|w| w.3[9] == zone).count();
+            assert_eq!(count, 2, "zone {zone} should have been written twice");
+        }
+    }
+
+    #[test]
+    fn apply_on_live_update_is_single_pass_for_low_latency() {
+        let mut mock = MockI2c::new();
+        let gpu = test_gpu();
+        let req = test_req(true, HardwareMode::Static, 80);
+        apply_to_gpu_with_transport(&mut mock, &gpu, &req).unwrap();
+        assert_eq!(mock.writes.len(), 6);
+        assert!(mock.sleeps.is_empty());
     }
 }

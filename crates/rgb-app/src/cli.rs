@@ -1,3 +1,5 @@
+use crate::ui::{WINDOW_CLASS, WM_RELOAD_CONFIG};
+use core::ptr::null;
 use rgb_core::{AppConfig, Controller, HardwareMode, Rgb};
 use rgb_drivers::{
     apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, MockController,
@@ -6,6 +8,9 @@ use rgb_hid::enumerate_hid_devices;
 use rgb_platform::{
     detect_conflicts, install_windows_app, read_motherboard_info, uninstall_windows_app,
     InstanceGuard,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,6 +325,27 @@ fn run_dump_hid() -> i32 {
     0
 }
 
+fn notify_running_gui_reload() {
+    let class_w: Vec<u16> = WINDOW_CLASS.encode_utf16().chain(core::iter::once(0)).collect();
+    unsafe {
+        let hwnd = FindWindowW(class_w.as_ptr(), null());
+        if !hwnd.is_null() {
+            let mut result: usize = 0;
+            // Synchronously let the running tray/GUI instance reload config.toml and stop any
+            // active Music Sync / animation thread before CLI writes the final off/static state.
+            let _ = SendMessageTimeoutW(
+                hwnd,
+                WM_RELOAD_CONFIG,
+                1,
+                0,
+                SMTO_ABORTIFHUNG,
+                1500,
+                &mut result,
+            );
+        }
+    }
+}
+
 fn run_apply(
     color: Option<Rgb>,
     brightness: Option<u8>,
@@ -369,41 +395,63 @@ fn run_apply(
         return 0;
     }
 
-    let controllers = detect_controllers();
-    let Some(target) = controllers.first() else {
-        eprintln!("No supported motherboard RGB HID controller detected.");
-        return 1;
-    };
+    if save_config {
+        if let Err(e) = cfg.save(&cfg_path) {
+            eprintln!("Warning: failed to save config: {e}");
+        } else {
+            notify_running_gui_reload();
+        }
+    }
 
-    if let Err(e) = apply_to_detected(target, &request) {
-        eprintln!("Failed to apply to {}: {e}", target.info.name);
+    let controllers = detect_controllers();
+    let mut applied_any = false;
+    let mut had_error = false;
+
+    if let Some(target) = controllers.first() {
+        if let Err(e) = apply_to_detected(target, &request) {
+            eprintln!("Failed to apply to {}: {e}", target.info.name);
+            had_error = true;
+        } else {
+            applied_any = true;
+            println!(
+                "Applied to {}: power={} color={} brightness={}% mode={}",
+                target.info.name,
+                request.power_on,
+                request.color.to_hex(),
+                request.brightness,
+                request.mode.display_name()
+            );
+        }
+    } else if !cfg.sync_gpu {
+        eprintln!("No supported motherboard RGB HID controller detected.");
         return 1;
     }
 
     if cfg.sync_gpu {
-        for gpu in detect_gpu_rgb() {
+        let gpus = detect_gpu_rgb();
+        if gpus.is_empty() && !applied_any {
+            eprintln!("No supported motherboard or GPU RGB controller detected.");
+            return 1;
+        }
+        for gpu in gpus {
             match apply_to_gpu(&gpu, &request) {
-                Ok(()) => println!("Synced GPU: {}", gpu.short_label()),
-                Err(e) => eprintln!("Warning: GPU sync failed for {}: {e}", gpu.name),
+                Ok(()) => {
+                    applied_any = true;
+                    println!("Synced GPU: {}", gpu.short_label());
+                }
+                Err(e) => {
+                    had_error = true;
+                    eprintln!("Warning: GPU sync failed for {}: {e}", gpu.name);
+                }
             }
         }
     }
 
-    if save_config {
-        if let Err(e) = cfg.save(&cfg_path) {
-            eprintln!("Warning: applied to hardware, but failed to save config: {e}");
-        }
+    if !applied_any || had_error {
+        1
+    } else {
+        0
     }
-
-    println!(
-        "Applied to {}: power={} color={} brightness={}% mode={}",
-        target.info.name,
-        request.power_on,
-        request.color.to_hex(),
-        request.brightness,
-        request.mode.display_name()
-    );
-    0
 }
 
 #[cfg(test)]
