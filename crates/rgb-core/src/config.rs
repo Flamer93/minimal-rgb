@@ -423,8 +423,12 @@ impl AppConfig {
             ));
             out.push_str(&format!("reversed = {}\n", item.reversed));
             out.push_str(&format!(
-                "scale = {:.2}\n",
-                crate::layout::quantize_scale(item.scale)
+                "scale_x = {:.2}\n",
+                crate::layout::quantize_scale(item.scale_x)
+            ));
+            out.push_str(&format!(
+                "scale_y = {:.2}\n",
+                crate::layout::quantize_scale(item.scale_y)
             ));
             out.push_str(&format!(
                 "fan_count = {}\n",
@@ -590,7 +594,23 @@ impl AppConfig {
                     "scale" | "size" => {
                         if let Ok(f) = val.parse::<f32>() {
                             if f.is_finite() {
-                                item.scale = crate::layout::quantize_scale(f);
+                                let q = crate::layout::quantize_scale(f);
+                                item.scale_x = q;
+                                item.scale_y = q;
+                            }
+                        }
+                    }
+                    "scale_x" | "width" => {
+                        if let Ok(f) = val.parse::<f32>() {
+                            if f.is_finite() {
+                                item.scale_x = crate::layout::quantize_scale(f);
+                            }
+                        }
+                    }
+                    "scale_y" | "height" => {
+                        if let Ok(f) = val.parse::<f32>() {
+                            if f.is_finite() {
+                                item.scale_y = crate::layout::quantize_scale(f);
                             }
                         }
                     }
@@ -821,7 +841,8 @@ mod tests {
                         kind: LayoutItemKind::Aio,
                         rotation_deg: 90,
                         reversed: true,
-                        scale: 1.35,
+                        scale_x: 1.45,
+                        scale_y: 0.80,
                         fan_count: 3,
                     },
                     LayoutItem {
@@ -831,7 +852,8 @@ mod tests {
                         kind: LayoutItemKind::Gpu,
                         rotation_deg: 0,
                         reversed: false,
-                        scale: 0.85,
+                        scale_x: 1.20,
+                        scale_y: 0.90,
                         fan_count: 1,
                     },
                 ],

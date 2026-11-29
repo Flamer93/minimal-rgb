@@ -4,8 +4,8 @@ use crate::model::{HeaderConfig, HeaderInfo, HeaderKind};
 /// Stable layout identifier used for the synced GPU on the 2D canvas.
 pub const GPU_LAYOUT_ID: &str = "gpu";
 pub const DEFAULT_LAYOUT_SCALE: f32 = 1.0;
-pub const MIN_LAYOUT_SCALE: f32 = 0.50;
-pub const MAX_LAYOUT_SCALE: f32 = 2.20;
+pub const MIN_LAYOUT_SCALE: f32 = 0.40;
+pub const MAX_LAYOUT_SCALE: f32 = 3.00;
 pub const MIN_LAYOUT_FAN_COUNT: u8 = 1;
 pub const MAX_LAYOUT_FAN_COUNT: u8 = 8;
 
@@ -173,8 +173,10 @@ pub struct LayoutItem {
     pub rotation_deg: u16,
     /// Flips the physical LED traversal direction along the item's axis.
     pub reversed: bool,
-    /// Visual and physical spatial scale multiplier (`0.50..=2.20`, default `1.0`).
-    pub scale: f32,
+    /// Visual and physical horizontal width/length multiplier (`0.40..=3.00`, default `1.0`).
+    pub scale_x: f32,
+    /// Visual and physical vertical height multiplier (`0.40..=3.00`, default `1.0`).
+    pub scale_y: f32,
     /// Number of fans daisy-chained on this item (used by `Fan` and `Aio`, `1..=8`).
     pub fan_count: u8,
 }
@@ -195,13 +197,22 @@ impl LayoutItem {
             kind,
             rotation_deg: normalize_rotation(rotation_deg),
             reversed,
-            scale: DEFAULT_LAYOUT_SCALE,
+            scale_x: DEFAULT_LAYOUT_SCALE,
+            scale_y: DEFAULT_LAYOUT_SCALE,
             fan_count: MIN_LAYOUT_FAN_COUNT,
         }
     }
 
     pub fn with_scale(mut self, scale: f32) -> Self {
-        self.scale = quantize_scale(scale);
+        let q = quantize_scale(scale);
+        self.scale_x = q;
+        self.scale_y = q;
+        self
+    }
+
+    pub fn with_size(mut self, scale_x: f32, scale_y: f32) -> Self {
+        self.scale_x = quantize_scale(scale_x);
+        self.scale_y = quantize_scale(scale_y);
         self
     }
 
@@ -215,12 +226,20 @@ impl LayoutItem {
         self.y = quantize_coord(y);
     }
 
-    pub fn set_scale(&mut self, scale: f32) {
-        self.scale = quantize_scale(scale);
+    pub fn set_scale_x(&mut self, scale_x: f32) {
+        self.scale_x = quantize_scale(scale_x);
     }
 
-    pub fn adjust_scale(&mut self, delta: f32) {
-        self.scale = quantize_scale(self.scale + delta);
+    pub fn set_scale_y(&mut self, scale_y: f32) {
+        self.scale_y = quantize_scale(scale_y);
+    }
+
+    pub fn adjust_scale_x(&mut self, delta: f32) {
+        self.scale_x = quantize_scale(self.scale_x + delta);
+    }
+
+    pub fn adjust_scale_y(&mut self, delta: f32) {
+        self.scale_y = quantize_scale(self.scale_y + delta);
     }
 
     pub fn set_fan_count(&mut self, count: u8) {
@@ -232,6 +251,24 @@ impl LayoutItem {
             clamp_fan_count(self.fan_count)
         } else {
             1
+        }
+    }
+
+    /// Physical scale factor along the item's primary LED axis (`scale_y` when vertical, `scale_x` when horizontal).
+    pub fn axis_scale(&self) -> f32 {
+        if self.is_vertical() {
+            quantize_scale(self.scale_y)
+        } else {
+            quantize_scale(self.scale_x)
+        }
+    }
+
+    /// Physical scale factor perpendicular to the item's primary LED axis.
+    pub fn cross_scale(&self) -> f32 {
+        if self.is_vertical() {
+            quantize_scale(self.scale_x)
+        } else {
+            quantize_scale(self.scale_y)
         }
     }
 
@@ -247,7 +284,7 @@ impl LayoutItem {
             LayoutItemKind::Ram => LayoutItemKind::Ram.default_span(),
             LayoutItemKind::Gpu => LayoutItemKind::Gpu.default_span(),
         };
-        (base * quantize_scale(self.scale)).clamp(0.06, 0.98)
+        (base * self.axis_scale()).clamp(0.06, 0.98)
     }
 
     pub fn rotate_90_cw(&mut self) {
@@ -456,12 +493,13 @@ pub fn sample_led_position(item: &LayoutItem, led_index: usize, led_count: usize
         if fan_leds <= 1 {
             return (fx, fy);
         }
-        let radius = (span / fans as f32) * 0.38;
+        let radius_axis = (span / fans as f32) * 0.38;
+        let radius_cross = (item.kind.default_span() * item.cross_scale() * 0.38).clamp(0.02, 0.45);
         let perp_x = -dy;
         let perp_y = dx;
         let theta = (local_idx as f32 / fan_leds as f32) * core::f32::consts::TAU;
-        let lx = fx - dx * radius * theta.cos() + perp_x * radius * theta.sin();
-        let ly = fy - dy * radius * theta.cos() + perp_y * radius * theta.sin();
+        let lx = fx - dx * radius_axis * theta.cos() + perp_x * radius_cross * theta.sin();
+        let ly = fy - dy * radius_axis * theta.cos() + perp_y * radius_cross * theta.sin();
         return (lx.clamp(0.0, 1.0), ly.clamp(0.0, 1.0));
     }
 
@@ -737,15 +775,22 @@ mod tests {
         let (l35x, _) = sample_led_position(&bank, 35, 36);
         assert!(l0x < l35x);
 
-        // Scaling larger expands the physical span; scaling smaller contracts it
-        let small = LayoutItem::new("d_led1", 0.5, 0.5, LayoutItemKind::Strip, 0, false)
-            .with_scale(0.6);
-        let big = LayoutItem::new("d_led1", 0.5, 0.5, LayoutItemKind::Strip, 0, false)
-            .with_scale(1.8);
-        assert!(big.effective_span() > small.effective_span());
-        let (sx0, _) = sample_led_position(&small, 0, 10);
-        let (bx0, _) = sample_led_position(&big, 0, 10);
+        // Scaling length/width vs height adjusts physical span independently along the active axis
+        let narrow = LayoutItem::new("d_led1", 0.5, 0.5, LayoutItemKind::Strip, 0, false)
+            .with_size(0.6, 2.0);
+        let wide = LayoutItem::new("d_led1", 0.5, 0.5, LayoutItemKind::Strip, 0, false)
+            .with_size(2.0, 0.6);
+        assert!(wide.effective_span() > narrow.effective_span());
+        let (sx0, _) = sample_led_position(&narrow, 0, 10);
+        let (bx0, _) = sample_led_position(&wide, 0, 10);
         assert!(bx0 < sx0);
+
+        // When rotated 90 degrees (vertical), height (`scale_y`) controls the primary span
+        let tall_vert = LayoutItem::new("d_led1", 0.5, 0.5, LayoutItemKind::Strip, 90, false)
+            .with_size(0.6, 2.0);
+        let short_vert = LayoutItem::new("d_led1", 0.5, 0.5, LayoutItemKind::Strip, 90, false)
+            .with_size(2.0, 0.6);
+        assert!(tall_vert.effective_span() > short_vert.effective_span());
 
         // AIO supports fan count (1 = pump block, 2-3 = radiator fans)
         let aio_rad = LayoutItem::new("d_led2", 0.5, 0.2, LayoutItemKind::Aio, 0, false)

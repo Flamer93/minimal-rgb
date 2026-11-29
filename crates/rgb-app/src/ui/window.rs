@@ -61,7 +61,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING,
     CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CW_USEDEFAULT, DI_NORMAL,
     EN_CHANGE, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, HICON, HTCLIENT, ICON_BIG, ICON_SMALL,
-    IDC_ARROW, IDC_SIZEALL, IDC_SIZENWSE, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING,
+    IDC_ARROW, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON, LR_DEFAULTCOLOR,
+    MF_SEPARATOR, MF_STRING,
     MSG, SM_CXSMICON, SM_CYSMICON, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE,
     WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY,
@@ -110,8 +111,10 @@ const ID_POS_KIND_COMBO: i32 = 205;
 const ID_POS_ROTATE_BTN: i32 = 206;
 const ID_POS_FLIP_BTN: i32 = 207;
 const ID_POS_FANS_COMBO: i32 = 208;
-const ID_POS_SIZE_DEC_BTN: i32 = 209;
-const ID_POS_SIZE_INC_BTN: i32 = 210;
+const ID_POS_W_DEC_BTN: i32 = 209;
+const ID_POS_W_INC_BTN: i32 = 210;
+const ID_POS_H_DEC_BTN: i32 = 211;
+const ID_POS_H_INC_BTN: i32 = 212;
 const ID_HDR_CHECK_BASE: i32 = 300;
 const ID_HDR_NAME_EDIT_BASE: i32 = 350;
 const ID_HDR_LED_EDIT_BASE: i32 = 400;
@@ -156,7 +159,9 @@ enum DragTarget {
     SvBox,
     HueBar,
     LayoutItem,
-    ResizeLayoutItem,
+    ResizeLayoutWidth,
+    ResizeLayoutHeight,
+    ResizeLayoutCorner,
 }
 
 struct WorkerJob {
@@ -503,19 +508,24 @@ struct AppState {
     // Position tab canvas & inspector state
     selected_layout_id: String,
     drag_layout_offset: (i32, i32),
-    resize_start_dist: f32,
-    resize_start_scale: f32,
+    resize_start_dx: f32,
+    resize_start_dy: f32,
+    resize_start_scale_x: f32,
+    resize_start_scale_y: f32,
     pos_canvas_rect: RECT,
     pos_toolbar_rect: RECT,
-    pos_size_val_rect: RECT,
+    pos_w_val_rect: RECT,
+    pos_h_val_rect: RECT,
     pos_sweep_combo: HWND,
     pos_reset_layout_btn: HWND,
     pos_kind_combo: HWND,
     pos_rotate_btn: HWND,
     pos_flip_btn: HWND,
     pos_fans_combo: HWND,
-    pos_size_dec_btn: HWND,
-    pos_size_inc_btn: HWND,
+    pos_w_dec_btn: HWND,
+    pos_w_inc_btn: HWND,
+    pos_h_dec_btn: HWND,
+    pos_h_inc_btn: HWND,
 
     // Headers child controls (shown on Position tab below canvas)
     hdr_reset_btn: HWND,
@@ -803,19 +813,24 @@ impl AppState {
             apply_save_btn: null_mut(),
             selected_layout_id,
             drag_layout_offset: (0, 0),
-            resize_start_dist: 1.0,
-            resize_start_scale: DEFAULT_LAYOUT_SCALE,
+            resize_start_dx: 1.0,
+            resize_start_dy: 1.0,
+            resize_start_scale_x: DEFAULT_LAYOUT_SCALE,
+            resize_start_scale_y: DEFAULT_LAYOUT_SCALE,
             pos_canvas_rect: zero_rect(),
             pos_toolbar_rect: zero_rect(),
-            pos_size_val_rect: zero_rect(),
+            pos_w_val_rect: zero_rect(),
+            pos_h_val_rect: zero_rect(),
             pos_sweep_combo: null_mut(),
             pos_reset_layout_btn: null_mut(),
             pos_kind_combo: null_mut(),
             pos_rotate_btn: null_mut(),
             pos_flip_btn: null_mut(),
             pos_fans_combo: null_mut(),
-            pos_size_dec_btn: null_mut(),
-            pos_size_inc_btn: null_mut(),
+            pos_w_dec_btn: null_mut(),
+            pos_w_inc_btn: null_mut(),
+            pos_h_dec_btn: null_mut(),
+            pos_h_inc_btn: null_mut(),
             hdr_reset_btn: null_mut(),
             hdr_reset_names_btn: null_mut(),
             header_rows: Vec::new(),
@@ -1193,9 +1208,10 @@ impl AppState {
                 }
             }
         };
-        let scale = quantize_scale(item.scale);
-        let sw = ((bw as f32) * scale).round().clamp(30.0, 380.0) as i32;
-        let sh = ((bh as f32) * scale).round().clamp(22.0, 188.0) as i32;
+        let sx = quantize_scale(item.scale_x);
+        let sy = quantize_scale(item.scale_y);
+        let sw = ((bw as f32) * sx).round().clamp(30.0, 410.0) as i32;
+        let sh = ((bh as f32) * sy).round().clamp(24.0, 204.0) as i32;
         let hw = self.s(sw) / 2;
         let hh = self.s(sh) / 2;
         RECT {
@@ -1206,14 +1222,36 @@ impl AppState {
         }
     }
 
-    fn layout_resize_handle_rect(&self, rc: &RECT) -> RECT {
+    fn layout_resize_corner_handle_rect(&self, rc: &RECT) -> RECT {
         let pad_in = self.s(10);
-        let pad_out = self.s(3);
+        let pad_out = self.s(4);
         RECT {
             left: rc.right - pad_in,
             top: rc.bottom - pad_in,
             right: rc.right + pad_out,
             bottom: rc.bottom + pad_out,
+        }
+    }
+
+    fn layout_resize_width_handle_rect(&self, rc: &RECT) -> RECT {
+        let cy = (rc.top + rc.bottom) / 2;
+        let half_h = ((rc.bottom - rc.top) / 4).clamp(self.s(5), self.s(14));
+        RECT {
+            left: rc.right - self.s(7),
+            top: cy - half_h,
+            right: rc.right + self.s(5),
+            bottom: cy + half_h,
+        }
+    }
+
+    fn layout_resize_height_handle_rect(&self, rc: &RECT) -> RECT {
+        let cx = (rc.left + rc.right) / 2;
+        let half_w = ((rc.right - rc.left) / 4).clamp(self.s(6), self.s(18));
+        RECT {
+            left: cx - half_w,
+            top: rc.bottom - self.s(7),
+            right: cx + half_w,
+            bottom: rc.bottom + self.s(5),
         }
     }
 
@@ -1506,8 +1544,10 @@ impl AppState {
                 self.pos_rotate_btn,
                 self.pos_flip_btn,
                 self.pos_fans_combo,
-                self.pos_size_dec_btn,
-                self.pos_size_inc_btn,
+                self.pos_w_dec_btn,
+                self.pos_w_inc_btn,
+                self.pos_h_dec_btn,
+                self.pos_h_inc_btn,
                 self.hdr_reset_btn,
                 self.hdr_reset_names_btn,
             ] {
@@ -1834,16 +1874,24 @@ impl AppState {
         let kind_x = rot_x - self.s(6) - kind_w;
 
         let insp_row2_y = insp_top + self.s(30);
-        let fans_combo_x = pad + self.s(48);
-        let fans_combo_w = self.s(86);
-        let size_dec_x = pad + self.s(186);
-        let size_btn_w = self.s(24);
-        let size_val_w = self.s(44);
-        let size_inc_x = size_dec_x + size_btn_w + size_val_w;
-        self.pos_size_val_rect = RECT {
-            left: size_dec_x + size_btn_w,
+        let fans_combo_x = pad + self.s(8);
+        let fans_combo_w = self.s(76);
+        let btn_w = self.s(22);
+        let val_w = self.s(40);
+        let w_dec_x = pad + self.s(114);
+        let w_inc_x = w_dec_x + btn_w + val_w;
+        self.pos_w_val_rect = RECT {
+            left: w_dec_x + btn_w,
             top: insp_row2_y,
-            right: size_inc_x,
+            right: w_inc_x,
+            bottom: insp_row2_y + self.s(24),
+        };
+        let h_dec_x = pad + self.s(232);
+        let h_inc_x = h_dec_x + btn_w + val_w;
+        self.pos_h_val_rect = RECT {
+            left: h_dec_x + btn_w,
+            top: insp_row2_y,
+            right: h_inc_x,
             bottom: insp_row2_y + self.s(24),
         };
         unsafe {
@@ -1858,22 +1906,10 @@ impl AppState {
                 self.s(180),
                 1,
             );
-            MoveWindow(
-                self.pos_size_dec_btn,
-                size_dec_x,
-                insp_row2_y,
-                size_btn_w,
-                self.s(24),
-                1,
-            );
-            MoveWindow(
-                self.pos_size_inc_btn,
-                size_inc_x,
-                insp_row2_y,
-                size_btn_w,
-                self.s(24),
-                1,
-            );
+            MoveWindow(self.pos_w_dec_btn, w_dec_x, insp_row2_y, btn_w, self.s(24), 1);
+            MoveWindow(self.pos_w_inc_btn, w_inc_x, insp_row2_y, btn_w, self.s(24), 1);
+            MoveWindow(self.pos_h_dec_btn, h_dec_x, insp_row2_y, btn_w, self.s(24), 1);
+            MoveWindow(self.pos_h_inc_btn, h_inc_x, insp_row2_y, btn_w, self.s(24), 1);
         }
 
         let mut hy = self.pos_toolbar_rect.bottom + self.s(26);
@@ -2166,8 +2202,10 @@ impl AppState {
             self.pos_rotate_btn,
             self.pos_flip_btn,
             self.pos_fans_combo,
-            self.pos_size_dec_btn,
-            self.pos_size_inc_btn,
+            self.pos_w_dec_btn,
+            self.pos_w_inc_btn,
+            self.pos_h_dec_btn,
+            self.pos_h_inc_btn,
             self.hdr_reset_btn,
             self.hdr_reset_names_btn,
             self.mode_combo,
@@ -3156,20 +3194,19 @@ impl AppState {
                     let fans = item.effective_fan_count() as usize;
                     let (ax, ay) = item.effective_axis();
                     if fans <= 1 {
-                        let r = ((body_w.min(body_h)) / 2 - self.s(1)).max(self.s(4));
+                        let r = ((body_w.min(body_h)) / 2 - self.s(1)).max(self.s(5));
                         let fcy = (body_t + body_b) / 2;
                         let col = sample_fan_color(0);
-                        let ring_pen = CreatePen(PS_SOLID, (r / 5).max(self.s(2)).max(1), col);
-                        let hub_br = CreateSolidBrush(node_fill);
-                        let old_p = SelectObject(hdc, ring_pen as _);
-                        let old_b = SelectObject(hdc, hub_br as _);
-                        Ellipse(hdc, cx - r, fcy - r, cx + r, fcy + r);
-                        let hr = (r / 3).max(self.s(2));
-                        Ellipse(hdc, cx - hr, fcy - hr, cx + hr, fcy + hr);
-                        SelectObject(hdc, old_p);
-                        SelectObject(hdc, old_b);
-                        DeleteObject(ring_pen as _);
-                        DeleteObject(hub_br as _);
+                        draw_fan_blades_symbol(
+                            hdc,
+                            cx,
+                            fcy,
+                            r,
+                            col,
+                            node_fill,
+                            self.theme.muted,
+                            self.s(2).max(1),
+                        );
 
                         let dx = cx + (ax * (r as f32)).round() as i32;
                         let dy = fcy + (ay * (r as f32)).round() as i32;
@@ -3187,26 +3224,23 @@ impl AppState {
                         let slot_w = (body_w as f32) / (fans as f32);
                         let r = ((slot_w.min(body_h as f32) * 0.5) - self.s(2) as f32)
                             .round()
-                            .max(self.s(3) as f32) as i32;
+                            .max(self.s(4) as f32) as i32;
                         let fcy = (body_t + body_b) / 2;
-                        let stroke = (r / 5).max(self.s(2)).max(1);
                         for i in 0..fans {
                             let draw_i = if ax < 0.0 { fans - 1 - i } else { i };
                             let fx = body_l + ((i as f32 + 0.5) * slot_w).round() as i32;
                             let col = sample_fan_color(draw_i);
-                            let ring_pen = CreatePen(PS_SOLID, stroke, col);
-                            let hub_br = CreateSolidBrush(node_fill);
-                            let old_p = SelectObject(hdc, ring_pen as _);
-                            let old_b = SelectObject(hdc, hub_br as _);
-                            Ellipse(hdc, fx - r, fcy - r, fx + r, fcy + r);
-                            let hr = (r / 3).max(self.s(2));
-                            Ellipse(hdc, fx - hr, fcy - hr, fx + hr, fcy + hr);
-                            SelectObject(hdc, old_p);
-                            SelectObject(hdc, old_b);
-                            DeleteObject(ring_pen as _);
-                            DeleteObject(hub_br as _);
+                            draw_fan_blades_symbol(
+                                hdc,
+                                fx,
+                                fcy,
+                                r,
+                                col,
+                                node_fill,
+                                self.theme.muted,
+                                self.s(2).max(1),
+                            );
                         }
-                        // Direction indicator dot on fan 0's leading side
                         let first_x = if ax < 0.0 {
                             body_r - self.s(3)
                         } else {
@@ -3217,7 +3251,13 @@ impl AppState {
                         let dot_pen = CreatePen(PS_SOLID, 1, self.theme.accent);
                         let op = SelectObject(hdc, dot_pen as _);
                         let ob = SelectObject(hdc, dot_br as _);
-                        Ellipse(hdc, first_x - dot_r, body_t + self.s(2) - dot_r, first_x + dot_r, body_t + self.s(2) + dot_r);
+                        Ellipse(
+                            hdc,
+                            first_x - dot_r,
+                            body_t + self.s(2) - dot_r,
+                            first_x + dot_r,
+                            body_t + self.s(2) + dot_r,
+                        );
                         SelectObject(hdc, op);
                         SelectObject(hdc, ob);
                         DeleteObject(dot_br as _);
@@ -3226,23 +3266,21 @@ impl AppState {
                         let slot_h = (body_h as f32) / (fans as f32);
                         let r = ((slot_h.min(body_w as f32) * 0.5) - self.s(2) as f32)
                             .round()
-                            .max(self.s(3) as f32) as i32;
-                        let stroke = (r / 5).max(self.s(2)).max(1);
+                            .max(self.s(4) as f32) as i32;
                         for i in 0..fans {
                             let draw_i = if ay < 0.0 { fans - 1 - i } else { i };
                             let fy = body_t + ((i as f32 + 0.5) * slot_h).round() as i32;
                             let col = sample_fan_color(draw_i);
-                            let ring_pen = CreatePen(PS_SOLID, stroke, col);
-                            let hub_br = CreateSolidBrush(node_fill);
-                            let old_p = SelectObject(hdc, ring_pen as _);
-                            let old_b = SelectObject(hdc, hub_br as _);
-                            Ellipse(hdc, cx - r, fy - r, cx + r, fy + r);
-                            let hr = (r / 3).max(self.s(2));
-                            Ellipse(hdc, cx - hr, fy - hr, cx + hr, fy + hr);
-                            SelectObject(hdc, old_p);
-                            SelectObject(hdc, old_b);
-                            DeleteObject(ring_pen as _);
-                            DeleteObject(hub_br as _);
+                            draw_fan_blades_symbol(
+                                hdc,
+                                cx,
+                                fy,
+                                r,
+                                col,
+                                node_fill,
+                                self.theme.muted,
+                                self.s(2).max(1),
+                            );
                         }
                         let first_y = if ay < 0.0 {
                             body_b - self.s(3)
@@ -3254,7 +3292,13 @@ impl AppState {
                         let dot_pen = CreatePen(PS_SOLID, 1, self.theme.accent);
                         let op = SelectObject(hdc, dot_pen as _);
                         let ob = SelectObject(hdc, dot_br as _);
-                        Ellipse(hdc, body_l + self.s(2) - dot_r, first_y - dot_r, body_l + self.s(2) + dot_r, first_y + dot_r);
+                        Ellipse(
+                            hdc,
+                            body_l + self.s(2) - dot_r,
+                            first_y - dot_r,
+                            body_l + self.s(2) + dot_r,
+                            first_y + dot_r,
+                        );
                         SelectObject(hdc, op);
                         SelectObject(hdc, ob);
                         DeleteObject(dot_br as _);
@@ -3279,8 +3323,9 @@ impl AppState {
                     let fans = item.effective_fan_count() as usize;
                     let (ax, ay) = item.effective_axis();
                     if fans <= 1 {
-                        // AIO CPU pump / infinity-mirror waterblock with dual coolant tube accents
-                        let side = body_w.min(body_h).max(self.s(12));
+                        // AIO CPU Waterblock: chamfered pump block + mounting corner screws
+                        // + twin braided coolant hoses + glowing water-drop/diamond core
+                        let side = (body_w.min(body_h) - self.s(2)).max(self.s(14));
                         let fcy = (body_t + body_b) / 2;
                         let blk = RECT {
                             left: cx - side / 2,
@@ -3288,121 +3333,226 @@ impl AppState {
                             right: cx + side / 2,
                             bottom: fcy + side / 2,
                         };
-                        draw_rounded_box(hdc, &blk, self.s(5), self.theme.surface, self.theme.border);
+                        draw_rounded_box(
+                            hdc,
+                            &blk,
+                            self.s(5),
+                            self.theme.surface,
+                            self.theme.muted,
+                        );
 
-                        // Dual subtle coolant tube stubs on right edge of block
-                        let tube_pen = CreatePen(PS_SOLID, self.s(2).max(1), self.theme.muted);
-                        let old_tp = SelectObject(hdc, tube_pen as _);
-                        let t_off = (side / 5).max(self.s(2));
-                        let t_len = self.s(5).min((body_r - blk.right).max(self.s(2)));
-                        MoveToEx(hdc, blk.right, fcy - t_off, null_mut());
-                        LineTo(hdc, blk.right + t_len, fcy - t_off);
-                        MoveToEx(hdc, blk.right, fcy + t_off, null_mut());
-                        LineTo(hdc, blk.right + t_len, fcy + t_off);
-                        SelectObject(hdc, old_tp);
-                        DeleteObject(tube_pen as _);
+                        // Twin curved/angled coolant hoses exiting top-right of waterblock
+                        let hose_pen = CreatePen(PS_SOLID, self.s(2).max(1), self.theme.muted);
+                        let old_hp = SelectObject(hdc, hose_pen as _);
+                        let h_off = (side / 5).max(self.s(2));
+                        let h_out = self.s(6).min(((body_r - blk.right) + self.s(3)).max(self.s(3)));
+                        MoveToEx(hdc, blk.right - 1, fcy - h_off, null_mut());
+                        LineTo(hdc, blk.right + h_out, fcy - h_off - self.s(2));
+                        MoveToEx(hdc, blk.right - 1, fcy + h_off, null_mut());
+                        LineTo(hdc, blk.right + h_out, fcy + h_off - self.s(1));
+                        SelectObject(hdc, old_hp);
+                        DeleteObject(hose_pen as _);
 
-                        // Concentric glowing pump infinity rings
+                        // 4 corner mounting bracket screws
+                        let sc_r = self.s(1).max(1);
+                        let sc_in = self.s(3).min(side / 5).max(2);
+                        let sc_br = CreateSolidBrush(self.theme.muted);
+                        for (sx, sy) in [
+                            (blk.left + sc_in, blk.top + sc_in),
+                            (blk.right - sc_in, blk.top + sc_in),
+                            (blk.left + sc_in, blk.bottom - sc_in),
+                            (blk.right - sc_in, blk.bottom - sc_in),
+                        ] {
+                            let srect = RECT {
+                                left: sx - sc_r,
+                                top: sy - sc_r,
+                                right: sx + sc_r,
+                                bottom: sy + sc_r,
+                            };
+                            FillRect(hdc, &srect, sc_br);
+                        }
+                        DeleteObject(sc_br as _);
+
+                        // Glowing diamond waterblock frame + water droplet core
                         let col = sample_fan_color(0);
-                        let outer_r = (side / 2 - self.s(3)).max(self.s(4));
-                        let inner_r = (outer_r * 55 / 100).max(self.s(2));
-                        let ring_pen = CreatePen(PS_SOLID, (outer_r / 5).max(self.s(2)).max(1), col);
-                        let inner_pen = CreatePen(PS_SOLID, 1, col);
-                        let hub_br = CreateSolidBrush(node_fill);
-                        let old_p = SelectObject(hdc, ring_pen as _);
-                        let old_b = SelectObject(hdc, hub_br as _);
-                        Ellipse(hdc, cx - outer_r, fcy - outer_r, cx + outer_r, fcy + outer_r);
-                        SelectObject(hdc, inner_pen as _);
-                        Ellipse(hdc, cx - inner_r, fcy - inner_r, cx + inner_r, fcy + inner_r);
-                        SelectObject(hdc, old_p);
-                        SelectObject(hdc, old_b);
-                        DeleteObject(ring_pen as _);
-                        DeleteObject(inner_pen as _);
-                        DeleteObject(hub_br as _);
+                        let dr = (side / 2 - self.s(4)).max(self.s(4));
+                        let dia_pen = CreatePen(PS_SOLID, self.s(2).max(1), col);
+                        let old_dp = SelectObject(hdc, dia_pen as _);
+                        MoveToEx(hdc, cx, fcy - dr, null_mut());
+                        LineTo(hdc, cx + dr, fcy);
+                        LineTo(hdc, cx, fcy + dr);
+                        LineTo(hdc, cx - dr, fcy);
+                        LineTo(hdc, cx, fcy - dr);
+                        SelectObject(hdc, old_dp);
+                        DeleteObject(dia_pen as _);
 
-                        // Orientation dot on pump ring
-                        let dx = cx + (ax * (outer_r as f32)).round() as i32;
-                        let dy = fcy + (ay * (outer_r as f32)).round() as i32;
-                        let dot_r = self.s(2).max(2);
-                        let dot_br = CreateSolidBrush(self.theme.accent);
-                        let dot_pen = CreatePen(PS_SOLID, 1, self.theme.accent);
-                        let op = SelectObject(hdc, dot_pen as _);
-                        let ob = SelectObject(hdc, dot_br as _);
-                        Ellipse(hdc, dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r);
+                        // Water droplet symbol inside diamond (teardrop apex + lower bowl)
+                        let drop_r = (dr / 3).max(self.s(2));
+                        let drop_br = CreateSolidBrush(col);
+                        let drop_pen = CreatePen(PS_SOLID, 1, col);
+                        let op = SelectObject(hdc, drop_pen as _);
+                        let ob = SelectObject(hdc, drop_br as _);
+                        Ellipse(
+                            hdc,
+                            cx - drop_r,
+                            fcy - drop_r / 2,
+                            cx + drop_r,
+                            fcy + drop_r + drop_r / 2,
+                        );
+                        MoveToEx(hdc, cx, fcy - drop_r - self.s(1), null_mut());
+                        LineTo(hdc, cx - drop_r, fcy + drop_r / 3);
+                        MoveToEx(hdc, cx, fcy - drop_r - self.s(1), null_mut());
+                        LineTo(hdc, cx + drop_r, fcy + drop_r / 3);
                         SelectObject(hdc, op);
                         SelectObject(hdc, ob);
-                        DeleteObject(dot_br as _);
-                        DeleteObject(dot_pen as _);
+                        DeleteObject(drop_br as _);
+                        DeleteObject(drop_pen as _);
                     } else {
-                        // Multi-fan AIO radiator bar (e.g. 240mm / 360mm AIO)
+                        // Multi-fan AIO Radiator: ribbed radiator core with end-tanks,
+                        // cooling fin ticks, twin coolant hoses, and mounted bladed fans
                         let rad_rc = RECT {
                             left: body_l,
                             top: body_t,
                             right: body_r,
                             bottom: body_b,
                         };
-                        draw_rounded_box(hdc, &rad_rc, self.s(4), self.theme.surface, self.theme.muted);
+                        draw_rounded_box(
+                            hdc,
+                            &rad_rc,
+                            self.s(3),
+                            self.theme.surface,
+                            self.theme.muted,
+                        );
 
-                        let pad_in = self.s(3);
-                        let in_l = rad_rc.left + pad_in;
-                        let in_r = (rad_rc.right - pad_in).max(in_l + 4);
-                        let in_t = rad_rc.top + pad_in;
-                        let in_b = (rad_rc.bottom - pad_in).max(in_t + 4);
-                        let in_w = (in_r - in_l).max(4);
-                        let in_h = (in_b - in_t).max(4);
-
+                        // Subtle radiator fin lines across background
+                        let fin_pen = CreatePen(PS_SOLID, 1, self.theme.border);
+                        let old_fp = SelectObject(hdc, fin_pen as _);
                         if !vertical {
+                            let step = self.s(4).max(3);
+                            let mut fy = rad_rc.top + self.s(3);
+                            while fy < rad_rc.bottom - self.s(2) {
+                                MoveToEx(hdc, rad_rc.left + self.s(3), fy, null_mut());
+                                LineTo(hdc, rad_rc.right - self.s(3), fy);
+                                fy += step;
+                            }
+                            // End-tank caps & dual hose fittings on left end-tank
+                            let tank_w = self.s(5).max(3);
+                            let tank_br = CreateSolidBrush(self.theme.border);
+                            let lt = RECT {
+                                left: rad_rc.left + 1,
+                                top: rad_rc.top + 1,
+                                right: rad_rc.left + tank_w,
+                                bottom: rad_rc.bottom - 1,
+                            };
+                            let rt = RECT {
+                                left: rad_rc.right - tank_w,
+                                top: rad_rc.top + 1,
+                                right: rad_rc.right - 1,
+                                bottom: rad_rc.bottom - 1,
+                            };
+                            FillRect(hdc, &lt, tank_br);
+                            FillRect(hdc, &rt, tank_br);
+                            DeleteObject(tank_br as _);
+
+                            let in_l = rad_rc.left + tank_w + self.s(2);
+                            let in_r = (rad_rc.right - tank_w - self.s(2)).max(in_l + 4);
+                            let in_w = (in_r - in_l).max(4);
+                            let in_h = (rad_rc.bottom - rad_rc.top - self.s(4)).max(4);
                             let slot_w = (in_w as f32) / (fans as f32);
                             let r = ((slot_w.min(in_h as f32) * 0.5) - self.s(1) as f32)
                                 .round()
-                                .max(self.s(3) as f32) as i32;
-                            let fcy = (in_t + in_b) / 2;
-                            let stroke = (r / 5).max(self.s(2)).max(1);
+                                .max(self.s(4) as f32) as i32;
+                            let fcy = (rad_rc.top + rad_rc.bottom) / 2;
                             for i in 0..fans {
                                 let draw_i = if ax < 0.0 { fans - 1 - i } else { i };
                                 let fx = in_l + ((i as f32 + 0.5) * slot_w).round() as i32;
                                 let col = sample_fan_color(draw_i);
-                                let ring_pen = CreatePen(PS_SOLID, stroke, col);
-                                let hub_br = CreateSolidBrush(node_fill);
-                                let old_p = SelectObject(hdc, ring_pen as _);
-                                let old_b = SelectObject(hdc, hub_br as _);
-                                Ellipse(hdc, fx - r, fcy - r, fx + r, fcy + r);
-                                let hr = (r / 3).max(self.s(2));
-                                Ellipse(hdc, fx - hr, fcy - hr, fx + hr, fcy + hr);
-                                SelectObject(hdc, old_p);
-                                SelectObject(hdc, old_b);
-                                DeleteObject(ring_pen as _);
-                                DeleteObject(hub_br as _);
+                                draw_fan_blades_symbol(
+                                    hdc,
+                                    fx,
+                                    fcy,
+                                    r,
+                                    col,
+                                    node_fill,
+                                    self.theme.muted,
+                                    self.s(2).max(1),
+                                );
                             }
                         } else {
+                            let step = self.s(4).max(3);
+                            let mut fx = rad_rc.left + self.s(3);
+                            while fx < rad_rc.right - self.s(2) {
+                                MoveToEx(hdc, fx, rad_rc.top + self.s(3), null_mut());
+                                LineTo(hdc, fx, rad_rc.bottom - self.s(3));
+                                fx += step;
+                            }
+                            let tank_h = self.s(5).max(3);
+                            let tank_br = CreateSolidBrush(self.theme.border);
+                            let tt = RECT {
+                                left: rad_rc.left + 1,
+                                top: rad_rc.top + 1,
+                                right: rad_rc.right - 1,
+                                bottom: rad_rc.top + tank_h,
+                            };
+                            let bt = RECT {
+                                left: rad_rc.left + 1,
+                                top: rad_rc.bottom - tank_h,
+                                right: rad_rc.right - 1,
+                                bottom: rad_rc.bottom - 1,
+                            };
+                            FillRect(hdc, &tt, tank_br);
+                            FillRect(hdc, &bt, tank_br);
+                            DeleteObject(tank_br as _);
+
+                            let in_t = rad_rc.top + tank_h + self.s(2);
+                            let in_b = (rad_rc.bottom - tank_h - self.s(2)).max(in_t + 4);
+                            let in_h = (in_b - in_t).max(4);
+                            let in_w = (rad_rc.right - rad_rc.left - self.s(4)).max(4);
                             let slot_h = (in_h as f32) / (fans as f32);
                             let r = ((slot_h.min(in_w as f32) * 0.5) - self.s(1) as f32)
                                 .round()
-                                .max(self.s(3) as f32) as i32;
-                            let stroke = (r / 5).max(self.s(2)).max(1);
+                                .max(self.s(4) as f32) as i32;
                             for i in 0..fans {
                                 let draw_i = if ay < 0.0 { fans - 1 - i } else { i };
                                 let fy = in_t + ((i as f32 + 0.5) * slot_h).round() as i32;
                                 let col = sample_fan_color(draw_i);
-                                let ring_pen = CreatePen(PS_SOLID, stroke, col);
-                                let hub_br = CreateSolidBrush(node_fill);
-                                let old_p = SelectObject(hdc, ring_pen as _);
-                                let old_b = SelectObject(hdc, hub_br as _);
-                                Ellipse(hdc, cx - r, fy - r, cx + r, fy + r);
-                                let hr = (r / 3).max(self.s(2));
-                                Ellipse(hdc, cx - hr, fy - hr, cx + hr, fy + hr);
-                                SelectObject(hdc, old_p);
-                                SelectObject(hdc, old_b);
-                                DeleteObject(ring_pen as _);
-                                DeleteObject(hub_br as _);
+                                draw_fan_blades_symbol(
+                                    hdc,
+                                    cx,
+                                    fy,
+                                    r,
+                                    col,
+                                    node_fill,
+                                    self.theme.muted,
+                                    self.s(2).max(1),
+                                );
                             }
                         }
+                        SelectObject(hdc, old_fp);
+                        DeleteObject(fin_pen as _);
+
+                        // Accent coolant tube badge on tank corner
+                        let tube_pen = CreatePen(PS_SOLID, self.s(2).max(1), self.theme.accent);
+                        let old_tp = SelectObject(hdc, tube_pen as _);
+                        if !vertical {
+                            MoveToEx(hdc, rad_rc.left + self.s(2), rad_rc.bottom, null_mut());
+                            LineTo(hdc, rad_rc.left + self.s(2), rad_rc.bottom + self.s(3));
+                            MoveToEx(hdc, rad_rc.left + self.s(6), rad_rc.bottom, null_mut());
+                            LineTo(hdc, rad_rc.left + self.s(6), rad_rc.bottom + self.s(3));
+                        } else {
+                            MoveToEx(hdc, rad_rc.right, rad_rc.top + self.s(2), null_mut());
+                            LineTo(hdc, rad_rc.right + self.s(3), rad_rc.top + self.s(2));
+                            MoveToEx(hdc, rad_rc.right, rad_rc.top + self.s(6), null_mut());
+                            LineTo(hdc, rad_rc.right + self.s(3), rad_rc.top + self.s(6));
+                        }
+                        SelectObject(hdc, old_tp);
+                        DeleteObject(tube_pen as _);
                     }
 
                     let aio_lbl = if fans > 1 {
-                        format!("{name} · {fans}x")
+                        format!("{name} · AIO {fans}x")
                     } else {
-                        name
+                        format!("{name} · AIO")
                     };
                     draw_text(
                         hdc,
@@ -3414,57 +3564,94 @@ impl AppState {
                     );
                 }
                 LayoutItemKind::Strip => {
+                    // LED Light Strip: PCB ribbon track + square SMD LED chips + 3-pin plug end
                     if !vertical {
-                        let dot_count =
-                            ((body_w / self.s(15).max(1)) as usize).clamp(4, 14);
-                        let dot_r = (body_h / 3).clamp(self.s(2).max(2), self.s(5));
-                        let dot_y = (body_t + body_b) / 2;
-                        let x0 = body_l + dot_r + self.s(3);
-                        let x1 = (body_r - dot_r - self.s(3)).max(x0 + 2);
-                        for i in 0..dot_count {
-                            let frac = i as f32 / (dot_count - 1) as f32;
-                            let draw_i = if item.effective_axis().0 < 0.0 {
-                                dot_count - 1 - i
-                            } else {
-                                i
-                            };
+                        let ribbon_h = (body_h * 55 / 100).clamp(self.s(6), self.s(14));
+                        let mid_y = (body_t + body_b) / 2;
+                        let plug_w = self.s(5).max(3);
+                        let flipped = item.effective_axis().0 < 0.0;
+                        let track_l = if flipped { body_l + self.s(2) } else { body_l + plug_w + self.s(2) };
+                        let track_r = if flipped { (body_r - plug_w - self.s(2)).max(track_l + 6) } else { (body_r - self.s(2)).max(track_l + 6) };
+                        let track_rc = RECT {
+                            left: track_l,
+                            top: mid_y - ribbon_h / 2,
+                            right: track_r,
+                            bottom: mid_y + ribbon_h / 2,
+                        };
+                        draw_rounded_box(hdc, &track_rc, self.s(2), self.theme.surface, self.theme.muted);
+
+                        // 3-pin connector plug block at LED-0 start end
+                        let plug_rc = RECT {
+                            left: if flipped { track_r } else { track_l - plug_w },
+                            top: mid_y - ribbon_h / 2 - self.s(1),
+                            right: if flipped { track_r + plug_w } else { track_l },
+                            bottom: mid_y + ribbon_h / 2 + self.s(1),
+                        };
+                        let plug_br = CreateSolidBrush(self.theme.accent);
+                        FillRect(hdc, &plug_rc, plug_br);
+                        DeleteObject(plug_br as _);
+
+                        let track_w = (track_r - track_l).max(6);
+                        let chip_count = ((track_w / self.s(12).max(1)) as usize).clamp(4, 16);
+                        let chip_sz = (ribbon_h - self.s(3)).clamp(self.s(3), self.s(8));
+                        let x0 = track_l + chip_sz / 2 + self.s(3);
+                        let x1 = (track_r - chip_sz / 2 - self.s(3)).max(x0 + 1);
+                        for i in 0..chip_count {
+                            let frac = i as f32 / (chip_count - 1) as f32;
+                            let draw_i = if flipped { chip_count - 1 - i } else { i };
                             let px = x0 + ((x1 - x0) as f32 * frac).round() as i32;
-                            let col = sample_node_color(draw_i, dot_count);
-                            let br = CreateSolidBrush(col);
-                            let pen = CreatePen(PS_SOLID, 1, col);
-                            let op = SelectObject(hdc, pen as _);
-                            let ob = SelectObject(hdc, br as _);
-                            Ellipse(hdc, px - dot_r, dot_y - dot_r, px + dot_r, dot_y + dot_r);
-                            SelectObject(hdc, op);
-                            SelectObject(hdc, ob);
+                            let chip_rc = RECT {
+                                left: px - chip_sz / 2,
+                                top: mid_y - chip_sz / 2,
+                                right: px + chip_sz / 2 + 1,
+                                bottom: mid_y + chip_sz / 2 + 1,
+                            };
+                            let br = CreateSolidBrush(sample_node_color(draw_i, chip_count));
+                            FillRect(hdc, &chip_rc, br);
                             DeleteObject(br as _);
-                            DeleteObject(pen as _);
                         }
                     } else {
-                        let dot_count =
-                            ((body_h / self.s(13).max(1)) as usize).clamp(4, 14);
-                        let dot_r = (body_w / 6).clamp(self.s(2).max(2), self.s(5));
-                        let dot_x = cx;
-                        let y0 = body_t + dot_r + self.s(2);
-                        let y1 = (body_b - dot_r - self.s(2)).max(y0 + 2);
-                        for i in 0..dot_count {
-                            let frac = i as f32 / (dot_count - 1) as f32;
-                            let draw_i = if item.effective_axis().1 < 0.0 {
-                                dot_count - 1 - i
-                            } else {
-                                i
-                            };
+                        let ribbon_w = (body_w * 45 / 100).clamp(self.s(6), self.s(14));
+                        let plug_h = self.s(5).max(3);
+                        let flipped = item.effective_axis().1 < 0.0;
+                        let track_t = if flipped { body_t + self.s(1) } else { body_t + plug_h + self.s(1) };
+                        let track_b = if flipped { (body_b - plug_h - self.s(1)).max(track_t + 6) } else { (body_b - self.s(1)).max(track_t + 6) };
+                        let track_rc = RECT {
+                            left: cx - ribbon_w / 2,
+                            top: track_t,
+                            right: cx + ribbon_w / 2,
+                            bottom: track_b,
+                        };
+                        draw_rounded_box(hdc, &track_rc, self.s(2), self.theme.surface, self.theme.muted);
+
+                        let plug_rc = RECT {
+                            left: cx - ribbon_w / 2 - self.s(1),
+                            top: if flipped { track_b } else { track_t - plug_h },
+                            right: cx + ribbon_w / 2 + self.s(1),
+                            bottom: if flipped { track_b + plug_h } else { track_t },
+                        };
+                        let plug_br = CreateSolidBrush(self.theme.accent);
+                        FillRect(hdc, &plug_rc, plug_br);
+                        DeleteObject(plug_br as _);
+
+                        let track_h = (track_b - track_t).max(6);
+                        let chip_count = ((track_h / self.s(11).max(1)) as usize).clamp(4, 16);
+                        let chip_sz = (ribbon_w - self.s(3)).clamp(self.s(3), self.s(8));
+                        let y0 = track_t + chip_sz / 2 + self.s(3);
+                        let y1 = (track_b - chip_sz / 2 - self.s(3)).max(y0 + 1);
+                        for i in 0..chip_count {
+                            let frac = i as f32 / (chip_count - 1) as f32;
+                            let draw_i = if flipped { chip_count - 1 - i } else { i };
                             let py = y0 + ((y1 - y0) as f32 * frac).round() as i32;
-                            let col = sample_node_color(draw_i, dot_count);
-                            let br = CreateSolidBrush(col);
-                            let pen = CreatePen(PS_SOLID, 1, col);
-                            let op = SelectObject(hdc, pen as _);
-                            let ob = SelectObject(hdc, br as _);
-                            Ellipse(hdc, dot_x - dot_r, py - dot_r, dot_x + dot_r, py + dot_r);
-                            SelectObject(hdc, op);
-                            SelectObject(hdc, ob);
+                            let chip_rc = RECT {
+                                left: cx - chip_sz / 2,
+                                top: py - chip_sz / 2,
+                                right: cx + chip_sz / 2 + 1,
+                                bottom: py + chip_sz / 2 + 1,
+                            };
+                            let br = CreateSolidBrush(sample_node_color(draw_i, chip_count));
+                            FillRect(hdc, &chip_rc, br);
                             DeleteObject(br as _);
-                            DeleteObject(pen as _);
                         }
                     }
                     draw_text(
@@ -3477,53 +3664,95 @@ impl AppState {
                     );
                 }
                 LayoutItemKind::Ram => {
-                    // Dual DIMM light bars scaled cleanly to node rect
-                    let col0 = sample_node_color(0, 2);
-                    let col1 = sample_node_color(1, 2);
+                    // Memory DIMM sticks: heatspreader body + RGB diffuser spine + PCB notch teeth
+                    let pin_col = rgb_to_colorref(Rgb::new(212, 168, 72));
+                    let pin_br = CreateSolidBrush(pin_col);
+                    let spreader_br = CreateSolidBrush(self.theme.border);
                     if vertical {
-                        let bar_w = (body_w / 5).clamp(self.s(3), self.s(9));
-                        let gap = (bar_w / 2).max(self.s(2));
-                        let b1 = RECT {
-                            left: cx - bar_w - gap,
-                            top: body_t + self.s(2),
-                            right: cx - gap,
-                            bottom: body_b - self.s(2),
-                        };
-                        let b2 = RECT {
-                            left: cx + gap,
-                            top: body_t + self.s(2),
-                            right: cx + gap + bar_w,
-                            bottom: body_b - self.s(2),
-                        };
-                        let br1 = CreateSolidBrush(col0);
-                        let br2 = CreateSolidBrush(col1);
-                        FillRect(hdc, &b1, br1);
-                        FillRect(hdc, &b2, br2);
-                        DeleteObject(br1 as _);
-                        DeleteObject(br2 as _);
+                        let sticks = if body_w >= self.s(44) { 4usize } else { 2usize };
+                        let slot_w = (body_w as f32) / (sticks as f32);
+                        let stick_w = ((slot_w * 0.68).round() as i32).clamp(self.s(5), self.s(12));
+                        let diff_w = (stick_w / 2).max(self.s(2));
+                        for i in 0..sticks {
+                            let sx = body_l + ((i as f32 + 0.5) * slot_w).round() as i32;
+                            let stick_rc = RECT {
+                                left: sx - stick_w / 2,
+                                top: body_t + self.s(1),
+                                right: sx + stick_w / 2,
+                                bottom: body_b - self.s(1),
+                            };
+                            FillRect(hdc, &stick_rc, spreader_br);
+                            // Glowing RGB diffuser spine along left half of DIMM
+                            let diff_rc = RECT {
+                                left: stick_rc.left,
+                                top: stick_rc.top,
+                                right: stick_rc.left + diff_w,
+                                bottom: stick_rc.bottom,
+                            };
+                            let col = sample_node_color(i, sticks);
+                            let cbr = CreateSolidBrush(col);
+                            FillRect(hdc, &diff_rc, cbr);
+                            DeleteObject(cbr as _);
+                            // Gold PCB contact edge with center key notch
+                            let notch_y = (stick_rc.top + stick_rc.bottom) / 2;
+                            let top_pins = RECT {
+                                left: stick_rc.right - self.s(2).max(1),
+                                top: stick_rc.top + self.s(2),
+                                right: stick_rc.right,
+                                bottom: (notch_y - self.s(2)).max(stick_rc.top + 3),
+                            };
+                            let bot_pins = RECT {
+                                left: stick_rc.right - self.s(2).max(1),
+                                top: (notch_y + self.s(2)).min(stick_rc.bottom - 3),
+                                right: stick_rc.right,
+                                bottom: stick_rc.bottom - self.s(2),
+                            };
+                            FillRect(hdc, &top_pins, pin_br);
+                            FillRect(hdc, &bot_pins, pin_br);
+                        }
                     } else {
-                        let bar_h = (body_h / 3).clamp(self.s(3), self.s(8));
-                        let mid_y = (body_t + body_b) / 2;
-                        let gap = self.s(2).max(1);
-                        let b1 = RECT {
-                            left: body_l + self.s(3),
-                            top: (mid_y - gap - bar_h).max(body_t),
-                            right: body_r - self.s(3),
-                            bottom: (mid_y - gap).max(body_t + 2),
-                        };
-                        let b2 = RECT {
-                            left: body_l + self.s(3),
-                            top: (mid_y + gap).min(body_b - 2),
-                            right: body_r - self.s(3),
-                            bottom: (mid_y + gap + bar_h).min(body_b),
-                        };
-                        let br1 = CreateSolidBrush(col0);
-                        let br2 = CreateSolidBrush(col1);
-                        FillRect(hdc, &b1, br1);
-                        FillRect(hdc, &b2, br2);
-                        DeleteObject(br1 as _);
-                        DeleteObject(br2 as _);
+                        let sticks = if body_h >= self.s(36) { 4usize } else { 2usize };
+                        let slot_h = (body_h as f32) / (sticks as f32);
+                        let stick_h = ((slot_h * 0.68).round() as i32).clamp(self.s(4), self.s(10));
+                        let diff_h = (stick_h / 2).max(self.s(2));
+                        for i in 0..sticks {
+                            let sy = body_t + ((i as f32 + 0.5) * slot_h).round() as i32;
+                            let stick_rc = RECT {
+                                left: body_l + self.s(2),
+                                top: sy - stick_h / 2,
+                                right: body_r - self.s(2),
+                                bottom: sy + stick_h / 2,
+                            };
+                            FillRect(hdc, &stick_rc, spreader_br);
+                            let diff_rc = RECT {
+                                left: stick_rc.left,
+                                top: stick_rc.top,
+                                right: stick_rc.right,
+                                bottom: stick_rc.top + diff_h,
+                            };
+                            let col = sample_node_color(i, sticks);
+                            let cbr = CreateSolidBrush(col);
+                            FillRect(hdc, &diff_rc, cbr);
+                            DeleteObject(cbr as _);
+                            let notch_x = (stick_rc.left + stick_rc.right) / 2;
+                            let l_pins = RECT {
+                                left: stick_rc.left + self.s(2),
+                                top: stick_rc.bottom - self.s(2).max(1),
+                                right: (notch_x - self.s(2)).max(stick_rc.left + 3),
+                                bottom: stick_rc.bottom,
+                            };
+                            let r_pins = RECT {
+                                left: (notch_x + self.s(2)).min(stick_rc.right - 3),
+                                top: stick_rc.bottom - self.s(2).max(1),
+                                right: stick_rc.right - self.s(2),
+                                bottom: stick_rc.bottom,
+                            };
+                            FillRect(hdc, &l_pins, pin_br);
+                            FillRect(hdc, &r_pins, pin_br);
+                        }
                     }
+                    DeleteObject(pin_br as _);
+                    DeleteObject(spreader_br as _);
                     draw_text(
                         hdc,
                         self.font_small,
@@ -3534,13 +3763,48 @@ impl AppState {
                     );
                 }
                 LayoutItemKind::Gpu => {
-                    // GPU card edge RGB bar (6 segments matching RX 9000 / RTX 5000 zones)
+                    // Graphics card silhouette: rear I/O bracket + shroud + twin/triple fan rings
+                    // + prominent 6-zone RGB edge strip + bottom PCIe finger tab
                     let segs = 6usize;
                     if !vertical {
-                        let bar_l = body_l + self.s(3);
-                        let bar_r = (body_r - self.s(3)).max(bar_l + 6);
-                        let bar_h = (body_h / 2).clamp(self.s(5), self.s(12));
-                        let bar_t = (body_t + body_b - bar_h) / 2;
+                        let io_w = self.s(4).max(2);
+                        let card_l = body_l + io_w;
+                        let card_r = (body_r - self.s(2)).max(card_l + 10);
+                        let card_t = body_t + self.s(1);
+                        let card_b = (body_b - self.s(3)).max(card_t + 8);
+                        let card_rc = RECT {
+                            left: card_l,
+                            top: card_t,
+                            right: card_r,
+                            bottom: card_b,
+                        };
+                        draw_rounded_box(hdc, &card_rc, self.s(3), self.theme.surface, self.theme.muted);
+
+                        // L-shaped rear I/O metal bracket
+                        let brk_pen = CreatePen(PS_SOLID, self.s(2).max(1), self.theme.muted);
+                        let old_bp = SelectObject(hdc, brk_pen as _);
+                        MoveToEx(hdc, body_l, card_t - self.s(1), null_mut());
+                        LineTo(hdc, card_l, card_t - self.s(1));
+                        LineTo(hdc, card_l, card_b + self.s(2));
+                        SelectObject(hdc, old_bp);
+                        DeleteObject(brk_pen as _);
+
+                        // Bottom gold PCIe edge tab
+                        let pcie_rc = RECT {
+                            left: card_l + self.s(8),
+                            top: card_b,
+                            right: (card_l + (card_r - card_l) * 55 / 100).max(card_l + self.s(16)),
+                            bottom: card_b + self.s(3).max(2),
+                        };
+                        let pcie_br = CreateSolidBrush(rgb_to_colorref(Rgb::new(212, 168, 72)));
+                        FillRect(hdc, &pcie_rc, pcie_br);
+                        DeleteObject(pcie_br as _);
+
+                        // 6-zone RGB light bar along top edge of card
+                        let bar_h = ((card_b - card_t) * 38 / 100).clamp(self.s(4), self.s(10));
+                        let bar_l = card_l + self.s(3);
+                        let bar_r = (card_r - self.s(3)).max(bar_l + 6);
+                        let bar_t = card_t + self.s(2);
                         let bar_b = bar_t + bar_h;
                         let total_w = (bar_r - bar_l).max(6);
                         for i in 0..segs {
@@ -3559,6 +3823,27 @@ impl AppState {
                             FillRect(hdc, &seg_rc, br);
                             DeleteObject(br as _);
                         }
+
+                        // Subtle twin/triple shroud fan circles below the RGB bar when tall enough
+                        let fan_band_h = card_b - bar_b - self.s(2);
+                        if fan_band_h >= self.s(7) {
+                            let gpu_fans = if total_w >= self.s(90) { 3 } else { 2 };
+                            let fr = (fan_band_h / 2 - 1).min(total_w / (gpu_fans * 2 + 2)).max(self.s(3));
+                            let fcy = bar_b + self.s(1) + fan_band_h / 2;
+                            let fpen = CreatePen(PS_SOLID, 1, self.theme.muted);
+                            let fbr = CreateSolidBrush(self.theme.surface);
+                            let op = SelectObject(hdc, fpen as _);
+                            let ob = SelectObject(hdc, fbr as _);
+                            for i in 0..gpu_fans {
+                                let fx = bar_l + (total_w * (2 * i + 1)) / (2 * gpu_fans);
+                                Ellipse(hdc, fx - fr, fcy - fr, fx + fr, fcy + fr);
+                            }
+                            SelectObject(hdc, op);
+                            SelectObject(hdc, ob);
+                            DeleteObject(fpen as _);
+                            DeleteObject(fbr as _);
+                        }
+
                         let label_txt = if active {
                             name
                         } else {
@@ -3573,10 +3858,31 @@ impl AppState {
                             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                         );
                     } else {
-                        let bar_t = body_t + self.s(2);
-                        let bar_b = (body_b - self.s(2)).max(bar_t + 6);
-                        let bar_w = (body_w / 4).clamp(self.s(5), self.s(12));
-                        let bar_l = cx - bar_w / 2;
+                        let io_h = self.s(4).max(2);
+                        let card_t = body_t + io_h;
+                        let card_b = (body_b - self.s(2)).max(card_t + 10);
+                        let card_l = body_l + self.s(2);
+                        let card_r = (body_r - self.s(3)).max(card_l + 8);
+                        let card_rc = RECT {
+                            left: card_l,
+                            top: card_t,
+                            right: card_r,
+                            bottom: card_b,
+                        };
+                        draw_rounded_box(hdc, &card_rc, self.s(3), self.theme.surface, self.theme.muted);
+
+                        let brk_pen = CreatePen(PS_SOLID, self.s(2).max(1), self.theme.muted);
+                        let old_bp = SelectObject(hdc, brk_pen as _);
+                        MoveToEx(hdc, card_l - self.s(1), body_t, null_mut());
+                        LineTo(hdc, card_l - self.s(1), card_t);
+                        LineTo(hdc, card_r + self.s(2), card_t);
+                        SelectObject(hdc, old_bp);
+                        DeleteObject(brk_pen as _);
+
+                        let bar_w = ((card_r - card_l) * 38 / 100).clamp(self.s(4), self.s(10));
+                        let bar_t = card_t + self.s(3);
+                        let bar_b = (card_b - self.s(3)).max(bar_t + 6);
+                        let bar_l = card_l + self.s(2);
                         let bar_r = bar_l + bar_w;
                         let total_h = (bar_b - bar_t).max(6);
                         for i in 0..segs {
@@ -3607,8 +3913,29 @@ impl AppState {
                 }
             }
 
-            // Corner resize handle on the selected item
+            // Width (right edge), Height (bottom edge), and Corner resize handles on selected item
             if selected {
+                let gbr = CreateSolidBrush(self.theme.accent);
+                let cy_mid = (rc.top + rc.bottom) / 2;
+                let w_pill_h = ((rc.bottom - rc.top) / 4).clamp(self.s(6), self.s(14));
+                let w_pill = RECT {
+                    left: rc.right - self.s(4).max(3),
+                    top: cy_mid - w_pill_h / 2,
+                    right: rc.right,
+                    bottom: cy_mid + w_pill_h / 2,
+                };
+                FillRect(hdc, &w_pill, gbr);
+
+                let cx_mid = (rc.left + rc.right) / 2;
+                let h_pill_w = ((rc.right - rc.left) / 4).clamp(self.s(8), self.s(18));
+                let h_pill = RECT {
+                    left: cx_mid - h_pill_w / 2,
+                    top: rc.bottom - self.s(4).max(3),
+                    right: cx_mid + h_pill_w / 2,
+                    bottom: rc.bottom,
+                };
+                FillRect(hdc, &h_pill, gbr);
+
                 let gsz = self.s(7).max(5);
                 let grip = RECT {
                     left: rc.right - gsz - self.s(1),
@@ -3616,7 +3943,6 @@ impl AppState {
                     right: rc.right - self.s(1),
                     bottom: rc.bottom - self.s(1),
                 };
-                let gbr = CreateSolidBrush(self.theme.accent);
                 FillRect(hdc, &grip, gbr);
                 DeleteObject(gbr as _);
                 let tick_pen = CreatePen(PS_SOLID, 1, self.theme.bg);
@@ -3658,57 +3984,60 @@ impl AppState {
 
         let row2_top = tr.top + self.s(30);
         let row2_bot = row2_top + self.s(24);
-        let fans_lbl_rc = RECT {
-            left: tr.left + self.s(10),
+        let w_lbl_rc = RECT {
+            left: tr.left + self.s(92),
             top: row2_top,
-            right: tr.left + self.s(46),
-            bottom: row2_bot,
-        };
-        let supports_fans = sel_item
-            .map(|it| it.kind.supports_fan_count())
-            .unwrap_or(false);
-        draw_text(
-            hdc,
-            self.font_small,
-            if supports_fans {
-                self.theme.text
-            } else {
-                self.theme.muted
-            },
-            "Fans",
-            &fans_lbl_rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        let size_lbl_rc = RECT {
-            left: tr.left + self.s(146),
-            top: row2_top,
-            right: tr.left + self.s(184),
+            right: tr.left + self.s(112),
             bottom: row2_bot,
         };
         draw_text(
             hdc,
-            self.font_small,
+            self.font_bold,
             self.theme.text,
-            "Size",
-            &size_lbl_rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            "W",
+            &w_lbl_rc,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
-
-        let scale_pct = sel_item
-            .map(|it| (quantize_scale(it.scale) * 100.0).round() as i32)
+        let w_pct = sel_item
+            .map(|it| (quantize_scale(it.scale_x) * 100.0).round() as i32)
             .unwrap_or(100);
         draw_text(
             hdc,
             self.font_bold,
             self.theme.accent,
-            &format!("{scale_pct}%"),
-            &self.pos_size_val_rect,
+            &format!("{w_pct}%"),
+            &self.pos_w_val_rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        let h_lbl_rc = RECT {
+            left: tr.left + self.s(208),
+            top: row2_top,
+            right: tr.left + self.s(230),
+            bottom: row2_bot,
+        };
+        draw_text(
+            hdc,
+            self.font_bold,
+            self.theme.text,
+            "H",
+            &h_lbl_rc,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let h_pct = sel_item
+            .map(|it| (quantize_scale(it.scale_y) * 100.0).round() as i32)
+            .unwrap_or(100);
+        draw_text(
+            hdc,
+            self.font_bold,
+            self.theme.accent,
+            &format!("{h_pct}%"),
+            &self.pos_h_val_rect,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
 
         let resize_hint_rc = RECT {
-            left: self.pos_size_val_rect.right + self.s(30),
+            left: self.pos_h_val_rect.right + self.s(26),
             top: row2_top,
             right: tr.right - self.s(10),
             bottom: row2_bot,
@@ -3717,7 +4046,7 @@ impl AppState {
             hdc,
             self.font_small,
             self.theme.muted,
-            "Drag corner to resize",
+            "Drag edges",
             &resize_hint_rc,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
@@ -4453,17 +4782,28 @@ unsafe extern "system" fn wnd_proc(
                 }
             } else if st.active_tab == ActiveTab::Position {
                 if pt_in_rect(x, y, &st.pos_canvas_rect) {
-                    // First check the selected item's bottom-right resize grip handle
+                    // Check the selected item's corner, right-edge (width), and bottom-edge (height) handles
                     if let Some(sel_item) = st.config.layout.item(&st.selected_layout_id).cloned() {
                         let rc = st.layout_item_rect(&sel_item);
-                        let grip_rc = st.layout_resize_handle_rect(&rc);
-                        if pt_in_rect(x, y, &grip_rc) {
+                        let corner_rc = st.layout_resize_corner_handle_rect(&rc);
+                        let width_rc = st.layout_resize_width_handle_rect(&rc);
+                        let height_rc = st.layout_resize_height_handle_rect(&rc);
+                        let target = if pt_in_rect(x, y, &corner_rc) {
+                            Some(DragTarget::ResizeLayoutCorner)
+                        } else if pt_in_rect(x, y, &width_rc) {
+                            Some(DragTarget::ResizeLayoutWidth)
+                        } else if pt_in_rect(x, y, &height_rc) {
+                            Some(DragTarget::ResizeLayoutHeight)
+                        } else {
+                            None
+                        };
+                        if let Some(drag_kind) = target {
                             let (cx, cy) = st.layout_item_center(&sel_item);
-                            let dx = (x - cx).abs().max(6) as f32;
-                            let dy = (y - cy).abs().max(6) as f32;
-                            st.resize_start_dist = dx.hypot(dy).max(8.0);
-                            st.resize_start_scale = quantize_scale(sel_item.scale);
-                            st.drag = DragTarget::ResizeLayoutItem;
+                            st.resize_start_dx = ((x - cx).abs().max(8)) as f32;
+                            st.resize_start_dy = ((y - cy).abs().max(8)) as f32;
+                            st.resize_start_scale_x = quantize_scale(sel_item.scale_x);
+                            st.resize_start_scale_y = quantize_scale(sel_item.scale_y);
+                            st.drag = drag_kind;
                             SetCapture(hwnd);
                             return 0;
                         }
@@ -4496,10 +4836,18 @@ unsafe extern "system" fn wnd_proc(
                         return 0;
                     }
                 }
-                if pt_in_rect(x, y, &st.pos_size_val_rect) {
+                if pt_in_rect(x, y, &st.pos_w_val_rect) {
                     let sel_id = st.selected_layout_id.clone();
                     if let Some(item) = st.config.layout.item_mut(&sel_id) {
-                        item.set_scale(DEFAULT_LAYOUT_SCALE);
+                        item.set_scale_x(DEFAULT_LAYOUT_SCALE);
+                    }
+                    st.commit_layout_change(hwnd, true);
+                    return 0;
+                }
+                if pt_in_rect(x, y, &st.pos_h_val_rect) {
+                    let sel_id = st.selected_layout_id.clone();
+                    if let Some(item) = st.config.layout.item_mut(&sel_id) {
+                        item.set_scale_y(DEFAULT_LAYOUT_SCALE);
                     }
                     st.commit_layout_change(hwnd, true);
                     return 0;
@@ -4624,9 +4972,16 @@ unsafe extern "system" fn wnd_proc(
                     if pt_in_rect(pt.x, pt.y, &st.pos_canvas_rect) {
                         if let Some(sel_item) = st.config.layout.item(&st.selected_layout_id) {
                             let rc = st.layout_item_rect(sel_item);
-                            let grip_rc = st.layout_resize_handle_rect(&rc);
-                            if pt_in_rect(pt.x, pt.y, &grip_rc) {
+                            if pt_in_rect(pt.x, pt.y, &st.layout_resize_corner_handle_rect(&rc)) {
                                 SetCursor(LoadCursorW(null_mut(), IDC_SIZENWSE));
+                                return 1;
+                            }
+                            if pt_in_rect(pt.x, pt.y, &st.layout_resize_width_handle_rect(&rc)) {
+                                SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+                                return 1;
+                            }
+                            if pt_in_rect(pt.x, pt.y, &st.layout_resize_height_handle_rect(&rc)) {
+                                SetCursor(LoadCursorW(null_mut(), IDC_SIZENS));
                                 return 1;
                             }
                         }
@@ -4659,17 +5014,45 @@ unsafe extern "system" fn wnd_proc(
                         }
                         st.commit_layout_change(hwnd, false);
                     }
-                    DragTarget::ResizeLayoutItem => {
+                    DragTarget::ResizeLayoutWidth => {
+                        let sel_id = st.selected_layout_id.clone();
+                        if let Some(sel_item) = st.config.layout.item(&sel_id).cloned() {
+                            let (cx, _) = st.layout_item_center(&sel_item);
+                            let dx = (x - cx).max(8) as f32;
+                            let ratio = dx / st.resize_start_dx.max(8.0);
+                            let new_sx = quantize_scale(st.resize_start_scale_x * ratio);
+                            if let Some(item) = st.config.layout.item_mut(&sel_id) {
+                                item.set_scale_x(new_sx);
+                            }
+                            st.commit_layout_change(hwnd, false);
+                        }
+                    }
+                    DragTarget::ResizeLayoutHeight => {
+                        let sel_id = st.selected_layout_id.clone();
+                        if let Some(sel_item) = st.config.layout.item(&sel_id).cloned() {
+                            let (_, cy) = st.layout_item_center(&sel_item);
+                            let dy = (y - cy).max(8) as f32;
+                            let ratio = dy / st.resize_start_dy.max(8.0);
+                            let new_sy = quantize_scale(st.resize_start_scale_y * ratio);
+                            if let Some(item) = st.config.layout.item_mut(&sel_id) {
+                                item.set_scale_y(new_sy);
+                            }
+                            st.commit_layout_change(hwnd, false);
+                        }
+                    }
+                    DragTarget::ResizeLayoutCorner => {
                         let sel_id = st.selected_layout_id.clone();
                         if let Some(sel_item) = st.config.layout.item(&sel_id).cloned() {
                             let (cx, cy) = st.layout_item_center(&sel_item);
-                            let dx = (x - cx).max(6) as f32;
-                            let dy = (y - cy).max(6) as f32;
-                            let cur_dist = dx.hypot(dy);
-                            let ratio = cur_dist / st.resize_start_dist.max(8.0);
-                            let new_scale = quantize_scale(st.resize_start_scale * ratio);
+                            let dx = (x - cx).max(8) as f32;
+                            let dy = (y - cy).max(8) as f32;
+                            let new_sx =
+                                quantize_scale(st.resize_start_scale_x * (dx / st.resize_start_dx.max(8.0)));
+                            let new_sy =
+                                quantize_scale(st.resize_start_scale_y * (dy / st.resize_start_dy.max(8.0)));
                             if let Some(item) = st.config.layout.item_mut(&sel_id) {
-                                item.set_scale(new_scale);
+                                item.set_scale_x(new_sx);
+                                item.set_scale_y(new_sy);
                             }
                             st.commit_layout_change(hwnd, false);
                         }
@@ -4684,7 +5067,13 @@ unsafe extern "system" fn wnd_proc(
                 let prev = st.drag;
                 st.drag = DragTarget::None;
                 ReleaseCapture();
-                if matches!(prev, DragTarget::LayoutItem | DragTarget::ResizeLayoutItem) {
+                if matches!(
+                    prev,
+                    DragTarget::LayoutItem
+                        | DragTarget::ResizeLayoutWidth
+                        | DragTarget::ResizeLayoutHeight
+                        | DragTarget::ResizeLayoutCorner
+                ) {
                     st.commit_layout_change(hwnd, true);
                 } else {
                     KillTimer(hwnd, TIMER_DEBOUNCE_PREVIEW);
@@ -5010,32 +5399,62 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         SendMessageW(st.pos_fans_combo, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
     }
 
-    st.pos_size_dec_btn = CreateWindowExW(
+    st.pos_w_dec_btn = CreateWindowExW(
         0,
         to_wide("BUTTON").as_ptr(),
         to_wide("-").as_ptr(),
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
         0,
-        24,
+        22,
         24,
         hwnd,
-        ID_POS_SIZE_DEC_BTN as _,
+        ID_POS_W_DEC_BTN as _,
         hinst,
         null(),
     );
 
-    st.pos_size_inc_btn = CreateWindowExW(
+    st.pos_w_inc_btn = CreateWindowExW(
         0,
         to_wide("BUTTON").as_ptr(),
         to_wide("+").as_ptr(),
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
         0,
-        24,
+        22,
         24,
         hwnd,
-        ID_POS_SIZE_INC_BTN as _,
+        ID_POS_W_INC_BTN as _,
+        hinst,
+        null(),
+    );
+
+    st.pos_h_dec_btn = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide("-").as_ptr(),
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+        0,
+        0,
+        22,
+        24,
+        hwnd,
+        ID_POS_H_DEC_BTN as _,
+        hinst,
+        null(),
+    );
+
+    st.pos_h_inc_btn = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide("+").as_ptr(),
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+        0,
+        0,
+        22,
+        24,
+        hwnd,
+        ID_POS_H_INC_BTN as _,
         hinst,
         null(),
     );
@@ -5631,17 +6050,31 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
                 st.commit_layout_change(hwnd, true);
             }
         }
-        ID_POS_SIZE_DEC_BTN => {
+        ID_POS_W_DEC_BTN => {
             let sel_id = st.selected_layout_id.clone();
             if let Some(item) = st.config.layout.item_mut(&sel_id) {
-                item.adjust_scale(-0.15);
+                item.adjust_scale_x(-0.15);
             }
             st.commit_layout_change(hwnd, true);
         }
-        ID_POS_SIZE_INC_BTN => {
+        ID_POS_W_INC_BTN => {
             let sel_id = st.selected_layout_id.clone();
             if let Some(item) = st.config.layout.item_mut(&sel_id) {
-                item.adjust_scale(0.15);
+                item.adjust_scale_x(0.15);
+            }
+            st.commit_layout_change(hwnd, true);
+        }
+        ID_POS_H_DEC_BTN => {
+            let sel_id = st.selected_layout_id.clone();
+            if let Some(item) = st.config.layout.item_mut(&sel_id) {
+                item.adjust_scale_y(-0.15);
+            }
+            st.commit_layout_change(hwnd, true);
+        }
+        ID_POS_H_INC_BTN => {
+            let sel_id = st.selected_layout_id.clone();
+            if let Some(item) = st.config.layout.item_mut(&sel_id) {
+                item.adjust_scale_y(0.15);
             }
             st.commit_layout_change(hwnd, true);
         }
@@ -5921,6 +6354,62 @@ unsafe fn draw_rounded_box(hdc: HDC, rect: &RECT, radius: i32, fill: COLORREF, b
     SelectObject(hdc, old_pen);
     DeleteObject(br as _);
     DeleteObject(pen as _);
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_fan_blades_symbol(
+    hdc: HDC,
+    cx: i32,
+    cy: i32,
+    r: i32,
+    ring_col: COLORREF,
+    hub_fill: COLORREF,
+    blade_accent: COLORREF,
+    min_stroke: i32,
+) {
+    let stroke = (r / 5).max(min_stroke).max(1);
+    let ring_pen = CreatePen(PS_SOLID, stroke, ring_col);
+    let bg_br = CreateSolidBrush(hub_fill);
+    let old_p = SelectObject(hdc, ring_pen as _);
+    let old_b = SelectObject(hdc, bg_br as _);
+    Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
+
+    // 6 swept curved fan blades radiating from rotor hub to inner rim
+    let hr = (r * 28 / 100).max(2);
+    let inner_rim = ((r - stroke).max(hr + 1)) as f32;
+    let mid_r = (hr as f32 + inner_rim) * 0.52;
+    let blade_w = (r / 7).max(1);
+    let blade_pen = CreatePen(PS_SOLID, blade_w, ring_col);
+    SelectObject(hdc, blade_pen as _);
+    for b in 0..6 {
+        let a0 = (b as f32) * (core::f32::consts::TAU / 6.0);
+        let a_mid = a0 + 0.34;
+        let a_tip = a0 + 0.66;
+        let sx = cx + (a0.cos() * hr as f32).round() as i32;
+        let sy = cy + (a0.sin() * hr as f32).round() as i32;
+        let mx = cx + (a_mid.cos() * mid_r).round() as i32;
+        let my = cy + (a_mid.sin() * mid_r).round() as i32;
+        let ex = cx + (a_tip.cos() * inner_rim).round() as i32;
+        let ey = cy + (a_tip.sin() * inner_rim).round() as i32;
+        MoveToEx(hdc, sx, sy, null_mut());
+        LineTo(hdc, mx, my);
+        LineTo(hdc, ex, ey);
+    }
+
+    // Center rotor hub
+    let hub_pen = CreatePen(PS_SOLID, 1, blade_accent);
+    let hub_br = CreateSolidBrush(ring_col);
+    SelectObject(hdc, hub_pen as _);
+    SelectObject(hdc, hub_br as _);
+    Ellipse(hdc, cx - hr, cy - hr, cx + hr, cy + hr);
+
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(ring_pen as _);
+    DeleteObject(blade_pen as _);
+    DeleteObject(hub_pen as _);
+    DeleteObject(bg_br as _);
+    DeleteObject(hub_br as _);
 }
 
 unsafe fn draw_card(
