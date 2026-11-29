@@ -1,7 +1,7 @@
 use crate::ui::color_picker::PickerBitmaps;
 use crate::ui::theme::{
     apply_combobox_theme, apply_control_theme, apply_titlebar_theme, blend_colorref,
-    create_wave_background_dib, Theme,
+    create_minimal_backdrop_dib, Theme,
 };
 use core::mem::{size_of, zeroed};
 use core::ptr::{null, null_mut};
@@ -925,7 +925,7 @@ impl AppState {
                 self.bg_wave_bmp = null_mut();
             }
         }
-        self.bg_wave_bmp = create_wave_background_dib(w, h, self.theme.dark);
+        self.bg_wave_bmp = create_minimal_backdrop_dib(w, h, self.theme.dark);
         self.bg_wave_size = (w, h);
         self.bg_wave_dark = self.theme.dark;
     }
@@ -1331,12 +1331,13 @@ impl AppState {
     }
 
     fn canvas_inner_bounds(&self) -> (i32, i32, i32, i32) {
-        let mx = self.s(46);
-        let my = self.s(28);
-        let left = self.pos_canvas_rect.left + mx;
-        let right = (self.pos_canvas_rect.right - mx).max(left + 1);
-        let top = self.pos_canvas_rect.top + my;
-        let bottom = (self.pos_canvas_rect.bottom - my).max(top + 1);
+        let case_rc = pc_case_outer_rect(&self.pos_canvas_rect, self.dpi);
+        let mx = self.s(26);
+        let my = self.s(22);
+        let left = case_rc.left + mx;
+        let right = (case_rc.right - mx).max(left + 1);
+        let top = case_rc.top + my;
+        let bottom = (case_rc.bottom - my).max(top + 1);
         (left, top, right, bottom)
     }
 
@@ -1354,48 +1355,48 @@ impl AppState {
         let (bw, bh) = match item.kind {
             LayoutItemKind::Fan => {
                 if fans <= 1 {
-                    (52, 44)
+                    (46, 40)
                 } else if vertical {
-                    (46, (fans * 24 + 20).min(176))
+                    (42, (fans * 22 + 16).min(156))
                 } else {
-                    ((fans * 28 + 12).min(240), 44)
+                    ((fans * 24 + 12).min(184), 38)
                 }
             }
             LayoutItemKind::Aio => {
                 if fans <= 1 {
-                    (56, 48)
+                    (50, 44)
                 } else if vertical {
-                    (50, (fans * 24 + 24).min(180))
+                    (44, (fans * 22 + 18).min(160))
                 } else {
-                    ((fans * 28 + 18).min(248), 48)
+                    ((fans * 24 + 14).min(188), 42)
                 }
             }
             LayoutItemKind::Strip => {
                 if vertical {
-                    (34, 72)
+                    (30, 68)
                 } else {
-                    (92, 26)
+                    (82, 24)
                 }
             }
             LayoutItemKind::Ram => {
                 if vertical {
-                    (40, 64)
+                    (36, 58)
                 } else {
-                    (74, 28)
+                    (66, 26)
                 }
             }
             LayoutItemKind::Gpu => {
                 if vertical {
-                    (42, 84)
+                    (38, 76)
                 } else {
-                    (114, 34)
+                    (96, 30)
                 }
             }
         };
         let sx = quantize_scale(item.scale_x);
         let sy = quantize_scale(item.scale_y);
-        let sw = ((bw as f32) * sx).round().clamp(30.0, 410.0) as i32;
-        let sh = ((bh as f32) * sy).round().clamp(24.0, 204.0) as i32;
+        let sw = ((bw as f32) * sx).round().clamp(28.0, 236.0) as i32;
+        let sh = ((bh as f32) * sy).round().clamp(22.0, 184.0) as i32;
         let hw = self.s(sw) / 2;
         let hh = self.s(sh) / 2;
         RECT {
@@ -3507,12 +3508,13 @@ impl AppState {
             }
         }
 
-        // Case wall orientation cues outside the chassis bezel
+        // Case wall orientation cues tightly hugging the centered mid-tower chassis
+        let case_rc = pc_case_outer_rect(&cr, self.dpi);
         let top_cue = RECT {
-            left: cr.left + self.s(8),
+            left: case_rc.left,
             top: cr.top + self.s(2),
-            right: cr.right - self.s(8),
-            bottom: cr.top + self.s(16),
+            right: case_rc.right,
+            bottom: case_rc.top - self.s(1),
         };
         draw_text(
             hdc,
@@ -3523,10 +3525,10 @@ impl AppState {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
         let bot_cue = RECT {
-            left: cr.left + self.s(8),
-            top: cr.bottom - self.s(16),
-            right: cr.right - self.s(8),
-            bottom: cr.bottom - self.s(2),
+            left: case_rc.left,
+            top: case_rc.bottom + self.s(5),
+            right: case_rc.right,
+            bottom: cr.bottom - self.s(1),
         };
         draw_text(
             hdc,
@@ -3537,10 +3539,10 @@ impl AppState {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
         let rear_cue = RECT {
-            left: cr.left + self.s(6),
-            top: cr.top,
-            right: cr.left + self.s(42),
-            bottom: cr.bottom,
+            left: (case_rc.left - self.s(46)).max(cr.left + self.s(4)),
+            top: case_rc.top,
+            right: case_rc.left - self.s(8),
+            bottom: case_rc.bottom,
         };
         draw_text(
             hdc,
@@ -3548,13 +3550,13 @@ impl AppState {
             self.theme.muted,
             "REAR",
             &rear_cue,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
         let front_cue = RECT {
-            left: cr.right - self.s(46),
-            top: cr.top,
-            right: cr.right - self.s(6),
-            bottom: cr.bottom,
+            left: case_rc.right + self.s(8),
+            top: case_rc.top,
+            right: (case_rc.right + self.s(54)).min(cr.right - self.s(4)),
+            bottom: case_rc.bottom,
         };
         draw_text(
             hdc,
@@ -3562,7 +3564,7 @@ impl AppState {
             self.theme.muted,
             "FRONT",
             &front_cue,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
         // Subtle sweep direction indicator + palette preview strip in top-right of canvas
@@ -7039,8 +7041,13 @@ unsafe fn handle_custom_draw(
     let focused = (state & CDIS_FOCUS) != 0;
     let disabled = (state & CDIS_DISABLED) != 0 || IsWindowEnabled(ctrl) == 0;
 
-    // 1. Custom-drawn Trackbars / Sliders (zero white strip, Sky Blue active track + circular thumb)
+    // 1. Custom-drawn Trackbars / Sliders (use GetClientRect because ComCtl32 passes empty cd.rc on CDDS_PREPAINT!)
     if is_trackbar_ctrl(st, ctrl) {
+        let mut rc: RECT = zeroed();
+        GetClientRect(ctrl, &mut rc);
+        if rc.right <= rc.left || rc.bottom <= rc.top {
+            return Some(CDRF_SKIPDEFAULT as LRESULT);
+        }
         paint_control_backdrop(st, parent, ctrl, hdc, &rc);
 
         let min_v = SendMessageW(ctrl, TBM_GETRANGEMIN, 0, 0) as i32;
@@ -7056,11 +7063,11 @@ unsafe fn handle_custom_draw(
             0,
             &mut thumb_native as *mut RECT as LPARAM,
         );
-        let pad_x = st.s(8);
+        let pad_x = st.s(10);
         let track_l = rc.left + pad_x;
         let track_r = (rc.right - pad_x).max(track_l + 4);
         let mid_y = (rc.top + rc.bottom) / 2;
-        let track_h = st.s(4).max(3);
+        let track_h = st.s(6).max(5);
         let track_t = mid_y - track_h / 2;
         let track_b = track_t + track_h;
 
@@ -7071,9 +7078,14 @@ unsafe fn handle_custom_draw(
         };
 
         let bg_track_col = if st.theme.dark {
-            blend_colorref(st.theme.surface_alt, st.theme.border, 0.55)
+            0x004E_3D_35 // subtle cool slate #353D4E in BBGGRR
         } else {
+            0x00E1_D5_CB // crisp #CBD5E1 in BBGGRR
+        };
+        let track_border = if st.theme.dark {
             st.theme.border
+        } else {
+            blend_colorref(st.theme.border, st.theme.muted, 0.25)
         };
         let track_rc = RECT {
             left: track_l,
@@ -7081,7 +7093,7 @@ unsafe fn handle_custom_draw(
             right: track_r,
             bottom: track_b,
         };
-        draw_rounded_box(hdc, &track_rc, track_h, bg_track_col, bg_track_col);
+        draw_rounded_box(hdc, &track_rc, track_h, bg_track_col, track_border);
 
         if thumb_cx > track_l + 1 {
             let fill_rc = RECT {
@@ -7094,9 +7106,9 @@ unsafe fn handle_custom_draw(
         }
 
         let thumb_r = if pressed || hot {
-            st.s(8).max(6)
+            st.s(8).max(7)
         } else {
-            st.s(7).max(5)
+            st.s(7).max(6)
         };
         let outer_col = if pressed {
             st.theme.accent_pressed
@@ -7108,10 +7120,10 @@ unsafe fn handle_custom_draw(
         let ring_col = if st.theme.dark {
             0x00FFFFFF
         } else {
-            st.theme.surface
+            0x00FFFFFF
         };
         let t_br = CreateSolidBrush(outer_col);
-        let t_pen = CreatePen(PS_SOLID, st.s(2).max(1), ring_col);
+        let t_pen = CreatePen(PS_SOLID, st.s(2).max(2), ring_col);
         let old_b = SelectObject(hdc, t_br as _);
         let old_p = SelectObject(hdc, t_pen as _);
         Ellipse(
@@ -7517,19 +7529,27 @@ unsafe fn draw_soft_glow_ellipse(
     dark: bool,
     selected: bool,
 ) {
+    // Avoid muddy dark shadows when the active RGB color is near-black/dim
+    let r = (color & 0xFF) as u32;
+    let g = ((color >> 8) & 0xFF) as u32;
+    let b = ((color >> 16) & 0xFF) as u32;
+    if r.max(g).max(b) < 42 {
+        return;
+    }
+
     let w = (rc.right - rc.left).max(10);
     let h = (rc.bottom - rc.top).max(10);
-    let pad_base = ((w.min(h) / 5).clamp(6, 16)) as i32;
+    let pad_base = ((w.min(h) / 5).clamp(5, 13)) as i32;
     let rings: [(i32, u8); 3] = if dark {
         if selected {
-            [(pad_base + 8, 22), (pad_base + 2, 34), (pad_base / 2, 46)]
+            [(pad_base + 6, 18), (pad_base + 1, 28), (pad_base / 2, 38)]
         } else {
-            [(pad_base + 5, 16), (pad_base, 26), (pad_base / 2, 34)]
+            [(pad_base + 4, 12), (pad_base, 20), (pad_base / 2, 28)]
         }
     } else if selected {
-        [(pad_base + 6, 18), (pad_base + 1, 28), (pad_base / 2, 38)]
+        [(pad_base + 5, 14), (pad_base + 1, 22), (pad_base / 2, 30)]
     } else {
-        [(pad_base + 4, 12), (pad_base, 20), (pad_base / 2, 26)]
+        [(pad_base + 3, 10), (pad_base, 16), (pad_base / 2, 22)]
     };
 
     for (inflate, alpha) in rings {
@@ -7550,25 +7570,40 @@ unsafe fn draw_soft_glow_ellipse(
     }
 }
 
+/// Compute a realistically proportioned mid-tower PC case rectangle (aspect ~1.16:1) centered
+/// cleanly inside the Position canvas so it looks like a real ATX tower rather than a wide box.
+fn pc_case_outer_rect(cr: &RECT, dpi: u32) -> RECT {
+    let s = |px: i32| (px * dpi as i32 + 48) / 96;
+    let cw = (cr.right - cr.left).max(1);
+    let ch = (cr.bottom - cr.top).max(1);
+    let case_t = cr.top + s(18);
+    let case_b = cr.bottom - s(24);
+    let case_h = (case_b - case_t).max(s(80));
+    let max_w = (cw - s(108)).max(s(120));
+    let case_w = ((case_h * 116) / 100).min(max_w);
+    let case_l = cr.left + (cw - case_w) / 2;
+    let _ = ch;
+    RECT {
+        left: case_l,
+        top: case_t,
+        right: case_l + case_w,
+        bottom: case_b,
+    }
+}
+
 /// Draw a detailed 2D side-view mid-tower PC case inside the Position canvas so users can
 /// place fans, AIO radiators, RAM, GPUs, and LED strips directly inside their real physical layout.
 unsafe fn draw_pc_case_backdrop(hdc: HDC, cr: &RECT, theme: &Theme, dpi: u32) {
     let s = |px: i32| (px * dpi as i32 + 48) / 96;
 
-    // Outer mid-tower chassis rect (leaves clean margin for TOP/BOTTOM/REAR/FRONT labels & case feet)
-    let case_l = cr.left + s(46);
-    let case_r = cr.right - s(48);
-    let case_t = cr.top + s(20);
-    let case_b = cr.bottom - s(24);
+    let case_rc = pc_case_outer_rect(cr, dpi);
+    let case_l = case_rc.left;
+    let case_r = case_rc.right;
+    let case_t = case_rc.top;
+    let case_b = case_rc.bottom;
     if case_r - case_l < s(120) || case_b - case_t < s(100) {
         return;
     }
-    let case_rc = RECT {
-        left: case_l,
-        top: case_t,
-        right: case_r,
-        bottom: case_b,
-    };
     let case_w = case_r - case_l;
     let case_h = case_b - case_t;
 
