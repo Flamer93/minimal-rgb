@@ -1,5 +1,10 @@
 use crate::color::Rgb;
-use crate::model::HardwareMode;
+use crate::layout::{
+    default_gpu_item, default_item_for_header, sample_item_center_t, sample_item_led_t,
+    sample_spatial_sweep_color, sample_spatial_wave_color, spatial_coordinate, LayoutConfig,
+    GPU_LAYOUT_ID,
+};
+use crate::model::{HardwareMode, HeaderConfig, HeaderInfo, HeaderKind};
 use core::f32::consts::TAU;
 
 /// A single evaluated frame produced by the custom-color software effect engine.
@@ -11,6 +16,11 @@ pub struct EffectFrame {
     /// Drivers repeat this pattern across every fan on every 5V ARGB header so multi-color palettes
     /// combine and rotate on each fan instead of splitting colors across different headers.
     pub fan_led_colors: Vec<Rgb>,
+    /// Optional spatially mapped per-header LED strips (keyed by `HeaderInfo::id`).
+    /// When populated, drivers render each header's physical position/orientation on the 2D canvas.
+    pub header_led_colors: Vec<(String, Vec<Rgb>)>,
+    /// Optional spatially mapped GPU zone colors (`len == gpu_zone_count` when active).
+    pub gpu_zone_colors: Vec<Rgb>,
     pub brightness: u8,
 }
 
@@ -23,11 +33,22 @@ pub const fn mode_uses_software_engine(mode: HardwareMode, palette_len: usize) -
     match mode {
         HardwareMode::Off => false,
         HardwareMode::Static => palette_len > 1,
-        HardwareMode::ColorCycle | HardwareMode::Wave | HardwareMode::MusicSync => true,
+        HardwareMode::ColorCycle
+        | HardwareMode::Wave
+        | HardwareMode::Sweep
+        | HardwareMode::MusicSync => true,
         HardwareMode::Breathing | HardwareMode::Flash | HardwareMode::DoubleFlash => {
             palette_len > 1
         }
     }
+}
+
+/// Returns `true` when `mode` evaluates per-device/per-LED positions using the 2D spatial layout.
+pub const fn mode_uses_spatial_layout(mode: HardwareMode) -> bool {
+    matches!(
+        mode,
+        HardwareMode::Wave | HardwareMode::Sweep | HardwareMode::ColorCycle
+    )
 }
 
 /// Build one fan's repeating per-LED color ring (`len == leds_per_fan`) for a 2+ color palette
@@ -70,6 +91,8 @@ pub fn evaluate_effect_frame(
             primary_color: Rgb::BLACK,
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             brightness: 0,
         },
         HardwareMode::Static => {
@@ -81,6 +104,8 @@ pub fn evaluate_effect_frame(
                     primary_color: primary,
                     zone_colors: Vec::new(),
                     fan_led_colors,
+                    header_led_colors: Vec::new(),
+                    gpu_zone_colors: Vec::new(),
                     brightness: max_bri,
                 }
             } else {
@@ -88,6 +113,8 @@ pub fn evaluate_effect_frame(
                     primary_color: palette[0],
                     zone_colors: Vec::new(),
                     fan_led_colors: Vec::new(),
+                    header_led_colors: Vec::new(),
+                    gpu_zone_colors: Vec::new(),
                     brightness: max_bri,
                 }
             }
@@ -100,6 +127,8 @@ pub fn evaluate_effect_frame(
                 primary_color: c,
                 zone_colors: Vec::new(),
                 fan_led_colors: Vec::new(),
+                header_led_colors: Vec::new(),
+                gpu_zone_colors: Vec::new(),
                 brightness: max_bri,
             }
         }
@@ -115,6 +144,30 @@ pub fn evaluate_effect_frame(
                 primary_color: primary,
                 zone_colors: Vec::new(),
                 fan_led_colors,
+                header_led_colors: Vec::new(),
+                gpu_zone_colors: Vec::new(),
+                brightness: max_bri,
+            }
+        }
+        HardwareMode::Sweep => {
+            let cycles = t / 2.0;
+            let n = leds_per_fan.clamp(2, 128);
+            let mut fan_led_colors = Vec::with_capacity(n);
+            for i in 0..n {
+                let spatial_t = if n <= 1 {
+                    0.5
+                } else {
+                    i as f32 / (n - 1) as f32
+                };
+                fan_led_colors.push(sample_spatial_sweep_color(palette, spatial_t, cycles));
+            }
+            let primary = sample_spatial_sweep_color(palette, 0.5, cycles);
+            EffectFrame {
+                primary_color: primary,
+                zone_colors: Vec::new(),
+                fan_led_colors,
+                header_led_colors: Vec::new(),
+                gpu_zone_colors: Vec::new(),
                 brightness: max_bri,
             }
         }
@@ -133,6 +186,8 @@ pub fn evaluate_effect_frame(
                     primary_color: primary,
                     zone_colors: Vec::new(),
                     fan_led_colors,
+                    header_led_colors: Vec::new(),
+                    gpu_zone_colors: Vec::new(),
                     brightness: bri,
                 }
             } else {
@@ -140,6 +195,8 @@ pub fn evaluate_effect_frame(
                     primary_color: palette[0],
                     zone_colors: Vec::new(),
                     fan_led_colors: Vec::new(),
+                    header_led_colors: Vec::new(),
+                    gpu_zone_colors: Vec::new(),
                     brightness: bri,
                 }
             }
@@ -164,6 +221,8 @@ pub fn evaluate_effect_frame(
                     primary_color: primary,
                     zone_colors: Vec::new(),
                     fan_led_colors,
+                    header_led_colors: Vec::new(),
+                    gpu_zone_colors: Vec::new(),
                     brightness: bri,
                 }
             } else {
@@ -171,6 +230,8 @@ pub fn evaluate_effect_frame(
                     primary_color: palette[0],
                     zone_colors: Vec::new(),
                     fan_led_colors: Vec::new(),
+                    header_led_colors: Vec::new(),
+                    gpu_zone_colors: Vec::new(),
                     brightness: bri,
                 }
             }
@@ -199,6 +260,8 @@ pub fn evaluate_effect_frame(
                     primary_color: primary,
                     zone_colors: Vec::new(),
                     fan_led_colors,
+                    header_led_colors: Vec::new(),
+                    gpu_zone_colors: Vec::new(),
                     brightness: bri,
                 }
             } else {
@@ -206,6 +269,8 @@ pub fn evaluate_effect_frame(
                     primary_color: palette[0],
                     zone_colors: Vec::new(),
                     fan_led_colors: Vec::new(),
+                    header_led_colors: Vec::new(),
+                    gpu_zone_colors: Vec::new(),
                     brightness: bri,
                 }
             }
@@ -214,8 +279,107 @@ pub fn evaluate_effect_frame(
             primary_color: palette[0],
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             brightness: max_bri,
         },
+    }
+}
+
+/// Evaluate one animation frame using the 2D custom layout canvas for spatial modes
+/// (`Wave`, `Sweep`, and `ColorCycle`) so sweeps and waves travel across every header and synced
+/// GPU in the physical direction configured on the Position tab.
+///
+/// Non-spatial modes delegate directly to [`evaluate_effect_frame`] with zero overhead.
+pub fn evaluate_spatial_effect_frame(
+    mode: HardwareMode,
+    colors: &[Rgb],
+    elapsed_secs: f32,
+    max_brightness: u8,
+    leds_per_fan: usize,
+    layout: &LayoutConfig,
+    headers: &[HeaderInfo],
+    header_configs: &[HeaderConfig],
+    gpu_zone_count: usize,
+) -> EffectFrame {
+    if !mode_uses_spatial_layout(mode) || (headers.is_empty() && gpu_zone_count == 0) {
+        return evaluate_effect_frame(mode, colors, elapsed_secs, max_brightness, leds_per_fan);
+    }
+
+    let max_bri = max_brightness.min(100);
+    let fallback = [Rgb::WHITE];
+    let palette = if colors.is_empty() { &fallback[..] } else { colors };
+    let t = elapsed_secs.max(0.0);
+    let dir = layout.sweep_direction;
+
+    let sample_at = |spatial_t: f32| -> Rgb {
+        match mode {
+            HardwareMode::Wave => {
+                let wave_period = (palette.len().max(2) as f32) * 1.4;
+                let time_phase = (t / wave_period).rem_euclid(1.0);
+                sample_spatial_wave_color(palette, spatial_t, time_phase)
+            }
+            HardwareMode::Sweep => {
+                let cycles = t / 2.0;
+                sample_spatial_sweep_color(palette, spatial_t, cycles)
+            }
+            HardwareMode::ColorCycle => {
+                let cycle_period = (palette.len().max(2) as f32) * 3.0;
+                let time_phase = (t / cycle_period).rem_euclid(1.0);
+                let phase = (time_phase - 0.35 * spatial_t).rem_euclid(1.0);
+                Rgb::sample_palette(palette, phase)
+            }
+            _ => palette[0],
+        }
+    };
+
+    let mut header_led_colors = Vec::with_capacity(headers.len());
+    for (idx, h) in headers.iter().enumerate() {
+        let cfg = header_configs.iter().find(|c| c.id == h.id);
+        let item = layout
+            .item(&h.id)
+            .cloned()
+            .unwrap_or_else(|| default_item_for_header(h, cfg.and_then(|c| c.custom_name.as_deref()), idx));
+
+        if h.kind == HeaderKind::Argb5V {
+            let led_count = cfg
+                .map(|c| c.led_count.clamp(1, h.max_led_count.max(1)))
+                .unwrap_or(h.default_led_count.max(1)) as usize;
+            let mut strip = Vec::with_capacity(led_count);
+            for led_idx in 0..led_count {
+                let spatial_t = sample_item_led_t(&item, led_idx, led_count, dir);
+                strip.push(sample_at(spatial_t));
+            }
+            header_led_colors.push((h.id.clone(), strip));
+        } else {
+            let spatial_t = sample_item_center_t(&item, dir);
+            header_led_colors.push((h.id.clone(), vec![sample_at(spatial_t)]));
+        }
+    }
+
+    let mut gpu_zone_colors = Vec::new();
+    if gpu_zone_count > 0 {
+        let gpu_item = layout
+            .item(GPU_LAYOUT_ID)
+            .cloned()
+            .unwrap_or_else(default_gpu_item);
+        gpu_zone_colors.reserve(gpu_zone_count);
+        for z in 0..gpu_zone_count {
+            let spatial_t = sample_item_led_t(&gpu_item, z, gpu_zone_count, dir);
+            gpu_zone_colors.push(sample_at(spatial_t));
+        }
+    }
+
+    let center_t = spatial_coordinate(0.5, 0.5, dir);
+    let primary_color = sample_at(center_t);
+
+    EffectFrame {
+        primary_color,
+        zone_colors: Vec::new(),
+        fan_led_colors: Vec::new(),
+        header_led_colors,
+        gpu_zone_colors,
+        brightness: max_bri,
     }
 }
 
@@ -246,6 +410,8 @@ pub fn evaluate_music_palette_frame(
             primary_color: palette[0],
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             brightness: out_bri,
         };
     }
@@ -257,6 +423,8 @@ pub fn evaluate_music_palette_frame(
         primary_color: primary,
         zone_colors: Vec::new(),
         fan_led_colors,
+        header_led_colors: Vec::new(),
+        gpu_zone_colors: Vec::new(),
         brightness: out_bri,
     }
 }
@@ -277,7 +445,122 @@ mod tests {
         assert!(mode_uses_software_engine(HardwareMode::DoubleFlash, 3));
         assert!(mode_uses_software_engine(HardwareMode::ColorCycle, 1));
         assert!(mode_uses_software_engine(HardwareMode::Wave, 2));
+        assert!(mode_uses_software_engine(HardwareMode::Sweep, 1));
         assert!(mode_uses_software_engine(HardwareMode::MusicSync, 1));
+        assert!(mode_uses_spatial_layout(HardwareMode::Wave));
+        assert!(mode_uses_spatial_layout(HardwareMode::Sweep));
+        assert!(mode_uses_spatial_layout(HardwareMode::ColorCycle));
+        assert!(!mode_uses_spatial_layout(HardwareMode::Static));
+    }
+
+    #[test]
+    fn spatial_wave_and_sweep_follow_physical_canvas_positions() {
+        use crate::layout::{LayoutConfig, LayoutItem, LayoutItemKind, SweepDirection};
+
+        let headers = vec![
+            HeaderInfo {
+                id: "left".into(),
+                name: "Left".into(),
+                kind: HeaderKind::Argb5V,
+                default_led_count: 8,
+                max_led_count: 64,
+            },
+            HeaderInfo {
+                id: "right".into(),
+                name: "Right".into(),
+                kind: HeaderKind::Argb5V,
+                default_led_count: 8,
+                max_led_count: 64,
+            },
+            HeaderInfo {
+                id: "led_c1".into(),
+                name: "12V".into(),
+                kind: HeaderKind::Rgb12V,
+                default_led_count: 1,
+                max_led_count: 1,
+            },
+        ];
+        let header_cfgs = vec![
+            HeaderConfig {
+                id: "left".into(),
+                custom_name: None,
+                enabled: true,
+                color_override: None,
+                led_count: 8,
+                channel_order: crate::color::ChannelOrder::Rgb,
+            },
+            HeaderConfig {
+                id: "right".into(),
+                custom_name: None,
+                enabled: true,
+                color_override: None,
+                led_count: 8,
+                channel_order: crate::color::ChannelOrder::Rgb,
+            },
+            HeaderConfig {
+                id: "led_c1".into(),
+                custom_name: None,
+                enabled: true,
+                color_override: None,
+                led_count: 1,
+                channel_order: crate::color::ChannelOrder::Rgb,
+            },
+        ];
+        let layout = LayoutConfig {
+            sweep_direction: SweepDirection::LeftToRight,
+            items: vec![
+                LayoutItem::new("left", 0.15, 0.5, LayoutItemKind::Strip, 0, false),
+                LayoutItem::new("right", 0.85, 0.5, LayoutItemKind::Strip, 0, false),
+                LayoutItem::new("led_c1", 0.5, 0.5, LayoutItemKind::Fan, 0, false),
+                LayoutItem::new(GPU_LAYOUT_ID, 0.5, 0.7, LayoutItemKind::Gpu, 0, false),
+            ],
+        };
+        let pal = [Rgb::new(255, 0, 0), Rgb::new(0, 0, 255)];
+
+        // In Sweep mode at t = 0.4s (cycles = 0.2 -> front at x = 0.2), left is already swept
+        // to the incoming color while right is still on the previous color.
+        let sweep = evaluate_spatial_effect_frame(
+            HardwareMode::Sweep,
+            &pal,
+            0.4,
+            100,
+            8,
+            &layout,
+            &headers,
+            &header_cfgs,
+            6,
+        );
+        assert_eq!(sweep.header_led_colors.len(), 3);
+        assert_eq!(sweep.header_led_colors[0].1.len(), 8);
+        assert_eq!(sweep.header_led_colors[1].1.len(), 8);
+        assert_eq!(sweep.header_led_colors[2].1.len(), 1);
+        assert_eq!(sweep.gpu_zone_colors.len(), 6);
+        assert_ne!(sweep.header_led_colors[0].1[0], sweep.header_led_colors[1].1[7]);
+        assert!(sweep.header_led_colors[0].1[0].b > sweep.header_led_colors[1].1[7].b);
+
+        // Moving left and right vertically and switching to TopToBottom changes the ordering.
+        let vertical_layout = LayoutConfig {
+            sweep_direction: SweepDirection::TopToBottom,
+            items: vec![
+                LayoutItem::new("left", 0.5, 0.85, LayoutItemKind::Strip, 0, false),
+                LayoutItem::new("right", 0.5, 0.15, LayoutItemKind::Strip, 0, false),
+                LayoutItem::new("led_c1", 0.5, 0.5, LayoutItemKind::Fan, 0, false),
+                LayoutItem::new(GPU_LAYOUT_ID, 0.5, 0.65, LayoutItemKind::Gpu, 0, false),
+            ],
+        };
+        let sweep_tb = evaluate_spatial_effect_frame(
+            HardwareMode::Sweep,
+            &pal,
+            0.4,
+            100,
+            8,
+            &vertical_layout,
+            &headers,
+            &header_cfgs,
+            6,
+        );
+        // Now "right" is at y=0.15 (top) so it receives the incoming blue first!
+        assert!(sweep_tb.header_led_colors[1].1[0].b > sweep_tb.header_led_colors[0].1[0].b);
     }
 
     #[test]

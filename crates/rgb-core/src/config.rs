@@ -1,5 +1,6 @@
 use crate::color::{ChannelOrder, Rgb};
 use crate::effects::build_rotating_fan_ring;
+use crate::layout::{LayoutConfig, LayoutItem, LayoutItemKind, SweepDirection};
 use crate::model::{ApplyRequest, HardwareMode, HeaderConfig};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -58,7 +59,7 @@ impl ThemePreference {
 
 /// Persistent configuration stored at `%APPDATA%\MinimalRGB\config.toml`.
 /// Hand-rolled lightweight TOML parser/serializer to avoid heavy dependency bloat.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppConfig {
     pub power_on: bool,
     pub color: Rgb,
@@ -77,6 +78,7 @@ pub struct AppConfig {
     pub custom_colors: [Option<Rgb>; CUSTOM_COLOR_SLOTS],
     pub mode_palettes: Vec<ModePalette>,
     pub headers: Vec<HeaderConfig>,
+    pub layout: LayoutConfig,
 }
 
 impl Default for AppConfig {
@@ -97,6 +99,7 @@ impl Default for AppConfig {
             custom_colors: [None; CUSTOM_COLOR_SLOTS],
             mode_palettes: Vec::new(),
             headers: Vec::new(),
+            layout: LayoutConfig::default(),
         }
     }
 }
@@ -143,7 +146,7 @@ impl AppConfig {
             }
         }
         match mode {
-            HardwareMode::ColorCycle | HardwareMode::Wave => {
+            HardwareMode::ColorCycle | HardwareMode::Wave | HardwareMode::Sweep => {
                 vec![self.color, self.secondary_color]
             }
             HardwareMode::Off => vec![Rgb::BLACK],
@@ -213,7 +216,10 @@ impl AppConfig {
                     self.set_mode_colors(self.mode, pal);
                 }
             } else if pal.len() == 2
-                && !matches!(self.mode, HardwareMode::ColorCycle | HardwareMode::Wave)
+                && !matches!(
+                    self.mode,
+                    HardwareMode::ColorCycle | HardwareMode::Wave | HardwareMode::Sweep
+                )
             {
                 pal.truncate(1);
                 self.set_mode_colors(self.mode, pal);
@@ -328,12 +334,14 @@ impl AppConfig {
             headers: self.headers.clone(),
             zone_colors: Vec::new(),
             fan_led_colors,
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
         }
     }
 
     pub fn to_toml(&self) -> String {
-        let mut out = String::with_capacity(1024);
+        let mut out = String::with_capacity(1280);
         out.push_str("# Minimal RGB configuration\n");
         out.push_str(&format!("power_on = {}\n", self.power_on));
         out.push_str(&format!("color = \"{}\"\n", self.color.to_hex()));
@@ -352,6 +360,10 @@ impl AppConfig {
             self.music_gain.clamp(MIN_MUSIC_GAIN, MAX_MUSIC_GAIN)
         ));
         out.push_str(&format!("mode = \"{}\"\n", self.mode.as_str()));
+        out.push_str(&format!(
+            "sweep_direction = \"{}\"\n",
+            self.layout.sweep_direction.as_str()
+        ));
         out.push_str(&format!("theme = \"{}\"\n", self.theme.as_str()));
         out.push_str(&format!("apply_at_startup = {}\n", self.apply_at_startup));
         out.push_str(&format!("close_to_tray = {}\n", self.run_in_background));
@@ -399,6 +411,19 @@ impl AppConfig {
             out.push_str(&format!("channel_order = \"{}\"\n", h.channel_order.as_str()));
         }
 
+        for item in &self.layout.items {
+            out.push_str("\n[[layout]]\n");
+            out.push_str(&format!("id = \"{}\"\n", escape_str(&item.id)));
+            out.push_str(&format!("x = {:.3}\n", item.x.clamp(0.0, 1.0)));
+            out.push_str(&format!("y = {:.3}\n", item.y.clamp(0.0, 1.0)));
+            out.push_str(&format!("kind = \"{}\"\n", item.kind.as_str()));
+            out.push_str(&format!(
+                "rotation = {}\n",
+                crate::layout::normalize_rotation(item.rotation_deg)
+            ));
+            out.push_str(&format!("reversed = {}\n", item.reversed));
+        }
+
         out
     }
 
@@ -407,6 +432,7 @@ impl AppConfig {
             Root,
             Header(HeaderConfig),
             ModePalette(Option<HardwareMode>, Vec<Rgb>),
+            Layout(LayoutItem),
             Unknown,
         }
 
@@ -419,6 +445,11 @@ impl AppConfig {
             Section::ModePalette(Some(mode), colors) => {
                 if !colors.is_empty() {
                     cfg.set_mode_colors(mode, colors);
+                }
+            }
+            Section::Layout(item) => {
+                if !item.id.is_empty() {
+                    cfg.layout.upsert_item(item);
                 }
             }
             _ => {}
@@ -451,6 +482,14 @@ impl AppConfig {
                 let prev = core::mem::replace(
                     &mut section,
                     Section::ModePalette(None, Vec::new()),
+                );
+                flush_section(prev, &mut cfg);
+                continue;
+            }
+            if line == "[[layout]]" {
+                let prev = core::mem::replace(
+                    &mut section,
+                    Section::Layout(LayoutItem::new("", 0.5, 0.5, LayoutItemKind::Fan, 0, false)),
                 );
                 flush_section(prev, &mut cfg);
                 continue;
@@ -508,6 +547,40 @@ impl AppConfig {
                     }
                     _ => {}
                 },
+                Section::Layout(item) => match key {
+                    "id" => item.id = unquote(val),
+                    "x" => {
+                        if let Ok(f) = val.parse::<f32>() {
+                            if f.is_finite() {
+                                item.x = crate::layout::quantize_coord(f);
+                            }
+                        }
+                    }
+                    "y" => {
+                        if let Ok(f) = val.parse::<f32>() {
+                            if f.is_finite() {
+                                item.y = crate::layout::quantize_coord(f);
+                            }
+                        }
+                    }
+                    "kind" => {
+                        if let Some(k) = LayoutItemKind::parse(&unquote(val)) {
+                            item.kind = k;
+                        }
+                    }
+                    "rotation" | "rotation_deg" => {
+                        if let Ok(deg) = val.parse::<i32>() {
+                            let norm = deg.rem_euclid(360) as u16;
+                            item.rotation_deg = crate::layout::normalize_rotation(norm);
+                        }
+                    }
+                    "reversed" => {
+                        if let Some(b) = parse_bool(val) {
+                            item.reversed = b;
+                        }
+                    }
+                    _ => {}
+                },
                 Section::Root => match key {
                     "power_on" => {
                         if let Some(b) = parse_bool(val) {
@@ -547,6 +620,11 @@ impl AppConfig {
                     "mode" => {
                         if let Some(m) = HardwareMode::parse(&unquote(val)) {
                             cfg.mode = m;
+                        }
+                    }
+                    "sweep_direction" => {
+                        if let Some(d) = SweepDirection::parse(&unquote(val)) {
+                            cfg.layout.sweep_direction = d;
                         }
                     }
                     "theme" => {
@@ -713,11 +791,50 @@ mod tests {
                     channel_order: ChannelOrder::Grb,
                 },
             ],
+            layout: LayoutConfig {
+                sweep_direction: SweepDirection::TopToBottom,
+                items: vec![
+                    LayoutItem {
+                        id: "d_led1".into(),
+                        x: 0.25,
+                        y: 0.85,
+                        kind: LayoutItemKind::Strip,
+                        rotation_deg: 90,
+                        reversed: true,
+                    },
+                    LayoutItem {
+                        id: "gpu".into(),
+                        x: 0.5,
+                        y: 0.625,
+                        kind: LayoutItemKind::Gpu,
+                        rotation_deg: 0,
+                        reversed: false,
+                    },
+                ],
+            },
         };
 
         let serialized = cfg.to_toml();
         let parsed = AppConfig::parse_toml(&serialized);
         assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn legacy_config_without_layout_parses_cleanly_with_defaults() {
+        let legacy = r##"
+            power_on = true
+            color = "#F9C77D"
+            mode = "static"
+            [[headers]]
+            id = "d_led1"
+            name = "Bottom"
+            led_count = 100
+        "##;
+        let parsed = AppConfig::parse_toml(legacy);
+        assert_eq!(parsed.layout.sweep_direction, SweepDirection::LeftToRight);
+        assert!(parsed.layout.items.is_empty());
+        assert_eq!(parsed.headers.len(), 1);
+        assert_eq!(parsed.headers[0].custom_name.as_deref(), Some("Bottom"));
     }
 
     #[test]

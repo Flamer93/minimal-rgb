@@ -58,6 +58,7 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo) -> ControllerInfo {
             HardwareMode::Flash,
             HardwareMode::ColorCycle,
             HardwareMode::Wave,
+            HardwareMode::Sweep,
             HardwareMode::MusicSync,
         ],
         supports_flash_save: true,
@@ -96,7 +97,7 @@ pub fn encode_zone_packet(
             HardwareMode::Breathing => 0x02,
             HardwareMode::Flash | HardwareMode::DoubleFlash => 0x03,
             HardwareMode::ColorCycle => 0x04,
-            HardwareMode::Wave => 0x07,
+            HardwareMode::Wave | HardwareMode::Sweep => 0x07,
         }
     };
     pkt[4] = if enabled { r } else { 0 };
@@ -230,6 +231,8 @@ mod tests {
             headers: Vec::new(),
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
         ctrl.apply(&req).unwrap();

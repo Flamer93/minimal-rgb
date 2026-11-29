@@ -3,9 +3,11 @@ use crate::ui::theme::{apply_titlebar_theme, Theme};
 use core::mem::{size_of, zeroed};
 use core::ptr::{null, null_mut};
 use rgb_core::{
-    evaluate_effect_frame, evaluate_music_palette_frame, mode_uses_software_engine, AppConfig,
-    ChannelOrder, Controller, ControllerInfo, DetectedController, HardwareMode, HeaderConfig,
-    HeaderKind, Hsv, Rgb, ThemePreference, CUSTOM_COLOR_SLOTS, MAX_LEDS_PER_FAN, MAX_MODE_COLORS,
+    evaluate_music_palette_frame, evaluate_spatial_effect_frame, mode_uses_software_engine,
+    sample_item_center_t, sample_item_led_t, sample_spatial_wave_color, AppConfig, ChannelOrder,
+    Controller, ControllerInfo, DetectedController, HardwareMode, HeaderConfig, HeaderInfo,
+    HeaderKind, Hsv, LayoutConfig, LayoutItem, LayoutItemKind, Rgb, SweepDirection,
+    ThemePreference, CUSTOM_COLOR_SLOTS, GPU_LAYOUT_ID, MAX_LEDS_PER_FAN, MAX_MODE_COLORS,
     MAX_MUSIC_GAIN, MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN, PRESET_SWATCHES,
 };
 use rgb_drivers::{
@@ -79,7 +81,7 @@ const TRAY_ICON_UID: u32 = 1;
 
 const BASE_WIDTH: i32 = 480;
 const BASE_HEIGHT: i32 = 752;
-const ROW_HEIGHT_HEADER: i32 = 40;
+const ROW_HEIGHT_HEADER: i32 = 38;
 
 const TIMER_DEBOUNCE_PREVIEW: usize = 1;
 const TIMER_AUDIO_METER: usize = 2;
@@ -97,9 +99,14 @@ const ID_POWER_BTN: i32 = 108;
 const ID_APPLY_SAVE_BTN: i32 = 109;
 const ID_LIGHT_MUSIC_GAIN_SLIDER: i32 = 110;
 
-// Control IDs — Headers tab
+// Control IDs — Position tab (2D layout canvas + header controls)
 const ID_HDR_RESET_BTN: i32 = 201;
 const ID_HDR_RESET_NAMES_BTN: i32 = 202;
+const ID_POS_SWEEP_COMBO: i32 = 203;
+const ID_POS_RESET_LAYOUT_BTN: i32 = 204;
+const ID_POS_KIND_COMBO: i32 = 205;
+const ID_POS_ROTATE_BTN: i32 = 206;
+const ID_POS_FLIP_BTN: i32 = 207;
 const ID_HDR_CHECK_BASE: i32 = 300;
 const ID_HDR_NAME_EDIT_BASE: i32 = 350;
 const ID_HDR_LED_EDIT_BASE: i32 = 400;
@@ -134,7 +141,7 @@ static TASKBAR_CREATED_MSG_ID: OnceLock<u32> = OnceLock::new();
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
     Lighting = 0,
-    Headers = 1,
+    Position = 1,
     Settings = 2,
 }
 
@@ -143,6 +150,7 @@ enum DragTarget {
     None,
     SvBox,
     HueBar,
+    LayoutItem,
 }
 
 struct WorkerJob {
@@ -187,6 +195,9 @@ struct EffectSnapshot {
     leds_per_fan: u16,
     music_gain: u16,
     headers: Vec<HeaderConfig>,
+    controller_headers: Vec<HeaderInfo>,
+    layout: LayoutConfig,
+    gpu_zone_count: usize,
     controller: Option<DetectedController>,
     gpu: Option<GpuDeviceInfo>,
     sync_gpu: bool,
@@ -199,6 +210,20 @@ struct EffectEngine {
     level_pct: Arc<AtomicU8>,
     snapshot: Arc<Mutex<EffectSnapshot>>,
     handle: Option<thread::JoinHandle<()>>,
+}
+
+fn rgb_slice_changed(a: &[Rgb], b: &[Rgb]) -> bool {
+    a.len() != b.len()
+        || a.iter().zip(b.iter()).any(|(x, y)| {
+            x.r.abs_diff(y.r) >= 2 || x.g.abs_diff(y.g) >= 2 || x.b.abs_diff(y.b) >= 2
+        })
+}
+
+fn header_strips_changed(a: &[(String, Vec<Rgb>)], b: &[(String, Vec<Rgb>)]) -> bool {
+    a.len() != b.len()
+        || a.iter()
+            .zip(b.iter())
+            .any(|((id_a, leds_a), (id_b, leds_b))| id_a != id_b || rgb_slice_changed(leds_a, leds_b))
 }
 
 impl EffectEngine {
@@ -216,7 +241,8 @@ impl EffectEngine {
 
         let handle = thread::spawn(move || {
             let mut loopback: Option<WasapiLoopback> = None;
-            let mut last_sent: Option<(Rgb, u8, Vec<Rgb>)> = None;
+            let mut last_sent: Option<(Rgb, u8, Vec<Rgb>, Vec<(String, Vec<Rgb>)>, Vec<Rgb>)> =
+                None;
             let mut frame_idx: u64 = 0;
             let started = Instant::now();
             let mut last_tick = Instant::now();
@@ -288,28 +314,29 @@ impl EffectEngine {
                         loopback = None;
                         lvl_ref.store(0, Ordering::Relaxed);
                     }
-                    evaluate_effect_frame(
+                    evaluate_spatial_effect_frame(
                         snap.mode,
                         &snap.palette,
                         started.elapsed().as_secs_f32(),
                         snap.brightness,
                         snap.leds_per_fan as usize,
+                        &snap.layout,
+                        &snap.controller_headers,
+                        &snap.headers,
+                        snap.gpu_zone_count,
                     )
                 };
 
                 let changed = match last_sent {
                     None => true,
-                    Some((pr, pb, ref pf)) => {
+                    Some((pr, pb, ref pf, ref ph, ref pg)) => {
                         pr.r.abs_diff(frame.primary_color.r) >= 2
                             || pr.g.abs_diff(frame.primary_color.g) >= 2
                             || pr.b.abs_diff(frame.primary_color.b) >= 2
                             || pb.abs_diff(frame.brightness) >= 2
-                            || pf.len() != frame.fan_led_colors.len()
-                            || pf.iter().zip(frame.fan_led_colors.iter()).any(|(a, b)| {
-                                a.r.abs_diff(b.r) >= 2
-                                    || a.g.abs_diff(b.g) >= 2
-                                    || a.b.abs_diff(b.b) >= 2
-                            })
+                            || rgb_slice_changed(pf, &frame.fan_led_colors)
+                            || header_strips_changed(ph, &frame.header_led_colors)
+                            || rgb_slice_changed(pg, &frame.gpu_zone_colors)
                     }
                 };
 
@@ -318,6 +345,8 @@ impl EffectEngine {
                         frame.primary_color,
                         frame.brightness,
                         frame.fan_led_colors.clone(),
+                        frame.header_led_colors.clone(),
+                        frame.gpu_zone_colors.clone(),
                     ));
                     // Throttle GPU I2C to every 2nd animated frame (~10 Hz) while board runs ~20 Hz.
                     let send_gpu_this_frame = snap.sync_gpu && (frame_idx % 2 == 0);
@@ -332,6 +361,8 @@ impl EffectEngine {
                         headers: snap.headers,
                         zone_colors: frame.zone_colors,
                         fan_led_colors: frame.fan_led_colors,
+                        header_led_colors: frame.header_led_colors,
+                        gpu_zone_colors: frame.gpu_zone_colors,
                         smooth_rgb_scaling: true,
                     };
                     if !run_flag.load(Ordering::Acquire) {
@@ -463,7 +494,18 @@ struct AppState {
     power_btn: HWND,
     apply_save_btn: HWND,
 
-    // Headers child controls
+    // Position tab canvas & inspector state
+    selected_layout_id: String,
+    drag_layout_offset: (i32, i32),
+    pos_canvas_rect: RECT,
+    pos_toolbar_rect: RECT,
+    pos_sweep_combo: HWND,
+    pos_reset_layout_btn: HWND,
+    pos_kind_combo: HWND,
+    pos_rotate_btn: HWND,
+    pos_flip_btn: HWND,
+
+    // Headers child controls (shown on Position tab below canvas)
     hdr_reset_btn: HWND,
     hdr_reset_names_btn: HWND,
     header_rows: Vec<HeaderRowControls>,
@@ -522,6 +564,17 @@ impl AppState {
                 config.headers.push(HeaderConfig::for_header(h));
             }
         }
+        config.layout.ensure_defaults(
+            &controller_info.headers,
+            gpu.is_some() || use_mock,
+            &config.headers,
+        );
+        let selected_layout_id = controller_info
+            .headers
+            .first()
+            .map(|h| h.id.clone())
+            .or_else(|| config.layout.items.first().map(|it| it.id.clone()))
+            .unwrap_or_default();
 
         let hsv = config.active_slot_color(0).to_hsv();
 
@@ -736,6 +789,15 @@ impl AppState {
             light_music_gain_slider: null_mut(),
             power_btn: null_mut(),
             apply_save_btn: null_mut(),
+            selected_layout_id,
+            drag_layout_offset: (0, 0),
+            pos_canvas_rect: zero_rect(),
+            pos_toolbar_rect: zero_rect(),
+            pos_sweep_combo: null_mut(),
+            pos_reset_layout_btn: null_mut(),
+            pos_kind_combo: null_mut(),
+            pos_rotate_btn: null_mut(),
+            pos_flip_btn: null_mut(),
             hdr_reset_btn: null_mut(),
             hdr_reset_names_btn: null_mut(),
             header_rows: Vec::new(),
@@ -966,7 +1028,204 @@ impl AppState {
         }
     }
 
+    fn has_layout_gpu(&self) -> bool {
+        self.gpu.is_some() || self.use_mock
+    }
+
+    fn ensure_layout_defaults(&mut self) {
+        self.config.layout.ensure_defaults(
+            &self.controller_info.headers,
+            self.has_layout_gpu(),
+            &self.config.headers,
+        );
+        let valid_selected = !self.selected_layout_id.is_empty()
+            && self
+                .visible_layout_items()
+                .iter()
+                .any(|it| it.id == self.selected_layout_id);
+        if !valid_selected {
+            self.selected_layout_id = self
+                .visible_layout_items()
+                .first()
+                .map(|it| it.id.clone())
+                .unwrap_or_default();
+        }
+    }
+
+    fn visible_layout_items(&self) -> Vec<&LayoutItem> {
+        let include_gpu = self.has_layout_gpu();
+        self.config
+            .layout
+            .items
+            .iter()
+            .filter(|it| {
+                (include_gpu && it.id == GPU_LAYOUT_ID)
+                    || self.controller_info.headers.iter().any(|h| h.id == it.id)
+            })
+            .collect()
+    }
+
+    fn layout_item_display_name(&self, id: &str) -> String {
+        if id == GPU_LAYOUT_ID {
+            return "GPU".to_string();
+        }
+        if let Some(custom) = self
+            .config
+            .headers
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.custom_name.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return custom.to_string();
+        }
+        if let Some(h) = self.controller_info.headers.iter().find(|h| h.id == id) {
+            return h.name.clone();
+        }
+        id.to_string()
+    }
+
+    fn layout_item_is_active(&self, id: &str) -> bool {
+        if !self.config.power_on {
+            return false;
+        }
+        if id == GPU_LAYOUT_ID {
+            self.config.sync_gpu
+        } else {
+            self.config
+                .headers
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.enabled)
+                .unwrap_or(true)
+        }
+    }
+
+    fn layout_item_override_color(&self, id: &str) -> Option<Rgb> {
+        if id == GPU_LAYOUT_ID {
+            return None;
+        }
+        self.config
+            .headers
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.color_override)
+    }
+
+    fn canvas_inner_bounds(&self) -> (i32, i32, i32, i32) {
+        let mx = self.s(46);
+        let my = self.s(28);
+        let left = self.pos_canvas_rect.left + mx;
+        let right = (self.pos_canvas_rect.right - mx).max(left + 1);
+        let top = self.pos_canvas_rect.top + my;
+        let bottom = (self.pos_canvas_rect.bottom - my).max(top + 1);
+        (left, top, right, bottom)
+    }
+
+    fn layout_item_center(&self, item: &LayoutItem) -> (i32, i32) {
+        let (left, top, right, bottom) = self.canvas_inner_bounds();
+        let cx = left + ((right - left) as f32 * item.x.clamp(0.0, 1.0)).round() as i32;
+        let cy = top + ((bottom - top) as f32 * item.y.clamp(0.0, 1.0)).round() as i32;
+        (cx, cy)
+    }
+
+    fn layout_item_rect(&self, item: &LayoutItem) -> RECT {
+        let (cx, cy) = self.layout_item_center(item);
+        let vertical = item.is_vertical();
+        let (bw, bh) = match item.kind {
+            LayoutItemKind::Fan => (58, 44),
+            LayoutItemKind::Strip => {
+                if vertical {
+                    (34, 72)
+                } else {
+                    (92, 26)
+                }
+            }
+            LayoutItemKind::Ram => {
+                if vertical {
+                    (40, 64)
+                } else {
+                    (74, 28)
+                }
+            }
+            LayoutItemKind::Gpu => {
+                if vertical {
+                    (42, 84)
+                } else {
+                    (114, 34)
+                }
+            }
+        };
+        let hw = self.s(bw) / 2;
+        let hh = self.s(bh) / 2;
+        RECT {
+            left: cx - hw,
+            top: cy - hh,
+            right: cx + hw,
+            bottom: cy + hh,
+        }
+    }
+
+    fn canvas_point_to_norm(&self, x: i32, y: i32) -> (f32, f32) {
+        let (left, top, right, bottom) = self.canvas_inner_bounds();
+        let w = (right - left).max(1) as f32;
+        let h = (bottom - top).max(1) as f32;
+        let nx = ((x - left) as f32 / w).clamp(0.0, 1.0);
+        let ny = ((y - top) as f32 / h).clamp(0.0, 1.0);
+        (nx, ny)
+    }
+
+    fn sync_position_inspector(&self) {
+        unsafe {
+            if !self.pos_sweep_combo.is_null() {
+                if let Some(idx) = SweepDirection::ALL
+                    .iter()
+                    .position(|&d| d == self.config.layout.sweep_direction)
+                {
+                    SendMessageW(self.pos_sweep_combo, CB_SETCURSEL, idx, 0);
+                }
+            }
+            if let Some(item) = self.config.layout.item(&self.selected_layout_id) {
+                if !self.pos_kind_combo.is_null() {
+                    if let Some(idx) = LayoutItemKind::ALL.iter().position(|&k| k == item.kind) {
+                        SendMessageW(self.pos_kind_combo, CB_SETCURSEL, idx, 0);
+                    }
+                }
+                if !self.pos_rotate_btn.is_null() {
+                    let lbl = to_wide(&format!("Rot {}°", item.rotation_deg));
+                    SetWindowTextW(self.pos_rotate_btn, lbl.as_ptr());
+                }
+                if !self.pos_flip_btn.is_null() {
+                    let lbl = to_wide(if item.reversed { "Flipped" } else { "Flip" });
+                    SetWindowTextW(self.pos_flip_btn, lbl.as_ptr());
+                }
+            }
+        }
+    }
+
+    fn commit_layout_change(&mut self, hwnd: HWND, save_now: bool) {
+        if save_now {
+            self.save_config_silent();
+        }
+        unsafe {
+            InvalidateRect(hwnd, &self.pos_canvas_rect, 0);
+            InvalidateRect(hwnd, &self.pos_toolbar_rect, 0);
+        }
+        if self.needs_effect_engine() {
+            let _ = self.sync_effect_engine(hwnd);
+        }
+    }
+
     fn build_effect_snapshot(&self, hwnd: HWND, generation: u64) -> EffectSnapshot {
+        let gpu_zone_count = if self.config.sync_gpu {
+            self.gpu
+                .as_ref()
+                .map(|g| g.zone_count.max(1) as usize)
+                .unwrap_or(if self.use_mock { 6 } else { 0 })
+        } else {
+            0
+        };
         EffectSnapshot {
             hwnd_raw: hwnd as usize,
             mode: self.config.mode,
@@ -975,6 +1234,9 @@ impl AppState {
             leds_per_fan: self.config.leds_per_fan,
             music_gain: self.config.music_gain,
             headers: self.config.headers.clone(),
+            controller_headers: self.controller_info.headers.clone(),
+            layout: self.config.layout.clone(),
+            gpu_zone_count,
             controller: self.controller.clone(),
             gpu: self.gpu.clone(),
             sync_gpu: self.config.sync_gpu,
@@ -1142,7 +1404,7 @@ impl AppState {
         } else {
             SW_HIDE
         };
-        let show_hdr = if self.active_tab == ActiveTab::Headers {
+        let show_hdr = if self.active_tab == ActiveTab::Position {
             SW_SHOW
         } else {
             SW_HIDE
@@ -1179,7 +1441,15 @@ impl AppState {
                 ShowWindow(self.light_music_gain_slider, show_gain);
             }
 
-            for h in [self.hdr_reset_btn, self.hdr_reset_names_btn] {
+            for h in [
+                self.pos_sweep_combo,
+                self.pos_reset_layout_btn,
+                self.pos_kind_combo,
+                self.pos_rotate_btn,
+                self.pos_flip_btn,
+                self.hdr_reset_btn,
+                self.hdr_reset_names_btn,
+            ] {
                 if !h.is_null() {
                     ShowWindow(h, show_hdr);
                 }
@@ -1453,11 +1723,64 @@ impl AppState {
             );
         }
 
-        // ==================== TAB 2: HEADERS ====================
-        let mut hy = content_y + self.s(26);
+        // ==================== TAB 2: POSITION (2D LAYOUT + HEADERS) ====================
+        let pos_top_y = content_y;
+        let reset_layout_w = self.s(94);
+        let sweep_combo_x = pad + self.s(66);
+        let sweep_combo_w = (inner_w - self.s(66) - reset_layout_w - self.s(10)).max(self.s(150));
+        unsafe {
+            MoveWindow(
+                self.pos_sweep_combo,
+                sweep_combo_x,
+                pos_top_y,
+                sweep_combo_w,
+                self.s(160),
+                1,
+            );
+            MoveWindow(
+                self.pos_reset_layout_btn,
+                pad + inner_w - reset_layout_w,
+                pos_top_y,
+                reset_layout_w,
+                self.s(24),
+                1,
+            );
+        }
+
+        let canvas_top = pos_top_y + self.s(30);
+        let canvas_h = self.s(236);
+        self.pos_canvas_rect = RECT {
+            left: pad,
+            top: canvas_top,
+            right: pad + inner_w,
+            bottom: canvas_top + canvas_h,
+        };
+
+        let insp_top = self.pos_canvas_rect.bottom + self.s(8);
+        let insp_h = self.s(30);
+        self.pos_toolbar_rect = RECT {
+            left: pad,
+            top: insp_top,
+            right: pad + inner_w,
+            bottom: insp_top + insp_h,
+        };
+        let insp_cy = insp_top + self.s(3);
+        let flip_w = self.s(64);
+        let rot_w = self.s(76);
+        let kind_w = self.s(82);
+        let flip_x = pad + inner_w - self.s(6) - flip_w;
+        let rot_x = flip_x - self.s(6) - rot_w;
+        let kind_x = rot_x - self.s(6) - kind_w;
+        unsafe {
+            MoveWindow(self.pos_kind_combo, kind_x, insp_cy, kind_w, self.s(140), 1);
+            MoveWindow(self.pos_rotate_btn, rot_x, insp_cy, rot_w, self.s(24), 1);
+            MoveWindow(self.pos_flip_btn, flip_x, insp_cy, flip_w, self.s(24), 1);
+        }
+
+        let mut hy = self.pos_toolbar_rect.bottom + self.s(26);
         let hdr_row_step = self.s(ROW_HEIGHT_HEADER);
         let hdr_box_h = self.s(ROW_HEIGHT_HEADER - 4);
-        let hdr_cy_off = self.s(6);
+        let hdr_cy_off = self.s(5);
         let hdr_pad_in = self.s(10);
         let hdr_chk_w = self.s(20);
         let hdr_name_gap = self.s(4);
@@ -1511,17 +1834,17 @@ impl AppState {
             MoveWindow(
                 self.hdr_reset_btn,
                 pad,
-                hy + self.s(12),
+                hy + self.s(8),
                 self.s(154),
-                self.s(30),
+                self.s(28),
                 1,
             );
             MoveWindow(
                 self.hdr_reset_names_btn,
                 pad + self.s(164),
-                hy + self.s(12),
+                hy + self.s(8),
                 self.s(132),
-                self.s(30),
+                self.s(28),
                 1,
             );
         }
@@ -1738,6 +2061,11 @@ impl AppState {
             self.b_edit,
             self.save_custom_btn,
             self.power_btn,
+            self.pos_sweep_combo,
+            self.pos_reset_layout_btn,
+            self.pos_kind_combo,
+            self.pos_rotate_btn,
+            self.pos_flip_btn,
             self.hdr_reset_btn,
             self.hdr_reset_names_btn,
             self.mode_combo,
@@ -1863,6 +2191,8 @@ impl AppState {
             }
             self.gpu = detect_gpu_rgb().into_iter().next();
         }
+        self.ensure_layout_defaults();
+        self.sync_position_inspector();
         self.status_is_error = !self.use_mock && self.controller.is_none() && self.gpu.is_none();
         self.status_line = if self.status_is_error {
             "No RGB hardware detected".into()
@@ -1936,7 +2266,7 @@ impl AppState {
 
             match self.active_tab {
                 ActiveTab::Lighting => self.paint_lighting_tab(mem_dc),
-                ActiveTab::Headers => self.paint_headers_tab(mem_dc),
+                ActiveTab::Position => self.paint_position_tab(mem_dc),
                 ActiveTab::Settings => self.paint_settings_tab(mem_dc),
             }
 
@@ -2006,7 +2336,7 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
-        let labels = ["Lighting", "Headers", "Settings"];
+        let labels = ["Lighting", "Position", "Settings"];
         for (i, label) in labels.iter().enumerate() {
             let r = self.tab_rects[i];
             let selected = self.active_tab as usize == i;
@@ -2475,7 +2805,7 @@ impl AppState {
         );
     }
 
-    unsafe fn paint_headers_tab(&self, hdc: HDC) {
+    unsafe fn paint_position_tab(&self, hdc: HDC) {
         let pad = self.s(18);
         let inner_w = self.s(BASE_WIDTH) - pad * 2;
         let top = if self.conflicts.has_any() {
@@ -2484,28 +2814,538 @@ impl AppState {
             self.tab_rects[0].bottom + self.s(12)
         };
 
-        let hint_rc = RECT {
+        // Top toolbar label ("Direction") aligned with pos_sweep_combo
+        let dir_lbl = RECT {
             left: pad,
             top,
-            right: pad + inner_w,
-            bottom: top + self.s(20),
+            right: pad + self.s(64),
+            bottom: top + self.s(24),
+        };
+        draw_text(
+            hdc,
+            self.font_regular,
+            self.theme.text,
+            "Direction",
+            &dir_lbl,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        // ==================== 2D PC-Case Layout Canvas ====================
+        let cr = self.pos_canvas_rect;
+        draw_rounded_box(hdc, &cr, self.s(10), self.theme.surface, self.theme.border);
+
+        let saved = SaveDC(hdc);
+        IntersectClipRect(
+            hdc,
+            cr.left + self.s(2),
+            cr.top + self.s(2),
+            cr.right - self.s(2),
+            cr.bottom - self.s(2),
+        );
+
+        // Subtle PC-case alignment grid (4x3)
+        let grid_pen = CreatePen(PS_SOLID, 1, self.theme.border);
+        let old_pen = SelectObject(hdc, grid_pen as _);
+        let cw = cr.right - cr.left;
+        let ch = cr.bottom - cr.top;
+        for col in 1..4 {
+            let gx = cr.left + (cw * col) / 4;
+            MoveToEx(hdc, gx, cr.top + self.s(18), null_mut());
+            LineTo(hdc, gx, cr.bottom - self.s(18));
+        }
+        for row in 1..3 {
+            let gy = cr.top + (ch * row) / 3;
+            MoveToEx(hdc, cr.left + self.s(24), gy, null_mut());
+            LineTo(hdc, cr.right - self.s(24), gy);
+        }
+        SelectObject(hdc, old_pen);
+        DeleteObject(grid_pen as _);
+
+        // Case wall orientation cues
+        let top_cue = RECT {
+            left: cr.left + self.s(8),
+            top: cr.top + self.s(2),
+            right: cr.right - self.s(8),
+            bottom: cr.top + self.s(16),
         };
         draw_text(
             hdc,
             self.font_small,
             self.theme.muted,
-            "Type to rename headers · Click swatch to override · Right-click to sync",
+            "TOP",
+            &top_cue,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        let bot_cue = RECT {
+            left: cr.left + self.s(8),
+            top: cr.bottom - self.s(16),
+            right: cr.right - self.s(8),
+            bottom: cr.bottom - self.s(2),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            "BOTTOM",
+            &bot_cue,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        let rear_cue = RECT {
+            left: cr.left + self.s(6),
+            top: cr.top,
+            right: cr.left + self.s(42),
+            bottom: cr.bottom,
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            "REAR",
+            &rear_cue,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let front_cue = RECT {
+            left: cr.right - self.s(46),
+            top: cr.top,
+            right: cr.right - self.s(6),
+            bottom: cr.bottom,
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            "FRONT",
+            &front_cue,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        // Subtle sweep direction indicator + palette preview strip in top-right of canvas
+        let dir = self.config.layout.sweep_direction;
+        let preview_pal = self.config.colors_for_mode(if matches!(
+            self.config.mode,
+            HardwareMode::Wave | HardwareMode::Sweep | HardwareMode::ColorCycle
+        ) {
+            self.config.mode
+        } else {
+            HardwareMode::Wave
+        });
+        let bar_w = self.s(54);
+        let bar_h = self.s(5);
+        let bar_x = cr.right - self.s(10) - bar_w;
+        let bar_y = cr.top + self.s(7);
+        let segs = 12i32;
+        for i in 0..segs {
+            let t = i as f32 / (segs - 1) as f32;
+            let sample_t = match dir {
+                SweepDirection::RightToLeft | SweepDirection::BottomToTop => 1.0 - t,
+                _ => t,
+            };
+            let c = sample_spatial_wave_color(&preview_pal, sample_t, 0.25);
+            let seg_rc = RECT {
+                left: bar_x + (bar_w * i) / segs,
+                top: bar_y,
+                right: bar_x + (bar_w * (i + 1)) / segs + 1,
+                bottom: bar_y + bar_h,
+            };
+            let br = CreateSolidBrush(rgb_to_colorref(c));
+            FillRect(hdc, &seg_rc, br);
+            DeleteObject(br as _);
+        }
+        let arrow_txt = match dir {
+            SweepDirection::LeftToRight => "->",
+            SweepDirection::RightToLeft => "<-",
+            SweepDirection::TopToBottom => "v",
+            SweepDirection::BottomToTop => "^",
+            SweepDirection::Radial => "()",
+        };
+        let arrow_rc = RECT {
+            left: bar_x - self.s(22),
+            top: cr.top + self.s(2),
+            right: bar_x - self.s(3),
+            bottom: cr.top + self.s(16),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.accent,
+            arrow_txt,
+            &arrow_rc,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        // Draw draggable PC devices on the 2D canvas
+        let visible = self.visible_layout_items();
+        for item in visible {
+            let rc = self.layout_item_rect(item);
+            let selected = item.id == self.selected_layout_id;
+            let active = self.layout_item_is_active(&item.id);
+            let override_col = self.layout_item_override_color(&item.id);
+            let name = self.layout_item_display_name(&item.id);
+
+            let node_fill = if selected {
+                self.theme.surface_alt
+            } else {
+                self.theme.bg
+            };
+            let node_border = if selected {
+                self.theme.accent
+            } else {
+                self.theme.border
+            };
+            draw_rounded_box(hdc, &rc, self.s(7), node_fill, node_border);
+            if selected {
+                let inner = RECT {
+                    left: rc.left + 1,
+                    top: rc.top + 1,
+                    right: rc.right - 1,
+                    bottom: rc.bottom - 1,
+                };
+                draw_rounded_box(hdc, &inner, self.s(6), node_fill, self.theme.accent);
+            }
+
+            let sample_node_color = |led_idx: usize, count: usize| -> COLORREF {
+                if !active {
+                    return self.theme.border;
+                }
+                if let Some(ov) = override_col {
+                    return rgb_to_colorref(ov);
+                }
+                let st = if count <= 1 {
+                    sample_item_center_t(item, dir)
+                } else {
+                    sample_item_led_t(item, led_idx, count, dir)
+                };
+                rgb_to_colorref(sample_spatial_wave_color(&preview_pal, st, 0.25))
+            };
+
+            let cx = (rc.left + rc.right) / 2;
+            let vertical = item.is_vertical();
+
+            match item.kind {
+                LayoutItemKind::Fan => {
+                    let r = self.s(11);
+                    let fcy = rc.top + self.s(15);
+                    let col = sample_node_color(0, 1);
+                    let ring_pen = CreatePen(PS_SOLID, self.s(2).max(1), col);
+                    let hub_br = CreateSolidBrush(node_fill);
+                    let old_p = SelectObject(hdc, ring_pen as _);
+                    let old_b = SelectObject(hdc, hub_br as _);
+                    Ellipse(hdc, cx - r, fcy - r, cx + r, fcy + r);
+                    let hr = self.s(3).max(2);
+                    Ellipse(hdc, cx - hr, fcy - hr, cx + hr, fcy + hr);
+                    SelectObject(hdc, old_p);
+                    SelectObject(hdc, old_b);
+                    DeleteObject(ring_pen as _);
+                    DeleteObject(hub_br as _);
+
+                    // Small direction dot on fan rim showing rotation/flip axis
+                    let (ax, ay) = item.effective_axis();
+                    let dx = cx + (ax * (r as f32)).round() as i32;
+                    let dy = fcy + (ay * (r as f32)).round() as i32;
+                    let dot_r = self.s(2).max(2);
+                    let dot_br = CreateSolidBrush(self.theme.accent);
+                    let dot_pen = CreatePen(PS_SOLID, 1, self.theme.accent);
+                    let op = SelectObject(hdc, dot_pen as _);
+                    let ob = SelectObject(hdc, dot_br as _);
+                    Ellipse(hdc, dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r);
+                    SelectObject(hdc, op);
+                    SelectObject(hdc, ob);
+                    DeleteObject(dot_br as _);
+                    DeleteObject(dot_pen as _);
+
+                    let lbl_rc = RECT {
+                        left: rc.left + self.s(2),
+                        top: rc.bottom - self.s(15),
+                        right: rc.right - self.s(2),
+                        bottom: rc.bottom - self.s(1),
+                    };
+                    draw_text(
+                        hdc,
+                        self.font_small,
+                        if active { self.theme.text } else { self.theme.muted },
+                        &name,
+                        &lbl_rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                }
+                LayoutItemKind::Strip => {
+                    let dot_count = 5usize;
+                    let dot_r = self.s(3).max(2);
+                    if !vertical {
+                        let dot_y = rc.top + self.s(7);
+                        let x0 = rc.left + self.s(12);
+                        let x1 = rc.right - self.s(12);
+                        for i in 0..dot_count {
+                            let frac = i as f32 / (dot_count - 1) as f32;
+                            let draw_i = if item.effective_axis().0 < 0.0 {
+                                dot_count - 1 - i
+                            } else {
+                                i
+                            };
+                            let px = x0 + ((x1 - x0) as f32 * frac).round() as i32;
+                            let col = sample_node_color(draw_i, dot_count);
+                            let br = CreateSolidBrush(col);
+                            let pen = CreatePen(PS_SOLID, 1, col);
+                            let op = SelectObject(hdc, pen as _);
+                            let ob = SelectObject(hdc, br as _);
+                            Ellipse(hdc, px - dot_r, dot_y - dot_r, px + dot_r, dot_y + dot_r);
+                            SelectObject(hdc, op);
+                            SelectObject(hdc, ob);
+                            DeleteObject(br as _);
+                            DeleteObject(pen as _);
+                        }
+                        let lbl_rc = RECT {
+                            left: rc.left + self.s(3),
+                            top: rc.top + self.s(12),
+                            right: rc.right - self.s(3),
+                            bottom: rc.bottom - self.s(1),
+                        };
+                        draw_text(
+                            hdc,
+                            self.font_small,
+                            if active { self.theme.text } else { self.theme.muted },
+                            &name,
+                            &lbl_rc,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                    } else {
+                        let dot_x = rc.left + self.s(9);
+                        let y0 = rc.top + self.s(10);
+                        let y1 = rc.bottom - self.s(20);
+                        for i in 0..dot_count {
+                            let frac = i as f32 / (dot_count - 1) as f32;
+                            let draw_i = if item.effective_axis().1 < 0.0 {
+                                dot_count - 1 - i
+                            } else {
+                                i
+                            };
+                            let py = y0 + ((y1 - y0) as f32 * frac).round() as i32;
+                            let col = sample_node_color(draw_i, dot_count);
+                            let br = CreateSolidBrush(col);
+                            let pen = CreatePen(PS_SOLID, 1, col);
+                            let op = SelectObject(hdc, pen as _);
+                            let ob = SelectObject(hdc, br as _);
+                            Ellipse(hdc, dot_x - dot_r, py - dot_r, dot_x + dot_r, py + dot_r);
+                            SelectObject(hdc, op);
+                            SelectObject(hdc, ob);
+                            DeleteObject(br as _);
+                            DeleteObject(pen as _);
+                        }
+                        let lbl_rc = RECT {
+                            left: rc.left + self.s(2),
+                            top: rc.bottom - self.s(16),
+                            right: rc.right - self.s(2),
+                            bottom: rc.bottom - self.s(1),
+                        };
+                        draw_text(
+                            hdc,
+                            self.font_small,
+                            if active { self.theme.text } else { self.theme.muted },
+                            &name,
+                            &lbl_rc,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                    }
+                }
+                LayoutItemKind::Ram => {
+                    // Dual DIMM light bars
+                    let col0 = sample_node_color(0, 2);
+                    let col1 = sample_node_color(1, 2);
+                    if vertical {
+                        let bar_w = self.s(5).max(3);
+                        let b1 = RECT {
+                            left: cx - bar_w - self.s(3),
+                            top: rc.top + self.s(7),
+                            right: cx - self.s(3),
+                            bottom: rc.bottom - self.s(18),
+                        };
+                        let b2 = RECT {
+                            left: cx + self.s(3),
+                            top: rc.top + self.s(7),
+                            right: cx + self.s(3) + bar_w,
+                            bottom: rc.bottom - self.s(18),
+                        };
+                        let br1 = CreateSolidBrush(col0);
+                        let br2 = CreateSolidBrush(col1);
+                        FillRect(hdc, &b1, br1);
+                        FillRect(hdc, &b2, br2);
+                        DeleteObject(br1 as _);
+                        DeleteObject(br2 as _);
+                    } else {
+                        let bar_h = self.s(4).max(3);
+                        let b1 = RECT {
+                            left: rc.left + self.s(8),
+                            top: rc.top + self.s(5),
+                            right: rc.right - self.s(8),
+                            bottom: rc.top + self.s(5) + bar_h,
+                        };
+                        let b2 = RECT {
+                            left: rc.left + self.s(8),
+                            top: rc.top + self.s(11),
+                            right: rc.right - self.s(8),
+                            bottom: rc.top + self.s(11) + bar_h,
+                        };
+                        let br1 = CreateSolidBrush(col0);
+                        let br2 = CreateSolidBrush(col1);
+                        FillRect(hdc, &b1, br1);
+                        FillRect(hdc, &b2, br2);
+                        DeleteObject(br1 as _);
+                        DeleteObject(br2 as _);
+                    }
+                    let lbl_rc = RECT {
+                        left: rc.left + self.s(2),
+                        top: rc.bottom - self.s(15),
+                        right: rc.right - self.s(2),
+                        bottom: rc.bottom - self.s(1),
+                    };
+                    draw_text(
+                        hdc,
+                        self.font_small,
+                        if active { self.theme.text } else { self.theme.muted },
+                        &name,
+                        &lbl_rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                }
+                LayoutItemKind::Gpu => {
+                    // GPU card edge RGB bar (6 segments matching RX 9000 / RTX 5000 zones)
+                    let segs = 6usize;
+                    if !vertical {
+                        let bar_l = rc.left + self.s(8);
+                        let bar_r = rc.right - self.s(8);
+                        let bar_t = rc.top + self.s(6);
+                        let bar_b = rc.top + self.s(12);
+                        let total_w = (bar_r - bar_l).max(6);
+                        for i in 0..segs {
+                            let draw_i = if item.effective_axis().0 < 0.0 {
+                                segs - 1 - i
+                            } else {
+                                i
+                            };
+                            let seg_rc = RECT {
+                                left: bar_l + (total_w * i as i32) / segs as i32,
+                                top: bar_t,
+                                right: bar_l + (total_w * (i as i32 + 1)) / segs as i32,
+                                bottom: bar_b,
+                            };
+                            let br = CreateSolidBrush(sample_node_color(draw_i, segs));
+                            FillRect(hdc, &seg_rc, br);
+                            DeleteObject(br as _);
+                        }
+                        let lbl_rc = RECT {
+                            left: rc.left + self.s(4),
+                            top: rc.top + self.s(14),
+                            right: rc.right - self.s(4),
+                            bottom: rc.bottom - self.s(2),
+                        };
+                        let label_txt = if active {
+                            name
+                        } else {
+                            format!("{name} (Off)")
+                        };
+                        draw_text(
+                            hdc,
+                            self.font_small,
+                            if active { self.theme.text } else { self.theme.muted },
+                            &label_txt,
+                            &lbl_rc,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                    } else {
+                        let bar_t = rc.top + self.s(8);
+                        let bar_b = rc.bottom - self.s(18);
+                        let bar_l = cx - self.s(3);
+                        let bar_r = cx + self.s(3);
+                        let total_h = (bar_b - bar_t).max(6);
+                        for i in 0..segs {
+                            let draw_i = if item.effective_axis().1 < 0.0 {
+                                segs - 1 - i
+                            } else {
+                                i
+                            };
+                            let seg_rc = RECT {
+                                left: bar_l,
+                                top: bar_t + (total_h * i as i32) / segs as i32,
+                                right: bar_r,
+                                bottom: bar_t + (total_h * (i as i32 + 1)) / segs as i32,
+                            };
+                            let br = CreateSolidBrush(sample_node_color(draw_i, segs));
+                            FillRect(hdc, &seg_rc, br);
+                            DeleteObject(br as _);
+                        }
+                        let lbl_rc = RECT {
+                            left: rc.left + self.s(2),
+                            top: rc.bottom - self.s(16),
+                            right: rc.right - self.s(2),
+                            bottom: rc.bottom - self.s(1),
+                        };
+                        draw_text(
+                            hdc,
+                            self.font_small,
+                            if active { self.theme.text } else { self.theme.muted },
+                            &name,
+                            &lbl_rc,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                    }
+                }
+            }
+        }
+
+        RestoreDC(hdc, saved);
+
+        // ==================== Selected Item Inspector Bar ====================
+        let tr = self.pos_toolbar_rect;
+        draw_rounded_box(hdc, &tr, self.s(8), self.theme.surface, self.theme.border);
+        let sel_name = if self.selected_layout_id.is_empty() {
+            "None".to_string()
+        } else {
+            self.layout_item_display_name(&self.selected_layout_id)
+        };
+        let sel_lbl_rc = RECT {
+            left: tr.left + self.s(10),
+            top: tr.top,
+            right: tr.right - self.s(244),
+            bottom: tr.bottom,
+        };
+        draw_text(
+            hdc,
+            self.font_bold,
+            self.theme.text,
+            &format!("Selected: {sel_name}"),
+            &sel_lbl_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
+        // ==================== Headers List ====================
+        let hint_top = self.pos_toolbar_rect.bottom + self.s(6);
+        let hint_rc = RECT {
+            left: pad,
+            top: hint_top,
+            right: pad + inner_w,
+            bottom: hint_top + self.s(18),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            "Drag devices above · Rename headers · Click swatch to override · Right-click to sync",
             &hint_rc,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
         for row in &self.header_rows {
+            let is_selected = row.header_id == self.selected_layout_id;
             draw_rounded_box(
                 hdc,
                 &row.row_rect,
                 self.s(8),
                 self.theme.surface,
-                self.theme.border,
+                if is_selected {
+                    self.theme.accent
+                } else {
+                    self.theme.border
+                },
             );
             let cfg_opt = self.config.headers.iter().find(|c| c.id == row.header_id);
             let is_custom = cfg_opt.and_then(|c| c.color_override).is_some();
@@ -3077,6 +3917,8 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             st.config = reloaded;
+            st.ensure_layout_defaults();
+            st.sync_position_inspector();
             st.hsv = st.editing_color().to_hsv();
             st.sync_color_inputs(null_mut());
             st.sync_power_button();
@@ -3148,7 +3990,7 @@ unsafe extern "system" fn wnd_proc(
                 if pt_in_rect(x, y, r) {
                     st.active_tab = match i {
                         0 => ActiveTab::Lighting,
-                        1 => ActiveTab::Headers,
+                        1 => ActiveTab::Position,
                         _ => ActiveTab::Settings,
                     };
                     st.sync_tab_visibility();
@@ -3204,7 +4046,31 @@ unsafe extern "system" fn wnd_proc(
                         return 0;
                     }
                 }
-            } else if st.active_tab == ActiveTab::Headers {
+            } else if st.active_tab == ActiveTab::Position {
+                if pt_in_rect(x, y, &st.pos_canvas_rect) {
+                    let hit = st
+                        .visible_layout_items()
+                        .into_iter()
+                        .rev()
+                        .find_map(|item| {
+                            let rc = st.layout_item_rect(item);
+                            if pt_in_rect(x, y, &rc) {
+                                let (cx, cy) = st.layout_item_center(item);
+                                Some((item.id.clone(), x - cx, y - cy))
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some((hit_id, off_x, off_y)) = hit {
+                        st.selected_layout_id = hit_id;
+                        st.drag_layout_offset = (off_x, off_y);
+                        st.drag = DragTarget::LayoutItem;
+                        SetCapture(hwnd);
+                        st.sync_position_inspector();
+                        InvalidateRect(hwnd, null(), 0);
+                        return 0;
+                    }
+                }
                 let cur_color = st.editing_color();
                 for row in &st.header_rows {
                     if pt_in_rect(x, y, &row.swatch_rect) {
@@ -3216,8 +4082,15 @@ unsafe extern "system" fn wnd_proc(
                         {
                             hcfg.color_override = Some(cur_color);
                         }
+                        st.save_config_silent();
                         InvalidateRect(hwnd, null(), 0);
                         st.send_apply(hwnd, false);
+                        return 0;
+                    }
+                    if pt_in_rect(x, y, &row.row_rect) {
+                        st.selected_layout_id = row.header_id.clone();
+                        st.sync_position_inspector();
+                        InvalidateRect(hwnd, null(), 0);
                         return 0;
                     }
                 }
@@ -3268,7 +4141,7 @@ unsafe extern "system" fn wnd_proc(
                         return 0;
                     }
                 }
-            } else if st.active_tab == ActiveTab::Headers {
+            } else if st.active_tab == ActiveTab::Position {
                 for row in &st.header_rows {
                     if pt_in_rect(x, y, &row.swatch_rect) {
                         if let Some(hcfg) = st
@@ -3279,6 +4152,7 @@ unsafe extern "system" fn wnd_proc(
                         {
                             hcfg.color_override = None;
                         }
+                        st.save_config_silent();
                         InvalidateRect(hwnd, null(), 0);
                         st.send_apply(hwnd, false);
                         return 0;
@@ -3317,6 +4191,15 @@ unsafe extern "system" fn wnd_proc(
                 match st.drag {
                     DragTarget::SvBox => st.update_from_sv_point(hwnd, x, y),
                     DragTarget::HueBar => st.update_from_hue_point(hwnd, x),
+                    DragTarget::LayoutItem => {
+                        let (ox, oy) = st.drag_layout_offset;
+                        let (nx, ny) = st.canvas_point_to_norm(x - ox, y - oy);
+                        let sel_id = st.selected_layout_id.clone();
+                        if let Some(item) = st.config.layout.item_mut(&sel_id) {
+                            item.set_position(nx, ny);
+                        }
+                        st.commit_layout_change(hwnd, false);
+                    }
                     DragTarget::None => {}
                 }
             }
@@ -3324,10 +4207,15 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_LBUTTONUP => {
             if st.drag != DragTarget::None {
+                let prev = st.drag;
                 st.drag = DragTarget::None;
                 ReleaseCapture();
-                KillTimer(hwnd, TIMER_DEBOUNCE_PREVIEW);
-                st.send_apply(hwnd, false);
+                if prev == DragTarget::LayoutItem {
+                    st.commit_layout_change(hwnd, true);
+                } else {
+                    KillTimer(hwnd, TIMER_DEBOUNCE_PREVIEW);
+                    st.send_apply(hwnd, false);
+                }
             }
             0
         }
@@ -3540,7 +4428,90 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         null(),
     );
 
-    // ==================== Headers Tab Controls ====================
+    // ==================== Position Tab Controls (2D Layout + Headers) ====================
+    st.pos_sweep_combo = CreateWindowExW(
+        0,
+        to_wide("COMBOBOX").as_ptr(),
+        null(),
+        WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        0,
+        0,
+        160,
+        160,
+        hwnd,
+        ID_POS_SWEEP_COMBO as _,
+        hinst,
+        null(),
+    );
+    for dir in SweepDirection::ALL {
+        let w = to_wide(dir.display_name());
+        SendMessageW(st.pos_sweep_combo, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+    }
+
+    st.pos_reset_layout_btn = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide("Reset Layout").as_ptr(),
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+        0,
+        0,
+        94,
+        24,
+        hwnd,
+        ID_POS_RESET_LAYOUT_BTN as _,
+        hinst,
+        null(),
+    );
+
+    st.pos_kind_combo = CreateWindowExW(
+        0,
+        to_wide("COMBOBOX").as_ptr(),
+        null(),
+        WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        0,
+        0,
+        82,
+        140,
+        hwnd,
+        ID_POS_KIND_COMBO as _,
+        hinst,
+        null(),
+    );
+    for kind in LayoutItemKind::ALL {
+        let w = to_wide(kind.display_name());
+        SendMessageW(st.pos_kind_combo, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+    }
+
+    st.pos_rotate_btn = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide("Rot 0°").as_ptr(),
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+        0,
+        0,
+        76,
+        24,
+        hwnd,
+        ID_POS_ROTATE_BTN as _,
+        hinst,
+        null(),
+    );
+
+    st.pos_flip_btn = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide("Flip").as_ptr(),
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+        0,
+        0,
+        64,
+        24,
+        hwnd,
+        ID_POS_FLIP_BTN as _,
+        hinst,
+        null(),
+    );
+
     st.hdr_reset_btn = CreateWindowExW(
         0,
         to_wide("BUTTON").as_ptr(),
@@ -3675,6 +4646,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         });
     }
     st.updating_header_names = false;
+    st.sync_position_inspector();
 
     // ==================== Settings Tab Controls ====================
     st.mode_combo = CreateWindowExW(
@@ -4076,6 +5048,48 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             st.save_config_silent();
             st.send_apply(hwnd, true);
         }
+        ID_POS_SWEEP_COMBO if code == CBN_SELCHANGE => {
+            let sel = SendMessageW(st.pos_sweep_combo, CB_GETCURSEL, 0, 0) as usize;
+            if let Some(&dir) = SweepDirection::ALL.get(sel) {
+                st.config.layout.sweep_direction = dir;
+                st.commit_layout_change(hwnd, true);
+            }
+        }
+        ID_POS_RESET_LAYOUT_BTN => {
+            let include_gpu = st.has_layout_gpu();
+            let hdrs = st.controller_info.headers.clone();
+            let cfgs = st.config.headers.clone();
+            st.config.layout.reset_defaults(&hdrs, include_gpu, &cfgs);
+            st.ensure_layout_defaults();
+            st.sync_position_inspector();
+            st.commit_layout_change(hwnd, true);
+        }
+        ID_POS_KIND_COMBO if code == CBN_SELCHANGE => {
+            let sel = SendMessageW(st.pos_kind_combo, CB_GETCURSEL, 0, 0) as usize;
+            if let Some(&kind) = LayoutItemKind::ALL.get(sel) {
+                let sel_id = st.selected_layout_id.clone();
+                if let Some(item) = st.config.layout.item_mut(&sel_id) {
+                    item.kind = kind;
+                }
+                st.commit_layout_change(hwnd, true);
+            }
+        }
+        ID_POS_ROTATE_BTN => {
+            let sel_id = st.selected_layout_id.clone();
+            if let Some(item) = st.config.layout.item_mut(&sel_id) {
+                item.rotate_90_cw();
+            }
+            st.sync_position_inspector();
+            st.commit_layout_change(hwnd, true);
+        }
+        ID_POS_FLIP_BTN => {
+            let sel_id = st.selected_layout_id.clone();
+            if let Some(item) = st.config.layout.item_mut(&sel_id) {
+                item.reversed = !item.reversed;
+            }
+            st.sync_position_inspector();
+            st.commit_layout_change(hwnd, true);
+        }
         ID_HDR_RESET_BTN => {
             for h in &mut st.config.headers {
                 h.enabled = true;
@@ -4099,6 +5113,8 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             }
             st.updating_header_names = false;
             st.save_config_silent();
+            InvalidateRect(hwnd, &st.pos_canvas_rect, 0);
+            InvalidateRect(hwnd, &st.pos_toolbar_rect, 0);
         }
         ID_SET_BG_CHK => {
             let checked = SendMessageW(st.set_bg_chk, BM_GETCHECK, 0, 0) != 0;
@@ -4172,6 +5188,7 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
                         hcfg.enabled = checked;
                     }
                     st.save_config_silent();
+                    InvalidateRect(hwnd, &st.pos_canvas_rect, 0);
                     st.send_apply(hwnd, false);
                 }
             } else if (ID_HDR_NAME_EDIT_BASE..ID_HDR_LED_EDIT_BASE).contains(&id)
@@ -4198,6 +5215,8 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
                             };
                     }
                     st.save_config_silent();
+                    InvalidateRect(hwnd, &st.pos_canvas_rect, 0);
+                    InvalidateRect(hwnd, &st.pos_toolbar_rect, 0);
                 }
             } else if (ID_HDR_LED_EDIT_BASE..ID_HDR_ORDER_COMBO_BASE).contains(&id)
                 && code == EN_CHANGE
@@ -4214,6 +5233,7 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
                         {
                             hcfg.led_count = n.clamp(1, 512);
                         }
+                        st.save_config_silent();
                         st.schedule_live_preview(hwnd);
                     }
                 }
@@ -4475,6 +5495,8 @@ mod tests {
                 headers: Vec::new(),
                 zone_colors: Vec::new(),
                 fan_led_colors: Vec::new(),
+                header_led_colors: Vec::new(),
+                gpu_zone_colors: Vec::new(),
                 smooth_rgb_scaling: is_animation_frame,
             },
             use_mock: true,

@@ -299,6 +299,7 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo, chip: IteChip) -> Control
             HardwareMode::DoubleFlash,
             HardwareMode::ColorCycle,
             HardwareMode::Wave,
+            HardwareMode::Sweep,
             HardwareMode::MusicSync,
         ],
         supports_flash_save: true,
@@ -384,7 +385,7 @@ pub fn encode_zone_packet(
             pkt[24..26].copy_from_slice(&800u16.to_le_bytes());
             pkt[30] = 0x07; // number of colors in cycle
         }
-        HardwareMode::Wave => {
+        HardwareMode::Wave | HardwareMode::Sweep => {
             // Rainbow wave / digital wave effect (0x07 on IT5711/IT5702, 0x04 fallback on IT8297).
             pkt[11] = if chip == IteChip::It8297 { 0x04 } else { 0x07 };
             let scaled_bri = ((brightness_pct.min(100) as u16 * max_bri as u16) / 100) as u8;
@@ -985,6 +986,8 @@ mod tests {
             }],
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
 
@@ -1051,6 +1054,8 @@ mod tests {
             }],
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
         ctrl.apply(&req).unwrap();
@@ -1129,6 +1134,8 @@ mod tests {
             ],
             zone_colors: Vec::new(),
             fan_led_colors: vec![red, red, red, red, red, red, blue, blue, blue, blue, blue, blue],
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: true,
         };
 
@@ -1199,6 +1206,8 @@ mod tests {
             }],
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
         ctrl.apply(&req).unwrap();
@@ -1209,5 +1218,88 @@ mod tests {
         }
         let last = sent.last().unwrap();
         assert_eq!(&last[0..4], &[0xCC, 0x28, 0xFF, 0x00]);
+    }
+
+    #[test]
+    fn spatial_per_header_strips_drive_distinct_argb_and_12v_colors() {
+        let dev = HidDeviceInfo {
+            path: "mock_spatial".into(),
+            vid: 0x048D,
+            pid: 0x5711,
+            version_number: 3,
+            usage_page: 0xFF89,
+            usage: 0x00CC,
+            input_report_len: 0,
+            output_report_len: 0,
+            feature_report_len: 64,
+            manufacturer: String::new(),
+            product: String::new(),
+            can_open_rw: true,
+        };
+        let info = controller_info_for_device(&dev, IteChip::It5711);
+        let mut ctrl = GigabyteIteController::new(
+            IteChip::It5711,
+            info,
+            RecordingTransport {
+                features: Vec::new(),
+            },
+        );
+
+        let red = Rgb::new(255, 0, 0);
+        let green = Rgb::new(0, 255, 0);
+        let blue = Rgb::new(0, 0, 255);
+        let req = ApplyRequest {
+            power_on: true,
+            color: Rgb::WHITE,
+            brightness: 100,
+            mode: HardwareMode::Static,
+            save_to_flash: false,
+            headers: vec![
+                HeaderConfig {
+                    id: "d_led1".into(),
+                    custom_name: None,
+                    enabled: true,
+                    color_override: None,
+                    led_count: 4,
+                    channel_order: ChannelOrder::Rgb,
+                },
+                HeaderConfig {
+                    id: "d_led2".into(),
+                    custom_name: None,
+                    enabled: true,
+                    color_override: None,
+                    led_count: 4,
+                    channel_order: ChannelOrder::Rgb,
+                },
+                HeaderConfig {
+                    id: "led_c1".into(),
+                    custom_name: None,
+                    enabled: true,
+                    color_override: None,
+                    led_count: 1,
+                    channel_order: ChannelOrder::Rgb,
+                },
+            ],
+            zone_colors: Vec::new(),
+            fan_led_colors: Vec::new(),
+            header_led_colors: vec![
+                ("d_led1".into(), vec![red, red, red, red]),
+                ("d_led2".into(), vec![blue, blue, blue, blue]),
+                ("led_c1".into(), vec![green]),
+            ],
+            gpu_zone_colors: Vec::new(),
+            smooth_rgb_scaling: true,
+        };
+
+        ctrl.apply(&req).unwrap();
+        let sent = &ctrl.transport.features;
+        let d1 = sent.iter().find(|p| p[1] == CMD_DIRECT_D_LED1).unwrap();
+        let d2 = sent.iter().find(|p| p[1] == CMD_DIRECT_D_LED2).unwrap();
+        // Direct GRB wire order: Red = [0, 255, 0], Blue = [0, 0, 255]
+        assert_eq!(&d1[5..8], &[0, 255, 0]);
+        assert_eq!(&d2[5..8], &[0, 0, 255]);
+        // 12V led_c1 is zone 0 (cmd 0x20), BGR wire order: Green = [0, 255, 0]
+        let z0 = sent.iter().find(|p| p[1] == 0x20).unwrap();
+        assert_eq!(&z0[14..17], &[0, 255, 0]);
     }
 }

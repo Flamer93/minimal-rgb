@@ -88,7 +88,7 @@ pub fn encode_blackwell_zone_packet(
         HardwareMode::Flash => 0x03,
         HardwareMode::DoubleFlash => 0x04,
         HardwareMode::ColorCycle => 0x05,
-        HardwareMode::Wave => 0x06,
+        HardwareMode::Wave | HardwareMode::Sweep => 0x06,
         HardwareMode::Off => 0x00,
     };
 
@@ -149,7 +149,7 @@ pub fn encode_legacy_gpu_mode_packet(
         HardwareMode::Flash => 0x03,
         HardwareMode::DoubleFlash => 0x04,
         HardwareMode::ColorCycle => 0x05,
-        HardwareMode::Wave => 0x06,
+        HardwareMode::Wave | HardwareMode::Sweep => 0x06,
         HardwareMode::Off => 0x00,
     };
     let hw_bri = ((brightness_pct.min(100) as u16 * 100) / 100).clamp(1, 100) as u8;
@@ -607,7 +607,7 @@ fn apply_blackwell_pass<T: GpuI2cTransport>(
 ) -> Vec<u8> {
     let mut failed_zones = Vec::new();
     for zone in 0..gpu.zone_count {
-        let zc = req.effective_zone_rgb(zone as usize);
+        let zc = req.effective_gpu_zone_rgb(zone as usize);
         let effective_mode =
             if req.smooth_rgb_scaling && req.power_on && req.mode != HardwareMode::Off {
                 HardwareMode::MusicSync
@@ -687,7 +687,7 @@ fn apply_to_gpu_with_transport<T: GpuI2cTransport>(
             Ok(())
         }
         GpuRgbProtocol::GigabyteFusion2Legacy => {
-            let zc = req.effective_zone_rgb(0);
+            let zc = req.effective_gpu_zone_rgb(0);
             let (color_pkt, mode_pkt) = encode_legacy_gpu_mode_packet(
                 req.mode,
                 req.power_on,
@@ -847,6 +847,8 @@ mod tests {
             headers: Vec::new(),
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
         }
     }
@@ -1047,5 +1049,25 @@ mod tests {
         apply_to_gpu_with_transport(&mut mock, &gpu, &req).unwrap();
         assert_eq!(mock.writes.len(), 6);
         assert!(mock.sleeps.is_empty());
+    }
+
+    #[test]
+    fn gpu_zone_colors_drive_spatially_distinct_zones_on_blackwell() {
+        let mut mock = MockI2c::new();
+        let gpu = test_gpu();
+        let mut req = test_req(true, HardwareMode::Static, 100);
+        req.smooth_rgb_scaling = true;
+        req.gpu_zone_colors = vec![
+            Rgb::new(255, 0, 0),
+            Rgb::new(200, 50, 0),
+            Rgb::new(150, 100, 0),
+            Rgb::new(100, 150, 0),
+            Rgb::new(50, 200, 0),
+            Rgb::new(0, 255, 0),
+        ];
+        apply_to_gpu_with_transport(&mut mock, &gpu, &req).unwrap();
+        assert_eq!(mock.writes.len(), 6);
+        assert_eq!(&mock.writes[0].3[5..8], &[255, 0, 0]);
+        assert_eq!(&mock.writes[5].3[5..8], &[0, 255, 0]);
     }
 }

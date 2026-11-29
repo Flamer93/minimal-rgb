@@ -47,7 +47,7 @@ impl HeaderKind {
     }
 }
 
-/// Lighting modes (hardware-offloaded MCU modes plus optional WASAPI Music Sync).
+/// Lighting modes (hardware-offloaded MCU modes plus optional spatial & WASAPI Music Sync).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HardwareMode {
     #[default]
@@ -57,6 +57,7 @@ pub enum HardwareMode {
     DoubleFlash,
     ColorCycle,
     Wave,
+    Sweep,
     MusicSync,
     Off,
 }
@@ -70,6 +71,7 @@ impl HardwareMode {
             Self::DoubleFlash => "double_flash",
             Self::ColorCycle => "color_cycle",
             Self::Wave => "wave",
+            Self::Sweep => "sweep",
             Self::MusicSync => "music_sync",
             Self::Off => "off",
         }
@@ -83,6 +85,7 @@ impl HardwareMode {
             Self::DoubleFlash => "Double Flash",
             Self::ColorCycle => "Color Cycle",
             Self::Wave => "Wave",
+            Self::Sweep => "Sweep",
             Self::MusicSync => "Music Sync",
             Self::Off => "Off",
         }
@@ -96,6 +99,7 @@ impl HardwareMode {
             "double_flash" | "doubleflash" | "dual_flash" | "dualflash" => Some(Self::DoubleFlash),
             "color_cycle" | "colorcycle" | "cycle" | "spectrum" => Some(Self::ColorCycle),
             "wave" | "rainbow" | "rainbow_wave" => Some(Self::Wave),
+            "sweep" | "wipe" | "scan" => Some(Self::Sweep),
             "music_sync" | "musicsync" | "music" | "audio" => Some(Self::MusicSync),
             "off" => Some(Self::Off),
             _ => None,
@@ -186,6 +190,11 @@ pub struct ApplyRequest {
     /// When non-empty, every 5V ARGB header repeats this pattern across its configured `led_count`
     /// so multi-color effects combine and rotate on each individual fan instead of splitting headers.
     pub fan_led_colors: Vec<Rgb>,
+    /// Optional spatially sampled per-header LED colors keyed by `HeaderInfo::id`.
+    /// Takes precedence over `fan_led_colors` / `zone_colors` when present for a header.
+    pub header_led_colors: Vec<(String, Vec<Rgb>)>,
+    /// Optional spatially sampled GPU zone colors (overrides `zone_colors` on synced GPUs).
+    pub gpu_zone_colors: Vec<Rgb>,
     /// When true, GPU drivers pre-scale RGB smoothly in software at full hardware headroom
     /// (used for custom-colored software animations and Music Sync).
     pub smooth_rgb_scaling: bool,
@@ -201,13 +210,30 @@ impl ApplyRequest {
         }
     }
 
-    /// Returns `true` when 5V ARGB headers should be driven in per-LED direct mode using `fan_led_colors`.
-    pub fn has_fan_led_pattern(&self) -> bool {
-        self.power_on && self.mode != HardwareMode::Off && self.fan_led_colors.len() > 1
+    /// Resolve the base unscaled color for a synced GPU zone index.
+    pub fn effective_gpu_zone_rgb(&self, zone_index: usize) -> Rgb {
+        if !self.gpu_zone_colors.is_empty() {
+            self.gpu_zone_colors[zone_index % self.gpu_zone_colors.len()]
+        } else {
+            self.effective_zone_rgb(zone_index)
+        }
     }
 
-    /// Build the gamma-scaled per-LED color buffer for a 5V ARGB header by repeating `fan_led_colors`
-    /// across every fan wired on that header. Respects per-header enable and manual color overrides.
+    /// Returns `true` when 5V ARGB headers should be driven in per-LED direct mode
+    /// (either via per-fan ring patterns or spatially mapped per-header strips).
+    pub fn has_fan_led_pattern(&self) -> bool {
+        self.power_on
+            && self.mode != HardwareMode::Off
+            && (self.fan_led_colors.len() > 1
+                || self
+                    .header_led_colors
+                    .iter()
+                    .any(|(_, leds)| leds.len() > 1))
+    }
+
+    /// Build the gamma-scaled per-LED color buffer for a 5V ARGB header using either its
+    /// spatially sampled per-header strip or the repeating `fan_led_colors` ring pattern.
+    /// Respects per-header enable and manual color overrides.
     pub fn effective_argb_strip(&self, header: &HeaderInfo) -> (bool, Vec<Rgb>) {
         let cfg = self.headers.iter().find(|h| h.id == header.id);
         let header_enabled = self.power_on && cfg.map(|c| c.enabled).unwrap_or(true);
@@ -224,6 +250,32 @@ impl ApplyRequest {
             return (true, vec![scaled; led_count]);
         }
 
+        if let Some((_, spatial_leds)) = self.header_led_colors.iter().find(|(id, _)| id == &header.id)
+        {
+            if !spatial_leds.is_empty() {
+                let mut strip = Vec::with_capacity(led_count);
+                if spatial_leds.len() == led_count {
+                    for &c in spatial_leds {
+                        strip.push(c.scale_gamma(self.brightness));
+                    }
+                } else if spatial_leds.len() == 1 {
+                    let scaled = spatial_leds[0].scale_gamma(self.brightness);
+                    strip.resize(led_count, scaled);
+                } else {
+                    let src_max = (spatial_leds.len() - 1) as f32;
+                    let dst_max = (led_count.saturating_sub(1)).max(1) as f32;
+                    for i in 0..led_count {
+                        let idx = ((i as f32 / dst_max) * src_max).round() as usize;
+                        strip.push(
+                            spatial_leds[idx.min(spatial_leds.len() - 1)]
+                                .scale_gamma(self.brightness),
+                        );
+                    }
+                }
+                return (true, strip);
+            }
+        }
+
         if self.fan_led_colors.is_empty() {
             let scaled = self.color.scale_gamma(self.brightness);
             return (true, vec![scaled; led_count]);
@@ -238,7 +290,7 @@ impl ApplyRequest {
     }
 
     /// Resolve the effective output RGB for a given header at `zone_index` after power,
-    /// override, gamma-2.2 brightness scaling, and 12V channel order remapping.
+    /// override, spatial mapping, gamma-2.2 brightness scaling, and 12V channel order remapping.
     pub fn effective_header_rgb_at(
         &self,
         header: &HeaderInfo,
@@ -246,8 +298,14 @@ impl ApplyRequest {
     ) -> (bool, Rgb, u16, ChannelOrder) {
         let cfg = self.headers.iter().find(|h| h.id == header.id);
         let header_enabled = self.power_on && cfg.map(|c| c.enabled).unwrap_or(true);
+        let spatial_color = self
+            .header_led_colors
+            .iter()
+            .find(|(id, _)| id == &header.id)
+            .and_then(|(_, leds)| leds.get(leds.len() / 2).copied());
         let base_color = cfg
             .and_then(|c| c.color_override)
+            .or(spatial_color)
             .unwrap_or_else(|| self.effective_zone_rgb(zone_index));
         let led_count = cfg
             .map(|c| c.led_count.clamp(1, header.max_led_count.max(1)))
@@ -314,6 +372,8 @@ mod tests {
             ],
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
 

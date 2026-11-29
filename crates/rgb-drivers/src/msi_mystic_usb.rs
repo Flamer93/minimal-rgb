@@ -78,6 +78,7 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo) -> ControllerInfo {
             HardwareMode::DoubleFlash,
             HardwareMode::ColorCycle,
             HardwareMode::Wave,
+            HardwareMode::Sweep,
             HardwareMode::MusicSync,
         ],
         supports_flash_save: true,
@@ -105,7 +106,7 @@ fn mode_to_msi_byte(mode: HardwareMode, enabled: bool) -> u8 {
         HardwareMode::Flash => 0x03,
         HardwareMode::DoubleFlash => 0x04,
         HardwareMode::ColorCycle => 0x19,
-        HardwareMode::Wave => 0x1B,
+        HardwareMode::Wave | HardwareMode::Sweep => 0x1B,
     }
 }
 
@@ -286,6 +287,8 @@ mod tests {
             }],
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
 
@@ -363,6 +366,8 @@ mod tests {
             headers: Vec::new(),
             zone_colors: Vec::new(),
             fan_led_colors: Vec::new(),
+            header_led_colors: Vec::new(),
+            gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
         };
         assert!(matches!(
