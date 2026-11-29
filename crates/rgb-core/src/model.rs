@@ -47,7 +47,7 @@ impl HeaderKind {
     }
 }
 
-/// Strictly hardware-offloaded MCU modes (zero host CPU / zero background loop).
+/// Lighting modes (hardware-offloaded MCU modes plus optional WASAPI Music Sync).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HardwareMode {
     #[default]
@@ -57,6 +57,7 @@ pub enum HardwareMode {
     DoubleFlash,
     ColorCycle,
     Wave,
+    MusicSync,
     Off,
 }
 
@@ -69,6 +70,7 @@ impl HardwareMode {
             Self::DoubleFlash => "double_flash",
             Self::ColorCycle => "color_cycle",
             Self::Wave => "wave",
+            Self::MusicSync => "music_sync",
             Self::Off => "off",
         }
     }
@@ -81,6 +83,7 @@ impl HardwareMode {
             Self::DoubleFlash => "Double Flash",
             Self::ColorCycle => "Color Cycle",
             Self::Wave => "Wave",
+            Self::MusicSync => "Music Sync",
             Self::Off => "Off",
         }
     }
@@ -93,6 +96,7 @@ impl HardwareMode {
             "double_flash" | "doubleflash" | "dual_flash" | "dualflash" => Some(Self::DoubleFlash),
             "color_cycle" | "colorcycle" | "cycle" | "spectrum" => Some(Self::ColorCycle),
             "wave" | "rainbow" | "rainbow_wave" => Some(Self::Wave),
+            "music_sync" | "musicsync" | "music" | "audio" => Some(Self::MusicSync),
             "off" => Some(Self::Off),
             _ => None,
         }
@@ -115,6 +119,8 @@ pub struct HeaderInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderConfig {
     pub id: String,
+    /// Optional user-defined display label for this header in the Headers tab.
+    pub custom_name: Option<String>,
     pub enabled: bool,
     /// When `None`, header follows the unified global color.
     pub color_override: Option<Rgb>,
@@ -128,6 +134,7 @@ impl HeaderConfig {
     pub fn for_header(info: &HeaderInfo) -> Self {
         Self {
             id: info.id.clone(),
+            custom_name: None,
             enabled: true,
             color_override: None,
             led_count: info.default_led_count,
@@ -228,6 +235,7 @@ mod tests {
             headers: vec![
                 HeaderConfig {
                     id: "d_led1".into(),
+                    custom_name: None,
                     enabled: true,
                     color_override: Some(Rgb::new(255, 0, 0)),
                     led_count: 300, // clamped to 256
@@ -235,6 +243,7 @@ mod tests {
                 },
                 HeaderConfig {
                     id: "led_c1".into(),
+                    custom_name: None,
                     enabled: false,
                     color_override: None,
                     led_count: 1,

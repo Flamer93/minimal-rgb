@@ -1,5 +1,6 @@
 use core::mem::size_of;
 use core::ptr::{null, null_mut};
+use rgb_core::ThemePreference;
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows_sys::Win32::System::Registry::{
@@ -26,34 +27,48 @@ const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 }
 
 impl Theme {
-    pub fn detect() -> Self {
-        if is_dark_mode() {
-            Self {
-                dark: true,
-                bg: rgb(18, 18, 22),
-                surface: rgb(28, 28, 34),
-                surface_alt: rgb(38, 38, 46),
-                border: rgb(56, 56, 66),
-                text: rgb(245, 245, 248),
-                muted: rgb(156, 158, 170),
-                accent: rgb(96, 165, 250),
-                success_text: rgb(74, 222, 128),
-                warning_bg: rgb(58, 42, 16),
-                warning_text: rgb(253, 214, 112),
-            }
-        } else {
-            Self {
-                dark: false,
-                bg: rgb(245, 246, 249),
-                surface: rgb(255, 255, 255),
-                surface_alt: rgb(236, 238, 244),
-                border: rgb(210, 214, 224),
-                text: rgb(20, 22, 28),
-                muted: rgb(100, 106, 120),
-                accent: rgb(37, 99, 235),
-                success_text: rgb(22, 163, 74),
-                warning_bg: rgb(254, 243, 199),
-                warning_text: rgb(146, 64, 14),
+    pub fn dark() -> Self {
+        Self {
+            dark: true,
+            bg: rgb(18, 18, 22),
+            surface: rgb(28, 28, 34),
+            surface_alt: rgb(38, 38, 46),
+            border: rgb(56, 56, 66),
+            text: rgb(245, 245, 248),
+            muted: rgb(156, 158, 170),
+            accent: rgb(96, 165, 250),
+            success_text: rgb(74, 222, 128),
+            warning_bg: rgb(58, 42, 16),
+            warning_text: rgb(253, 214, 112),
+        }
+    }
+
+    pub fn light() -> Self {
+        Self {
+            dark: false,
+            bg: rgb(243, 245, 249),
+            surface: rgb(255, 255, 255),
+            surface_alt: rgb(232, 236, 244),
+            border: rgb(206, 212, 224),
+            text: rgb(20, 22, 28),
+            muted: rgb(96, 104, 120),
+            accent: rgb(37, 99, 235),
+            success_text: rgb(21, 128, 61),
+            warning_bg: rgb(254, 243, 199),
+            warning_text: rgb(146, 64, 14),
+        }
+    }
+
+    pub fn for_preference(pref: ThemePreference) -> Self {
+        match pref {
+            ThemePreference::Dark => Self::dark(),
+            ThemePreference::Light => Self::light(),
+            ThemePreference::System => {
+                if is_dark_mode() {
+                    Self::dark()
+                } else {
+                    Self::light()
+                }
             }
         }
     }

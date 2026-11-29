@@ -65,6 +65,7 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo) -> ControllerInfo {
             HardwareMode::Flash,
             HardwareMode::ColorCycle,
             HardwareMode::Wave,
+            HardwareMode::MusicSync,
         ],
         supports_flash_save: true,
     }
@@ -80,7 +81,7 @@ pub fn encode_effect_mode_packet(channel: u8, mode: HardwareMode, enabled: bool)
     } else {
         match mode {
             HardwareMode::Off => 0x00,
-            HardwareMode::Static => 0x01,
+            HardwareMode::Static | HardwareMode::MusicSync => 0x01,
             HardwareMode::Breathing => 0x02,
             HardwareMode::Flash | HardwareMode::DoubleFlash => 0x03,
             HardwareMode::ColorCycle => 0x04,
@@ -188,7 +189,7 @@ impl<T: HidTransport> Controller for AsusAuraController<T> {
             let mode_pkt = encode_effect_mode_packet(channel_id, request.mode, enabled);
             self.transport.write_output(&mode_pkt)?;
 
-            if request.mode == HardwareMode::Static || !enabled {
+            if matches!(request.mode, HardwareMode::Static | HardwareMode::MusicSync) || !enabled {
                 for pkt in
                     encode_direct_argb_packets(idx as u8, led_count, scaled.r, scaled.g, scaled.b)
                 {

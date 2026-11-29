@@ -76,7 +76,7 @@ pub fn encode_blackwell_zone_packet(
     }
 
     let hw_mode = match mode {
-        HardwareMode::Static => 0x01,
+        HardwareMode::Static | HardwareMode::MusicSync => 0x01,
         HardwareMode::Breathing => 0x02,
         HardwareMode::Flash => 0x03,
         HardwareMode::DoubleFlash => 0x04,
@@ -87,18 +87,23 @@ pub fn encode_blackwell_zone_packet(
 
     // Scale 1..=100% into Gigabyte's 0x01..=0x0A hardware brightness range.
     // Breathing requires brightness 0x0A per firmware quirk.
-    let hw_bri = if mode == HardwareMode::Breathing {
-        0x0A
+    // MusicSync pre-scales RGB smoothly in software so we keep full 0x0A headroom for smooth fades.
+    let (hw_bri, out_r, out_g, out_b) = if mode == HardwareMode::Breathing {
+        (0x0A, r, g, b)
+    } else if mode == HardwareMode::MusicSync {
+        let scaled = rgb_core::Rgb::new(r, g, b).scale_gamma(brightness_pct);
+        (0x0A, scaled.r, scaled.g, scaled.b)
     } else {
-        (((brightness_pct.min(100) as u16 * 10) + 50) / 100).clamp(1, 10) as u8
+        let b_step = (((brightness_pct.min(100) as u16 * 10) + 50) / 100).clamp(1, 10) as u8;
+        (b_step, r, g, b)
     };
 
     pkt[2] = hw_mode;
     pkt[3] = 0x03; // normal speed (0x01..=0x06)
     pkt[4] = hw_bri;
-    pkt[5] = r;
-    pkt[6] = g;
-    pkt[7] = b;
+    pkt[5] = out_r;
+    pkt[6] = out_g;
+    pkt[7] = out_b;
     pkt
 }
 
@@ -132,7 +137,7 @@ pub fn encode_legacy_gpu_mode_packet(
     color_pkt[3] = b;
 
     let hw_mode = match mode {
-        HardwareMode::Static => 0x01,
+        HardwareMode::Static | HardwareMode::MusicSync => 0x01,
         HardwareMode::Breathing => 0x02,
         HardwareMode::Flash => 0x03,
         HardwareMode::DoubleFlash => 0x04,

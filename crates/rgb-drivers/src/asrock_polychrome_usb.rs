@@ -58,6 +58,7 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo) -> ControllerInfo {
             HardwareMode::Flash,
             HardwareMode::ColorCycle,
             HardwareMode::Wave,
+            HardwareMode::MusicSync,
         ],
         supports_flash_save: true,
     }
@@ -91,7 +92,7 @@ pub fn encode_zone_packet(
     } else {
         match mode {
             HardwareMode::Off => 0x00,
-            HardwareMode::Static => 0x01,
+            HardwareMode::Static | HardwareMode::MusicSync => 0x01,
             HardwareMode::Breathing => 0x02,
             HardwareMode::Flash | HardwareMode::DoubleFlash => 0x03,
             HardwareMode::ColorCycle => 0x04,

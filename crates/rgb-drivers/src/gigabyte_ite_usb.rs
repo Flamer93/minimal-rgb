@@ -222,6 +222,7 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo, chip: IteChip) -> Control
             HardwareMode::DoubleFlash,
             HardwareMode::ColorCycle,
             HardwareMode::Wave,
+            HardwareMode::MusicSync,
         ],
         supports_flash_save: true,
     }
@@ -253,7 +254,7 @@ pub fn encode_zone_packet(
     }
 
     match mode {
-        HardwareMode::Static => {
+        HardwareMode::Static | HardwareMode::MusicSync => {
             pkt[11] = 0x01;
             pkt[12] = max_bri;
             pkt[13] = 0x00;
@@ -551,6 +552,7 @@ mod tests {
             save_to_flash: true,
             headers: vec![HeaderConfig {
                 id: "d_led1".into(),
+                custom_name: None,
                 enabled: true,
                 color_override: Some(Rgb::new(0xAA, 0xBB, 0xCC)),
                 led_count: 90,
@@ -615,6 +617,7 @@ mod tests {
             save_to_flash: true,
             headers: vec![HeaderConfig {
                 id: "led_c1".into(),
+                custom_name: None,
                 enabled: true,
                 color_override: None,
                 led_count: 1,

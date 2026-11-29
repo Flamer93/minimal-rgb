@@ -78,6 +78,7 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo) -> ControllerInfo {
             HardwareMode::DoubleFlash,
             HardwareMode::ColorCycle,
             HardwareMode::Wave,
+            HardwareMode::MusicSync,
         ],
         supports_flash_save: true,
     }
@@ -99,7 +100,7 @@ fn mode_to_msi_byte(mode: HardwareMode, enabled: bool) -> u8 {
     }
     match mode {
         HardwareMode::Off => 0x00,
-        HardwareMode::Static => 0x01,
+        HardwareMode::Static | HardwareMode::MusicSync => 0x01,
         HardwareMode::Breathing => 0x02,
         HardwareMode::Flash => 0x03,
         HardwareMode::DoubleFlash => 0x04,
@@ -277,6 +278,7 @@ mod tests {
             save_to_flash: true,
             headers: vec![HeaderConfig {
                 id: "jrgb1".into(),
+                custom_name: None,
                 enabled: true,
                 color_override: None,
                 led_count: 1,

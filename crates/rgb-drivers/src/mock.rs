@@ -54,6 +54,7 @@ impl MockController {
                     HardwareMode::DoubleFlash,
                     HardwareMode::ColorCycle,
                     HardwareMode::Wave,
+                    HardwareMode::MusicSync,
                 ],
                 supports_flash_save: true,
             },

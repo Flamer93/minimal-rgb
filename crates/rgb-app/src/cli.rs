@@ -86,9 +86,9 @@ pub fn parse_args(args: &[String]) -> Result<CliCommand, String> {
             }
             "--mode" => {
                 i += 1;
-                let val = args
-                    .get(i)
-                    .ok_or("--mode requires static|breathing|flash|double_flash|color_cycle|wave|off")?;
+                let val = args.get(i).ok_or(
+                    "--mode requires static|breathing|flash|double_flash|color_cycle|wave|music_sync|off",
+                )?;
                 let parsed = HardwareMode::parse(val)
                     .ok_or_else(|| format!("unsupported mode '{val}'"))?;
                 mode = Some(parsed);
@@ -145,7 +145,7 @@ OPTIONS:
   --apply                Headless: apply saved config.toml to hardware and exit
   --color <#RRGGBB>      Headless: set color (saves config) and exit
   --brightness <0-100>   Headless: set brightness percentage (saves config) and exit
-  --mode <mode>          Headless: static | breathing | flash | double_flash | color_cycle | wave | off
+  --mode <mode>          Headless: static | breathing | flash | double_flash | color_cycle | wave | music_sync | off
   --off                  Headless: turn lighting off and exit
   --install              Install as a per-user Windows app (Start Menu & Installed Apps)
   --uninstall            Remove Windows app registration and Start Menu shortcut

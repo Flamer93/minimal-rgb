@@ -5,6 +5,43 @@ use std::path::{Path, PathBuf};
 
 pub const CUSTOM_COLOR_SLOTS: usize = 8;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+impl ThemePreference {
+    pub const ALL: [Self; 3] = [Self::System, Self::Dark, Self::Light];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "system" | "auto" => Some(Self::System),
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            _ => None,
+        }
+    }
+}
+
 /// Persistent configuration stored at `%APPDATA%\MinimalRGB\config.toml`.
 /// Hand-rolled lightweight TOML parser/serializer to avoid heavy dependency bloat.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +50,7 @@ pub struct AppConfig {
     pub color: Rgb,
     pub brightness: u8,
     pub mode: HardwareMode,
+    pub theme: ThemePreference,
     pub apply_at_startup: bool,
     pub run_in_background: bool,
     pub sync_gpu: bool,
@@ -27,6 +65,7 @@ impl Default for AppConfig {
             color: Rgb::new(255, 107, 0),
             brightness: 75,
             mode: HardwareMode::Static,
+            theme: ThemePreference::System,
             apply_at_startup: false,
             run_in_background: true,
             sync_gpu: true,
@@ -73,14 +112,15 @@ impl AppConfig {
     }
 
     pub fn to_toml(&self) -> String {
-        let mut out = String::with_capacity(640);
+        let mut out = String::with_capacity(768);
         out.push_str("# Minimal RGB configuration\n");
         out.push_str(&format!("power_on = {}\n", self.power_on));
         out.push_str(&format!("color = \"{}\"\n", self.color.to_hex()));
         out.push_str(&format!("brightness = {}\n", self.brightness.min(100)));
         out.push_str(&format!("mode = \"{}\"\n", self.mode.as_str()));
+        out.push_str(&format!("theme = \"{}\"\n", self.theme.as_str()));
         out.push_str(&format!("apply_at_startup = {}\n", self.apply_at_startup));
-        out.push_str(&format!("run_in_background = {}\n", self.run_in_background));
+        out.push_str(&format!("close_to_tray = {}\n", self.run_in_background));
         out.push_str(&format!("sync_gpu = {}\n", self.sync_gpu));
 
         let custom_items: Vec<String> = self
@@ -96,6 +136,12 @@ impl AppConfig {
         for h in &self.headers {
             out.push_str("\n[[headers]]\n");
             out.push_str(&format!("id = \"{}\"\n", escape_str(&h.id)));
+            if let Some(ref name) = h.custom_name {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    out.push_str(&format!("name = \"{}\"\n", escape_str(trimmed)));
+                }
+            }
             out.push_str(&format!("enabled = {}\n", h.enabled));
             if let Some(c) = h.color_override {
                 out.push_str(&format!("color = \"{}\"\n", c.to_hex()));
@@ -124,6 +170,7 @@ impl AppConfig {
                 }
                 current_header = Some(HeaderConfig {
                     id: String::new(),
+                    custom_name: None,
                     enabled: true,
                     color_override: None,
                     led_count: 60,
@@ -148,6 +195,15 @@ impl AppConfig {
             if let Some(ref mut h) = current_header {
                 match key {
                     "id" => h.id = unquote(val),
+                    "name" => {
+                        let s = unquote(val);
+                        let trimmed = s.trim();
+                        h.custom_name = if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        };
+                    }
                     "enabled" => {
                         if let Some(b) = parse_bool(val) {
                             h.enabled = b;
@@ -191,12 +247,17 @@ impl AppConfig {
                             cfg.mode = m;
                         }
                     }
+                    "theme" => {
+                        if let Some(t) = ThemePreference::parse(&unquote(val)) {
+                            cfg.theme = t;
+                        }
+                    }
                     "apply_at_startup" => {
                         if let Some(b) = parse_bool(val) {
                             cfg.apply_at_startup = b;
                         }
                     }
-                    "run_in_background" => {
+                    "close_to_tray" | "run_in_background" => {
                         if let Some(b) = parse_bool(val) {
                             cfg.run_in_background = b;
                         }
@@ -288,7 +349,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toml_roundtrip_with_headers_and_custom_colors() {
+    fn toml_roundtrip_with_headers_theme_and_custom_colors() {
         let mut custom = [None; CUSTOM_COLOR_SLOTS];
         custom[0] = Some(Rgb::new(0xFF, 0x00, 0x80));
         custom[3] = Some(Rgb::new(0x12, 0x34, 0x56));
@@ -297,7 +358,8 @@ mod tests {
             power_on: true,
             color: Rgb::new(0x11, 0x22, 0x33),
             brightness: 64,
-            mode: HardwareMode::DoubleFlash,
+            mode: HardwareMode::MusicSync,
+            theme: ThemePreference::Light,
             apply_at_startup: true,
             run_in_background: false,
             sync_gpu: true,
@@ -305,6 +367,7 @@ mod tests {
             headers: vec![
                 HeaderConfig {
                     id: "d_led1".into(),
+                    custom_name: Some("Top Fans".into()),
                     enabled: true,
                     color_override: Some(Rgb::new(255, 0, 128)),
                     led_count: 42,
@@ -312,6 +375,7 @@ mod tests {
                 },
                 HeaderConfig {
                     id: "led_c1".into(),
+                    custom_name: None,
                     enabled: false,
                     color_override: None,
                     led_count: 1,
@@ -349,12 +413,14 @@ mod tests {
             power_on = false
             brightness = 250
             mode = "wave"
+            theme = "dark"
             run_in_background = true
             sync_gpu = false
             [unknown_section]
             ignored = 123
             [[headers]]
             id = "argb1"
+            name = "AIO Pump"
             led_count = 999
             channel_order = "brg"
         "#;
@@ -362,9 +428,11 @@ mod tests {
         assert!(!parsed.power_on);
         assert_eq!(parsed.brightness, 100);
         assert_eq!(parsed.mode, HardwareMode::Wave);
+        assert_eq!(parsed.theme, ThemePreference::Dark);
         assert!(parsed.run_in_background);
         assert!(!parsed.sync_gpu);
         assert_eq!(parsed.headers.len(), 1);
+        assert_eq!(parsed.headers[0].custom_name.as_deref(), Some("AIO Pump"));
         assert_eq!(parsed.headers[0].led_count, 512);
         assert_eq!(parsed.headers[0].channel_order, ChannelOrder::Brg);
     }

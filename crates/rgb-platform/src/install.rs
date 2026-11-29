@@ -11,8 +11,9 @@ use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 
@@ -242,6 +243,110 @@ fn delete_reg_tree(subkey: &str) {
     let key_w = to_wide(subkey);
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, key_w.as_ptr());
+    }
+}
+
+/// On Windows 11, newly-created system tray icons default to the hidden `^` overflow menu
+/// (`IsPromoted` unset in `HKCU\Control Panel\NotifyIconSettings\<id>`).
+/// This helper checks our own per-user HKCU NotifyIconSettings entry and sets `IsPromoted = 1`
+/// **only if `IsPromoted` is not yet configured** (respecting if the user explicitly unpins it to 0).
+pub fn promote_tray_icon_if_unset() {
+    let root_w = to_wide("Control Panel\\NotifyIconSettings");
+    let exe_val_w = to_wide("ExecutablePath");
+    let promo_val_w = to_wide("IsPromoted");
+
+    unsafe {
+        let mut root_key: HKEY = null_mut();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            root_w.as_ptr(),
+            0,
+            KEY_READ,
+            &mut root_key,
+        ) != ERROR_SUCCESS
+        {
+            return;
+        }
+
+        let mut idx: u32 = 0;
+        loop {
+            let mut sub_buf = [0u16; 128];
+            let mut sub_len = sub_buf.len() as u32;
+            let st = RegEnumKeyExW(
+                root_key,
+                idx,
+                sub_buf.as_mut_ptr(),
+                &mut sub_len,
+                null(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            );
+            if st != ERROR_SUCCESS {
+                break;
+            }
+            idx += 1;
+
+            let mut item_key: HKEY = null_mut();
+            if RegOpenKeyExW(
+                root_key,
+                sub_buf.as_ptr(),
+                0,
+                KEY_READ | KEY_WRITE,
+                &mut item_key,
+            ) != ERROR_SUCCESS
+            {
+                continue;
+            }
+
+            let mut path_buf = [0u16; 512];
+            let mut path_bytes = (path_buf.len() * 2) as u32;
+            let mut ty: u32 = 0;
+            let has_path = RegQueryValueExW(
+                item_key,
+                exe_val_w.as_ptr(),
+                null(),
+                &mut ty,
+                path_buf.as_mut_ptr() as *mut u8,
+                &mut path_bytes,
+            ) == ERROR_SUCCESS;
+
+            if has_path {
+                let chars = (path_bytes as usize / 2).min(path_buf.len());
+                let exe_str = String::from_utf16_lossy(&path_buf[..chars])
+                    .trim_end_matches('\0')
+                    .to_ascii_lowercase();
+                if exe_str.ends_with("minimal-rgb.exe") {
+                    // Only promote if `IsPromoted` does not exist yet.
+                    let mut existing: u32 = 0;
+                    let mut ex_len = size_of::<u32>() as u32;
+                    let mut ex_ty: u32 = 0;
+                    let exists = RegQueryValueExW(
+                        item_key,
+                        promo_val_w.as_ptr(),
+                        null(),
+                        &mut ex_ty,
+                        &mut existing as *mut u32 as *mut u8,
+                        &mut ex_len,
+                    ) == ERROR_SUCCESS;
+                    if !exists {
+                        let one: u32 = 1;
+                        let _ = RegSetValueExW(
+                            item_key,
+                            promo_val_w.as_ptr(),
+                            0,
+                            REG_DWORD,
+                            &one as *const u32 as *const u8,
+                            size_of::<u32>() as u32,
+                        );
+                    }
+                }
+            }
+
+            RegCloseKey(item_key);
+        }
+
+        RegCloseKey(root_key);
     }
 }
 
