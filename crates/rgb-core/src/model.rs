@@ -179,15 +179,36 @@ pub struct ApplyRequest {
     pub save_to_flash: bool,
     /// Optional per-header overrides keyed by `HeaderInfo::id`.
     pub headers: Vec<HeaderConfig>,
+    /// Optional per-zone colors for 2-color static splits and custom-colored waves.
+    /// When empty, every zone uses `self.color`.
+    pub zone_colors: Vec<Rgb>,
+    /// When true, GPU drivers pre-scale RGB smoothly in software at full hardware headroom
+    /// (used for custom-colored software animations and Music Sync).
+    pub smooth_rgb_scaling: bool,
 }
 
 impl ApplyRequest {
-    /// Resolve the effective output RGB for a given header after power, override,
-    /// gamma-2.2 brightness scaling, and 12V channel order remapping.
-    pub fn effective_header_rgb(&self, header: &HeaderInfo) -> (bool, Rgb, u16, ChannelOrder) {
+    /// Resolve the base unscaled color for a given hardware zone index.
+    pub fn effective_zone_rgb(&self, zone_index: usize) -> Rgb {
+        if self.zone_colors.is_empty() {
+            self.color
+        } else {
+            self.zone_colors[zone_index % self.zone_colors.len()]
+        }
+    }
+
+    /// Resolve the effective output RGB for a given header at `zone_index` after power,
+    /// override, gamma-2.2 brightness scaling, and 12V channel order remapping.
+    pub fn effective_header_rgb_at(
+        &self,
+        header: &HeaderInfo,
+        zone_index: usize,
+    ) -> (bool, Rgb, u16, ChannelOrder) {
         let cfg = self.headers.iter().find(|h| h.id == header.id);
         let header_enabled = self.power_on && cfg.map(|c| c.enabled).unwrap_or(true);
-        let base_color = cfg.and_then(|c| c.color_override).unwrap_or(self.color);
+        let base_color = cfg
+            .and_then(|c| c.color_override)
+            .unwrap_or_else(|| self.effective_zone_rgb(zone_index));
         let led_count = cfg
             .map(|c| c.led_count.clamp(1, header.max_led_count.max(1)))
             .unwrap_or(header.default_led_count.max(1));
@@ -203,6 +224,11 @@ impl ApplyRequest {
             let scaled = base_color.scale_gamma(self.brightness);
             (true, scaled, led_count, order)
         }
+    }
+
+    /// Resolve the effective output RGB for a given header using zone index 0.
+    pub fn effective_header_rgb(&self, header: &HeaderInfo) -> (bool, Rgb, u16, ChannelOrder) {
+        self.effective_header_rgb_at(header, 0)
     }
 }
 
@@ -250,6 +276,8 @@ mod tests {
                     channel_order: ChannelOrder::Brg,
                 },
             ],
+            zone_colors: Vec::new(),
+            smooth_rgb_scaling: false,
         };
 
         let (en1, col1, cnt1, ord1) = req.effective_header_rgb(&argb);

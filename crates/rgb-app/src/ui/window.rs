@@ -3,22 +3,23 @@ use crate::ui::theme::{apply_titlebar_theme, Theme};
 use core::mem::{size_of, zeroed};
 use core::ptr::{null, null_mut};
 use rgb_core::{
-    AppConfig, ChannelOrder, Controller, ControllerInfo, DetectedController, HardwareMode,
-    HeaderConfig, HeaderKind, Hsv, Rgb, ThemePreference, CUSTOM_COLOR_SLOTS, PRESET_SWATCHES,
+    evaluate_effect_frame, evaluate_music_palette_frame, mode_uses_software_engine, AppConfig,
+    ChannelOrder, Controller, ControllerInfo, DetectedController, HardwareMode, HeaderConfig,
+    HeaderKind, Hsv, Rgb, ThemePreference, CUSTOM_COLOR_SLOTS, MAX_MODE_COLORS, PRESET_SWATCHES,
 };
 use rgb_drivers::{
     apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, GpuDeviceInfo,
     MockController,
 };
 use rgb_platform::{
-    compute_music_sync_frame, detect_conflicts, install_windows_app, installed_exe_path,
-    is_startup_enabled, promote_tray_icon_if_unset, read_motherboard_info, set_startup_enabled,
-    ConflictReport, WasapiLoopback, APP_USER_MODEL_ID,
+    detect_conflicts, install_windows_app, installed_exe_path, is_startup_enabled,
+    place_tray_icon_in_overflow, read_motherboard_info, set_startup_enabled, ConflictReport,
+    WasapiLoopback, APP_USER_MODEL_ID,
 };
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -75,7 +76,7 @@ const APP_ICON_RES_ID: usize = 1;
 const TRAY_ICON_UID: u32 = 1;
 
 const BASE_WIDTH: i32 = 480;
-const BASE_HEIGHT: i32 = 656;
+const BASE_HEIGHT: i32 = 708;
 const ROW_HEIGHT_HEADER: i32 = 40;
 
 const TIMER_DEBOUNCE_PREVIEW: usize = 1;
@@ -103,13 +104,16 @@ const ID_HDR_ORDER_COMBO_BASE: i32 = 500;
 
 // Control IDs — Settings tab
 const ID_MODE_COMBO: i32 = 600;
-const ID_THEME_COMBO: i32 = 607;
 const ID_SET_BG_CHK: i32 = 601;
 const ID_SET_STARTUP_CHK: i32 = 602;
 const ID_SET_GPU_CHK: i32 = 603;
 const ID_SET_RESCAN_BTN: i32 = 604;
 const ID_SET_INSTALL_BTN: i32 = 605;
 const ID_SET_QUIT_BTN: i32 = 606;
+const ID_THEME_COMBO: i32 = 607;
+const ID_SET_TWO_COLOR_CHK: i32 = 608;
+const ID_SET_MODE_ADD_BTN: i32 = 609;
+const ID_SET_MODE_RESET_BTN: i32 = 610;
 
 // Tray popup menu command IDs
 const ID_TRAY_OPEN: usize = 9001;
@@ -146,9 +150,10 @@ struct WorkerJob {
 }
 
 #[derive(Clone)]
-struct MusicSyncSnapshot {
+struct EffectSnapshot {
     hwnd_raw: usize,
-    base_hsv: Hsv,
+    mode: HardwareMode,
+    palette: Vec<Rgb>,
     brightness: u8,
     headers: Vec<HeaderConfig>,
     controller: Option<DetectedController>,
@@ -157,16 +162,16 @@ struct MusicSyncSnapshot {
     use_mock: bool,
 }
 
-struct MusicSyncEngine {
+struct EffectEngine {
     running: Arc<AtomicBool>,
     level_pct: Arc<AtomicU8>,
-    snapshot: Arc<Mutex<MusicSyncSnapshot>>,
+    snapshot: Arc<Mutex<EffectSnapshot>>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
-impl MusicSyncEngine {
+impl EffectEngine {
     fn start(
-        initial: MusicSyncSnapshot,
+        initial: EffectSnapshot,
         worker_tx: mpsc::Sender<WorkerJob>,
         level_pct: Arc<AtomicU8>,
     ) -> Self {
@@ -179,86 +184,119 @@ impl MusicSyncEngine {
 
         let handle = thread::spawn(move || {
             let mut loopback: Option<WasapiLoopback> = None;
-            let mut last_sent: Option<(Rgb, u8)> = None;
+            let mut last_sent: Option<(Rgb, u8, Vec<Rgb>)> = None;
             let mut frame_idx: u64 = 0;
+            let started = Instant::now();
+            let mut beat_step: usize = 0;
+            let mut last_beat = Instant::now();
 
             while run_flag.load(Ordering::Relaxed) {
-                if loopback.is_none() {
-                    match WasapiLoopback::open_default() {
-                        Ok(dev) => loopback = Some(dev),
-                        Err(err) => {
-                            lvl_ref.store(0, Ordering::Relaxed);
-                            let store = LAST_WORKER_STATUS.get_or_init(|| Mutex::new(None));
-                            if let Ok(mut guard) = store.lock() {
-                                *guard = Some(format!("Music Sync waiting: {err}"));
-                            }
-                            if let Ok(snap) = snap_ref.lock() {
-                                unsafe {
-                                    PostMessageW(snap.hwnd_raw as HWND, WM_APPLY_RESULT, 1, 0);
-                                }
-                            }
-                            for _ in 0..10 {
-                                if !run_flag.load(Ordering::Relaxed) {
-                                    return;
-                                }
-                                thread::sleep(Duration::from_millis(50));
-                            }
-                            continue;
-                        }
-                    }
-                }
-
-                let energy = match loopback.as_mut().unwrap().poll_energy() {
-                    Ok(e) => e,
-                    Err(_) => {
-                        // Audio device changed/invalidated — reopen cleanly next iteration.
-                        loopback = None;
-                        thread::sleep(Duration::from_millis(120));
-                        continue;
-                    }
-                };
-
-                let meter = ((energy.level * 0.65 + energy.bass * 0.35).clamp(0.0, 1.0) * 100.0)
-                    .round() as u8;
-                lvl_ref.store(meter, Ordering::Relaxed);
-
                 let snap = match snap_ref.lock() {
                     Ok(g) => g.clone(),
                     Err(_) => break,
                 };
 
-                let (h, s, v, out_bri) = compute_music_sync_frame(
-                    snap.base_hsv.h,
-                    snap.base_hsv.s,
-                    snap.base_hsv.v,
-                    snap.brightness,
-                    energy,
-                );
-                let out_rgb = Hsv { h, s, v }.to_rgb();
+                let frame = if snap.mode == HardwareMode::MusicSync {
+                    if loopback.is_none() {
+                        match WasapiLoopback::open_default() {
+                            Ok(dev) => loopback = Some(dev),
+                            Err(err) => {
+                                lvl_ref.store(0, Ordering::Relaxed);
+                                let store = LAST_WORKER_STATUS.get_or_init(|| Mutex::new(None));
+                                if let Ok(mut guard) = store.lock() {
+                                    *guard = Some(format!("Music Sync waiting: {err}"));
+                                }
+                                unsafe {
+                                    PostMessageW(snap.hwnd_raw as HWND, WM_APPLY_RESULT, 1, 0);
+                                }
+                                for _ in 0..10 {
+                                    if !run_flag.load(Ordering::Relaxed) {
+                                        return;
+                                    }
+                                    thread::sleep(Duration::from_millis(50));
+                                }
+                                continue;
+                            }
+                        }
+                    }
+
+                    let energy = match loopback.as_mut().unwrap().poll_energy() {
+                        Ok(e) => e,
+                        Err(_) => {
+                            loopback = None;
+                            thread::sleep(Duration::from_millis(120));
+                            continue;
+                        }
+                    };
+
+                    let meter = ((energy.level * 0.65 + energy.bass * 0.35).clamp(0.0, 1.0)
+                        * 100.0)
+                        .round() as u8;
+                    lvl_ref.store(meter, Ordering::Relaxed);
+
+                    if energy.beat > 0.32 && last_beat.elapsed() >= Duration::from_millis(280) {
+                        beat_step = beat_step.wrapping_add(1);
+                        last_beat = Instant::now();
+                    }
+
+                    evaluate_music_palette_frame(
+                        &snap.palette,
+                        snap.brightness,
+                        energy.level,
+                        energy.bass,
+                        energy.beat,
+                        beat_step,
+                        11,
+                    )
+                } else {
+                    if loopback.is_some() {
+                        loopback = None;
+                        lvl_ref.store(0, Ordering::Relaxed);
+                    }
+                    evaluate_effect_frame(
+                        snap.mode,
+                        &snap.palette,
+                        started.elapsed().as_secs_f32(),
+                        snap.brightness,
+                        11,
+                    )
+                };
 
                 let changed = match last_sent {
                     None => true,
-                    Some((pr, pb)) => {
-                        pr.r.abs_diff(out_rgb.r) >= 2
-                            || pr.g.abs_diff(out_rgb.g) >= 2
-                            || pr.b.abs_diff(out_rgb.b) >= 2
-                            || pb.abs_diff(out_bri) >= 2
+                    Some((pr, pb, ref pz)) => {
+                        pr.r.abs_diff(frame.primary_color.r) >= 2
+                            || pr.g.abs_diff(frame.primary_color.g) >= 2
+                            || pr.b.abs_diff(frame.primary_color.b) >= 2
+                            || pb.abs_diff(frame.brightness) >= 2
+                            || pz.len() != frame.zone_colors.len()
+                            || pz.iter().zip(frame.zone_colors.iter()).any(|(a, b)| {
+                                a.r.abs_diff(b.r) >= 2
+                                    || a.g.abs_diff(b.g) >= 2
+                                    || a.b.abs_diff(b.b) >= 2
+                            })
                     }
                 };
 
                 if changed {
-                    last_sent = Some((out_rgb, out_bri));
-                    // Throttle GPU I2C to every 2nd music frame (~10 Hz) while motherboard runs ~20 Hz.
+                    last_sent = Some((
+                        frame.primary_color,
+                        frame.brightness,
+                        frame.zone_colors.clone(),
+                    ));
+                    // Throttle GPU I2C to every 2nd animated frame (~10 Hz) while board runs ~20 Hz.
                     let send_gpu_this_frame = snap.sync_gpu && (frame_idx % 2 == 0);
                     frame_idx = frame_idx.wrapping_add(1);
 
                     let req = rgb_core::ApplyRequest {
                         power_on: true,
-                        color: out_rgb,
-                        brightness: out_bri,
-                        mode: HardwareMode::MusicSync,
+                        color: frame.primary_color,
+                        brightness: frame.brightness,
+                        mode: HardwareMode::Static,
                         save_to_flash: false,
                         headers: snap.headers,
+                        zone_colors: frame.zone_colors,
+                        smooth_rgb_scaling: true,
                     };
                     let _ = worker_tx.send(WorkerJob {
                         hwnd_raw: snap.hwnd_raw,
@@ -284,7 +322,7 @@ impl MusicSyncEngine {
         }
     }
 
-    fn update_snapshot(&self, snap: MusicSyncSnapshot) {
+    fn update_snapshot(&self, snap: EffectSnapshot) {
         if let Ok(mut guard) = self.snapshot.lock() {
             *guard = snap;
         }
@@ -324,6 +362,7 @@ struct AppState {
 
     config: AppConfig,
     hsv: Hsv,
+    active_color_slot: u8,
     updating_color_inputs: bool,
     updating_header_names: bool,
 
@@ -346,10 +385,12 @@ struct AppState {
     force_quit: bool,
 
     audio_level_pct: Arc<AtomicU8>,
-    music_engine: Option<MusicSyncEngine>,
+    effect_engine: Option<EffectEngine>,
 
     // Layout rects (physical px)
     tab_rects: [RECT; 3],
+    slot1_pill_rect: RECT,
+    slot2_pill_rect: RECT,
     sv_rect: RECT,
     hue_rect: RECT,
     preview_swatch_rect: RECT,
@@ -360,11 +401,14 @@ struct AppState {
     status_bar_rect: RECT,
     conflict_rect: RECT,
 
-    // Settings card rects
+    // Settings card rects & custom color rects
     set_card_appear_rect: RECT,
     set_card_bg_rect: RECT,
     set_card_gpu_rect: RECT,
     set_card_app_rect: RECT,
+    set_c1_rect: RECT,
+    set_c2_rect: RECT,
+    set_mode_swatch_rects: [RECT; MAX_MODE_COLORS],
 
     // Lighting child controls
     hex_edit: HWND,
@@ -383,6 +427,9 @@ struct AppState {
 
     // Settings child controls
     mode_combo: HWND,
+    set_two_color_chk: HWND,
+    set_mode_add_btn: HWND,
+    set_mode_reset_btn: HWND,
     theme_combo: HWND,
     set_bg_chk: HWND,
     set_startup_chk: HWND,
@@ -537,6 +584,7 @@ impl AppState {
             app_icon_large: null_mut(),
             config,
             hsv,
+            active_color_slot: 0,
             updating_color_inputs: false,
             updating_header_names: false,
             use_mock,
@@ -556,8 +604,10 @@ impl AppState {
             tray_notice_shown: false,
             force_quit: false,
             audio_level_pct: Arc::new(AtomicU8::new(0)),
-            music_engine: None,
+            effect_engine: None,
             tab_rects: [zero_rect(); 3],
+            slot1_pill_rect: zero_rect(),
+            slot2_pill_rect: zero_rect(),
             sv_rect: zero_rect(),
             hue_rect: zero_rect(),
             preview_swatch_rect: zero_rect(),
@@ -571,6 +621,9 @@ impl AppState {
             set_card_bg_rect: zero_rect(),
             set_card_gpu_rect: zero_rect(),
             set_card_app_rect: zero_rect(),
+            set_c1_rect: zero_rect(),
+            set_c2_rect: zero_rect(),
+            set_mode_swatch_rects: [zero_rect(); MAX_MODE_COLORS],
             hex_edit: null_mut(),
             r_edit: null_mut(),
             g_edit: null_mut(),
@@ -583,6 +636,9 @@ impl AppState {
             hdr_reset_names_btn: null_mut(),
             header_rows: Vec::new(),
             mode_combo: null_mut(),
+            set_two_color_chk: null_mut(),
+            set_mode_add_btn: null_mut(),
+            set_mode_reset_btn: null_mut(),
             theme_combo: null_mut(),
             set_bg_chk: null_mut(),
             set_startup_chk: null_mut(),
@@ -676,6 +732,7 @@ impl AppState {
             self.update_tray_tooltip(hwnd);
             return;
         }
+        place_tray_icon_in_overflow();
         unsafe {
             let mut nid: NOTIFYICONDATAW = zeroed();
             nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -691,7 +748,7 @@ impl AppState {
             write_tray_tip(&mut nid.szTip, &self.tray_tooltip_text());
             if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
                 self.tray_installed = true;
-                promote_tray_icon_if_unset();
+                place_tray_icon_in_overflow();
             }
         }
     }
@@ -746,23 +803,74 @@ impl AppState {
         self.tray_installed = false;
     }
 
+    fn editing_color(&self) -> Rgb {
+        if self.config.two_color_mode && self.active_color_slot == 1 {
+            self.config.secondary_color
+        } else {
+            self.config.color
+        }
+    }
+
+    fn set_editing_color(&mut self, c: Rgb) {
+        let idx = if self.config.two_color_mode && self.active_color_slot == 1 {
+            self.config.secondary_color = c;
+            1usize
+        } else {
+            self.config.color = c;
+            0usize
+        };
+        if self.config.mode == HardwareMode::Static
+            && self.config.has_custom_mode_colors(HardwareMode::Static)
+        {
+            let mut pal = self.config.colors_for_mode(HardwareMode::Static);
+            if idx < pal.len() {
+                pal[idx] = c;
+                self.config.set_mode_colors(HardwareMode::Static, pal);
+            }
+        }
+    }
+
+    fn select_color_slot(&mut self, hwnd: HWND, slot: u8) {
+        self.active_color_slot = if self.config.two_color_mode && slot == 1 {
+            1
+        } else {
+            0
+        };
+        self.hsv = self.editing_color().to_hsv();
+        self.sync_color_inputs(null_mut());
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
     fn tray_tooltip_text(&self) -> String {
         if self.config.power_on {
-            format!(
-                "Minimal RGB — {} ({}% · {})",
-                self.config.color.to_hex(),
-                self.config.brightness,
-                self.config.mode.display_name()
-            )
+            if self.config.two_color_mode {
+                format!(
+                    "Minimal RGB — {} + {} ({}% · {})",
+                    self.config.color.to_hex(),
+                    self.config.secondary_color.to_hex(),
+                    self.config.brightness,
+                    self.config.mode.display_name()
+                )
+            } else {
+                format!(
+                    "Minimal RGB — {} ({}% · {})",
+                    self.config.color.to_hex(),
+                    self.config.brightness,
+                    self.config.mode.display_name()
+                )
+            }
         } else {
             "Minimal RGB — Off".to_string()
         }
     }
 
-    fn build_music_snapshot(&self, hwnd: HWND) -> MusicSyncSnapshot {
-        MusicSyncSnapshot {
+    fn build_effect_snapshot(&self, hwnd: HWND) -> EffectSnapshot {
+        EffectSnapshot {
             hwnd_raw: hwnd as usize,
-            base_hsv: self.hsv,
+            mode: self.config.mode,
+            palette: self.config.active_mode_colors(),
             brightness: self.config.brightness,
             headers: self.config.headers.clone(),
             controller: self.controller.clone(),
@@ -772,24 +880,40 @@ impl AppState {
         }
     }
 
-    fn sync_music_engine(&mut self, hwnd: HWND) {
-        let should_run = self.config.power_on && self.config.mode == HardwareMode::MusicSync;
+    fn needs_effect_engine(&self) -> bool {
+        self.config.power_on
+            && mode_uses_software_engine(self.config.mode, self.config.active_mode_colors().len())
+    }
+
+    fn sync_effect_engine(&mut self, hwnd: HWND) {
+        let should_run = self.needs_effect_engine();
         if should_run {
-            let snap = self.build_music_snapshot(hwnd);
-            if let Some(ref engine) = self.music_engine {
+            let snap = self.build_effect_snapshot(hwnd);
+            let is_music = snap.mode == HardwareMode::MusicSync;
+            let mode_name = snap.mode.display_name();
+            let color_count = snap.palette.len();
+            if let Some(ref engine) = self.effect_engine {
                 engine.update_snapshot(snap);
             } else if let Some(ref tx) = self.worker_tx {
                 let engine =
-                    MusicSyncEngine::start(snap, tx.clone(), Arc::clone(&self.audio_level_pct));
-                self.music_engine = Some(engine);
-                self.status_is_error = false;
-                self.status_line = "Music Sync listening to system audio".into();
-                unsafe {
+                    EffectEngine::start(snap, tx.clone(), Arc::clone(&self.audio_level_pct));
+                self.effect_engine = Some(engine);
+            }
+            self.status_is_error = false;
+            self.status_line = if is_music {
+                format!("Music Sync active · {color_count} custom color(s)")
+            } else {
+                format!("{mode_name} active · {color_count} custom color(s)")
+            };
+            unsafe {
+                if is_music {
                     SetTimer(hwnd, TIMER_AUDIO_METER, AUDIO_METER_MS, None);
+                } else {
+                    KillTimer(hwnd, TIMER_AUDIO_METER);
                 }
             }
         } else {
-            if let Some(engine) = self.music_engine.take() {
+            if let Some(engine) = self.effect_engine.take() {
                 engine.stop();
             }
             unsafe {
@@ -798,8 +922,8 @@ impl AppState {
         }
     }
 
-    fn stop_music_engine(&mut self, hwnd: HWND) {
-        if let Some(engine) = self.music_engine.take() {
+    fn stop_effect_engine(&mut self, hwnd: HWND) {
+        if let Some(engine) = self.effect_engine.take() {
             engine.stop();
         }
         unsafe {
@@ -808,8 +932,8 @@ impl AppState {
     }
 
     fn schedule_live_preview(&mut self, hwnd: HWND) {
-        if self.config.power_on && self.config.mode == HardwareMode::MusicSync {
-            self.sync_music_engine(hwnd);
+        if self.needs_effect_engine() {
+            self.sync_effect_engine(hwnd);
             return;
         }
         unsafe {
@@ -818,8 +942,24 @@ impl AppState {
     }
 
     fn send_apply(&mut self, hwnd: HWND, save_to_flash: bool) {
-        self.sync_music_engine(hwnd);
-        if self.config.power_on && self.config.mode == HardwareMode::MusicSync && !save_to_flash {
+        self.sync_effect_engine(hwnd);
+        if self.needs_effect_engine() && !save_to_flash {
+            self.update_tray_tooltip(hwnd);
+            return;
+        }
+        if self.needs_effect_engine() && save_to_flash {
+            // Software-driven custom-palette modes persist cleanly to config.toml and continue
+            // animating smoothly without overwriting the MCU with a factory rainbow.
+            self.save_config_silent();
+            self.status_is_error = false;
+            self.status_line = format!(
+                "{} saved · {} custom color(s)",
+                self.config.mode.display_name(),
+                self.config.active_mode_colors().len()
+            );
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+            }
             self.update_tray_tooltip(hwnd);
             return;
         }
@@ -844,21 +984,22 @@ impl AppState {
 
     fn sync_color_inputs(&mut self, skip_ctrl: HWND) {
         self.updating_color_inputs = true;
+        let col = self.editing_color();
         unsafe {
             if !self.hex_edit.is_null() && self.hex_edit != skip_ctrl {
-                let w = to_wide(&self.config.color.to_hex());
+                let w = to_wide(&col.to_hex());
                 SetWindowTextW(self.hex_edit, w.as_ptr());
             }
             if !self.r_edit.is_null() && self.r_edit != skip_ctrl {
-                let w = to_wide(&self.config.color.r.to_string());
+                let w = to_wide(&col.r.to_string());
                 SetWindowTextW(self.r_edit, w.as_ptr());
             }
             if !self.g_edit.is_null() && self.g_edit != skip_ctrl {
-                let w = to_wide(&self.config.color.g.to_string());
+                let w = to_wide(&col.g.to_string());
                 SetWindowTextW(self.g_edit, w.as_ptr());
             }
             if !self.b_edit.is_null() && self.b_edit != skip_ctrl {
-                let w = to_wide(&self.config.color.b.to_string());
+                let w = to_wide(&col.b.to_string());
                 SetWindowTextW(self.b_edit, w.as_ptr());
             }
         }
@@ -931,6 +1072,9 @@ impl AppState {
 
             for h in [
                 self.mode_combo,
+                self.set_two_color_chk,
+                self.set_mode_add_btn,
+                self.set_mode_reset_btn,
                 self.theme_combo,
                 self.set_bg_chk,
                 self.set_startup_chk,
@@ -982,7 +1126,33 @@ impl AppState {
         // ==================== TAB 1: LIGHTING ====================
         let mut y = content_y;
 
-        let sv_h = self.s(196);
+        if self.config.two_color_mode {
+            let pill_h = self.s(28);
+            let pill_gap = self.s(8);
+            let pill_w = (inner_w - pill_gap) / 2;
+            self.slot1_pill_rect = RECT {
+                left: pad,
+                top: y,
+                right: pad + pill_w,
+                bottom: y + pill_h,
+            };
+            self.slot2_pill_rect = RECT {
+                left: pad + pill_w + pill_gap,
+                top: y,
+                right: pad + inner_w,
+                bottom: y + pill_h,
+            };
+            y += pill_h + self.s(8);
+        } else {
+            self.slot1_pill_rect = zero_rect();
+            self.slot2_pill_rect = zero_rect();
+        }
+
+        let sv_h = if self.config.two_color_mode {
+            self.s(196)
+        } else {
+            self.s(226)
+        };
         self.sv_rect = RECT {
             left: pad,
             top: y,
@@ -1208,24 +1378,81 @@ impl AppState {
         // ==================== TAB 3: SETTINGS ====================
         let mut sy = content_y;
 
-        // Card 1: Lighting Mode & Appearance (Light/Dark Mode + Music Sync!)
-        let card0_h = self.s(104);
+        // Card 1: Lighting Mode & Colors (Mode selector + 2-color toggle + Per-mode palette + Theme)
+        let card0_h = self.s(188);
         self.set_card_appear_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
             bottom: sy + card0_h,
         };
-        let combo_x = pad + self.s(126);
-        let combo_w = inner_w - self.s(140);
+        let combo_x = pad + self.s(120);
+        let combo_w = inner_w - self.s(134);
         unsafe {
-            MoveWindow(self.mode_combo, combo_x, sy + self.s(34), combo_w, self.s(220), 1);
-            MoveWindow(self.theme_combo, combo_x, sy + self.s(68), combo_w, self.s(140), 1);
+            MoveWindow(self.mode_combo, combo_x, sy + self.s(32), combo_w, self.s(220), 1);
         }
-        sy += card0_h + self.s(10);
+
+        // Row 2: [x] Use 2 colors   [● Color 1] [● Color 2]
+        let two_row_y = sy + self.s(64);
+        let c_pill_w = self.s(86);
+        let c_pill_h = self.s(24);
+        let c_pill_gap = self.s(6);
+        let c2_left = pad + inner_w - self.s(14) - c_pill_w;
+        let c1_left = c2_left - c_pill_gap - c_pill_w;
+        self.set_c1_rect = RECT {
+            left: c1_left,
+            top: two_row_y,
+            right: c1_left + c_pill_w,
+            bottom: two_row_y + c_pill_h,
+        };
+        self.set_c2_rect = RECT {
+            left: c2_left,
+            top: two_row_y,
+            right: c2_left + c_pill_w,
+            bottom: two_row_y + c_pill_h,
+        };
+        unsafe {
+            MoveWindow(
+                self.set_two_color_chk,
+                pad + self.s(14),
+                two_row_y,
+                (c1_left - (pad + self.s(18))).max(self.s(120)),
+                c_pill_h,
+                1,
+            );
+        }
+
+        // Row 3: Mode Colors: [sw0][sw1][sw2][sw3][sw4][sw5]  [+ Add] [Reset]
+        let pal_y = sy + self.s(96);
+        let pal_sw_sz = self.s(24);
+        let pal_sw_gap = self.s(6);
+        let pal_start_x = pad + self.s(106);
+        for i in 0..MAX_MODE_COLORS {
+            let left = pal_start_x + i as i32 * (pal_sw_sz + pal_sw_gap);
+            self.set_mode_swatch_rects[i] = RECT {
+                left,
+                top: pal_y,
+                right: left + pal_sw_sz,
+                bottom: pal_y + pal_sw_sz,
+            };
+        }
+        let reset_w = self.s(54);
+        let add_w = self.s(54);
+        let reset_x = pad + inner_w - self.s(14) - reset_w;
+        let add_x = reset_x - self.s(6) - add_w;
+        unsafe {
+            MoveWindow(self.set_mode_add_btn, add_x, pal_y, add_w, pal_sw_sz, 1);
+            MoveWindow(self.set_mode_reset_btn, reset_x, pal_y, reset_w, pal_sw_sz, 1);
+        }
+
+        // Row 5: App Theme dropdown
+        unsafe {
+            MoveWindow(self.theme_combo, combo_x, sy + self.s(150), combo_w, self.s(140), 1);
+        }
+        sy += card0_h + self.s(8);
 
         // Card 2: System Tray & Startup
-        let card1_h = self.s(92);
+        let card1_h = self.s(86);
         self.set_card_bg_rect = RECT {
             left: pad,
             top: sy,
@@ -1236,7 +1463,7 @@ impl AppState {
             MoveWindow(
                 self.set_bg_chk,
                 pad + self.s(14),
-                sy + self.s(32),
+                sy + self.s(30),
                 inner_w - self.s(28),
                 self.s(24),
                 1,
@@ -1244,16 +1471,16 @@ impl AppState {
             MoveWindow(
                 self.set_startup_chk,
                 pad + self.s(14),
-                sy + self.s(58),
+                sy + self.s(56),
                 inner_w - self.s(28),
                 self.s(24),
                 1,
             );
         }
-        sy += card1_h + self.s(10);
+        sy += card1_h + self.s(8);
 
         // Card 3: GPU RGB Sync
-        let card2_h = self.s(90);
+        let card2_h = self.s(82);
         self.set_card_gpu_rect = RECT {
             left: pad,
             top: sy,
@@ -1265,7 +1492,7 @@ impl AppState {
             MoveWindow(
                 self.set_gpu_chk,
                 pad + self.s(14),
-                sy + self.s(32),
+                sy + self.s(30),
                 inner_w - rescan_w - self.s(36),
                 self.s(24),
                 1,
@@ -1273,16 +1500,16 @@ impl AppState {
             MoveWindow(
                 self.set_rescan_btn,
                 pad + inner_w - rescan_w - self.s(12),
-                sy + self.s(30),
+                sy + self.s(28),
                 rescan_w,
                 self.s(26),
                 1,
             );
         }
-        sy += card2_h + self.s(10);
+        sy += card2_h + self.s(8);
 
         // Card 4: App Integration & Hardware Info
-        let card3_h = self.s(148);
+        let card3_h = self.s(138);
         self.set_card_app_rect = RECT {
             left: pad,
             top: sy,
@@ -1294,13 +1521,13 @@ impl AppState {
             MoveWindow(
                 self.set_install_btn,
                 pad + inner_w - inst_w - self.s(12),
-                sy + self.s(30),
+                sy + self.s(28),
                 inst_w,
-                self.s(28),
+                self.s(26),
                 1,
             );
         }
-        sy += card3_h + self.s(10);
+        sy += card3_h + self.s(8);
 
         // Quit button bottom-right
         let quit_w = self.s(148);
@@ -1308,9 +1535,9 @@ impl AppState {
             MoveWindow(
                 self.set_quit_btn,
                 pad + inner_w - quit_w,
-                sy.min(self.s(BASE_HEIGHT) - self.s(42)),
+                sy.min(self.s(BASE_HEIGHT) - self.s(38)),
                 quit_w,
-                self.s(30),
+                self.s(28),
                 1,
             );
         }
@@ -1355,6 +1582,9 @@ impl AppState {
             self.hdr_reset_btn,
             self.hdr_reset_names_btn,
             self.mode_combo,
+            self.set_two_color_chk,
+            self.set_mode_add_btn,
+            self.set_mode_reset_btn,
             self.theme_combo,
             self.set_bg_chk,
             self.set_startup_chk,
@@ -1407,7 +1637,8 @@ impl AppState {
         let cy = (y - self.sv_rect.top).clamp(0, h);
         self.hsv.s = cx as f32 / w as f32;
         self.hsv.v = 1.0 - (cy as f32 / h as f32);
-        self.config.color = self.hsv.to_rgb();
+        let rgb = self.hsv.to_rgb();
+        self.set_editing_color(rgb);
         self.config.power_on = true;
         self.sync_color_inputs(null_mut());
         self.sync_power_button();
@@ -1421,7 +1652,8 @@ impl AppState {
         let w = (self.hue_rect.right - self.hue_rect.left - 1).max(1);
         let cx = (x - self.hue_rect.left).clamp(0, w);
         self.hsv.h = (cx as f32 / w as f32) * 359.9;
-        self.config.color = self.hsv.to_rgb();
+        let rgb = self.hsv.to_rgb();
+        self.set_editing_color(rgb);
         self.config.power_on = true;
         self.sync_color_inputs(null_mut());
         self.sync_power_button();
@@ -1432,7 +1664,7 @@ impl AppState {
     }
 
     fn set_color_and_apply_now(&mut self, hwnd: HWND, c: Rgb, skip_ctrl: HWND) {
-        self.config.color = c;
+        self.set_editing_color(c);
         self.hsv = c.to_hsv();
         self.config.power_on = true;
         self.sync_color_inputs(skip_ctrl);
@@ -1444,7 +1676,7 @@ impl AppState {
     }
 
     fn save_current_to_next_custom_slot(&mut self, hwnd: HWND) {
-        let c = self.config.color;
+        let c = self.editing_color();
         if let Some(empty_idx) = self.config.custom_colors.iter().position(|s| s.is_none()) {
             self.config.custom_colors[empty_idx] = Some(c);
         } else {
@@ -1481,8 +1713,8 @@ impl AppState {
         } else {
             "Hardware re-scanned · GPU ready".into()
         };
-        if self.music_engine.is_some() {
-            self.sync_music_engine(hwnd);
+        if self.effect_engine.is_some() {
+            self.sync_effect_engine(hwnd);
         }
         unsafe {
             InvalidateRect(hwnd, null(), 0);
@@ -1662,6 +1894,61 @@ impl AppState {
     }
 
     unsafe fn paint_lighting_tab(&mut self, hdc: HDC) {
+        let active_col = self.editing_color();
+
+        // Optional 2-color slot selector bar when Use 2 Colors is enabled in Settings
+        if self.config.two_color_mode {
+            for (slot_idx, rect, label, col) in [
+                (0u8, &self.slot1_pill_rect, "Color 1", self.config.color),
+                (1u8, &self.slot2_pill_rect, "Color 2", self.config.secondary_color),
+            ] {
+                let selected = self.active_color_slot == slot_idx;
+                let fill = if selected {
+                    self.theme.surface_alt
+                } else {
+                    self.theme.surface
+                };
+                let border = if selected {
+                    self.theme.accent
+                } else {
+                    self.theme.border
+                };
+                draw_rounded_box(hdc, rect, self.s(7), fill, border);
+
+                let dot_sz = self.s(14);
+                let dot_rc = RECT {
+                    left: rect.left + self.s(8),
+                    top: rect.top + (rect.bottom - rect.top - dot_sz) / 2,
+                    right: rect.left + self.s(8) + dot_sz,
+                    bottom: rect.top + (rect.bottom - rect.top - dot_sz) / 2 + dot_sz,
+                };
+                draw_rounded_box(hdc, &dot_rc, self.s(4), rgb_to_colorref(col), self.theme.border);
+
+                let txt_rc = RECT {
+                    left: dot_rc.right + self.s(7),
+                    top: rect.top,
+                    right: rect.right - self.s(8),
+                    bottom: rect.bottom,
+                };
+                draw_text(
+                    hdc,
+                    if selected {
+                        self.font_bold
+                    } else {
+                        self.font_regular
+                    },
+                    if selected {
+                        self.theme.text
+                    } else {
+                        self.theme.muted
+                    },
+                    &format!("{label}  {}", col.to_hex()),
+                    &txt_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            }
+        }
+
         let sv_w = (self.sv_rect.right - self.sv_rect.left).max(1);
         let sv_h = (self.sv_rect.bottom - self.sv_rect.top).max(1);
         let hue_w = (self.hue_rect.right - self.hue_rect.left).max(1);
@@ -1684,7 +1971,7 @@ impl AppState {
             .clamp(self.sv_rect.left, self.sv_rect.right - 1);
         let dot_y = (self.sv_rect.top + ((1.0 - self.hsv.v) * (sv_h - 1) as f32).round() as i32)
             .clamp(self.sv_rect.top, self.sv_rect.bottom - 1);
-        draw_clipped_picker_dot(hdc, dot_x, dot_y, self.s(7), self.config.color);
+        draw_clipped_picker_dot(hdc, dot_x, dot_y, self.s(7), active_col);
         RestoreDC(hdc, saved_sv);
         draw_frame(hdc, &self.sv_rect, self.theme.border);
 
@@ -1714,7 +2001,7 @@ impl AppState {
 
         // Preview swatch
         let preview_col = if self.config.power_on {
-            rgb_to_colorref(self.config.color)
+            rgb_to_colorref(active_col)
         } else {
             self.theme.surface
         };
@@ -1779,7 +2066,7 @@ impl AppState {
         );
         for (i, &(_name, c)) in PRESET_SWATCHES.iter().enumerate() {
             let r = self.preset_rects[i];
-            let active = self.config.color == c && self.config.power_on;
+            let active = active_col == c && self.config.power_on;
             let border = if active {
                 self.theme.accent
             } else {
@@ -1815,7 +2102,7 @@ impl AppState {
         for (i, slot) in self.config.custom_colors.iter().enumerate() {
             let r = self.custom_rects[i];
             if let Some(c) = *slot {
-                let active = self.config.color == c && self.config.power_on;
+                let active = active_col == c && self.config.power_on;
                 let border = if active {
                     self.theme.accent
                 } else {
@@ -1933,20 +2220,38 @@ impl AppState {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         } else {
+            let mode_cols = self.config.active_mode_colors();
+            let dot_sz = self.s(11);
+            let dot_gap = self.s(4);
+            let dots_w = if mode_cols.is_empty() {
+                0
+            } else {
+                mode_cols.len() as i32 * (dot_sz + dot_gap) + self.s(6)
+            };
+            let dots_start = self.mode_pill_rect.right - dots_w - self.s(6);
+            for (idx, &mc) in mode_cols.iter().enumerate() {
+                let dx = dots_start + idx as i32 * (dot_sz + dot_gap);
+                let dy = self.mode_pill_rect.top
+                    + (self.mode_pill_rect.bottom - self.mode_pill_rect.top - dot_sz) / 2;
+                let drc = RECT {
+                    left: dx,
+                    top: dy,
+                    right: dx + dot_sz,
+                    bottom: dy + dot_sz,
+                };
+                draw_rounded_box(hdc, &drc, self.s(3), rgb_to_colorref(mc), self.theme.border);
+            }
             let txt_rc = RECT {
                 left: self.mode_pill_rect.left + self.s(10),
                 top: self.mode_pill_rect.top,
-                right: self.mode_pill_rect.right - self.s(10),
+                right: dots_start - self.s(6),
                 bottom: self.mode_pill_rect.bottom,
             };
             draw_text(
                 hdc,
                 self.font_small,
                 self.theme.muted,
-                &format!(
-                    "Mode: {}  ·  Change in Settings",
-                    self.config.mode.display_name()
-                ),
+                &format!("Mode: {}  ·  Edit in Settings", self.config.mode.display_name()),
                 &txt_rc,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
@@ -2047,22 +2352,22 @@ impl AppState {
     }
 
     unsafe fn paint_settings_tab(&self, hdc: HDC) {
-        // Card 1: Lighting Mode & Appearance
+        // Card 1: Lighting Mode & Colors
         draw_card(
             hdc,
             &self.set_card_appear_rect,
-            "Lighting Mode & Appearance",
+            "Lighting Mode & Colors",
             self.font_bold,
             &self.theme,
             self.s(10),
         );
         let lbl_x = self.set_card_appear_rect.left + self.s(14);
-        let lbl_r = self.set_card_appear_rect.left + self.s(118);
+        let lbl_r = self.set_card_appear_rect.left + self.s(114);
         let mode_lbl = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(34),
+            top: self.set_card_appear_rect.top + self.s(32),
             right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(58),
+            bottom: self.set_card_appear_rect.top + self.s(56),
         };
         draw_text(
             hdc,
@@ -2072,11 +2377,113 @@ impl AppState {
             &mode_lbl,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
+
+        // Color 1 & Color 2 quick picker pills right inside Settings
+        for (rect, label, col, highlighted) in [
+            (&self.set_c1_rect, "Color 1", self.config.color, true),
+            (
+                &self.set_c2_rect,
+                "Color 2",
+                self.config.secondary_color,
+                self.config.two_color_mode,
+            ),
+        ] {
+            draw_rounded_box(
+                hdc,
+                rect,
+                self.s(6),
+                self.theme.surface_alt,
+                if highlighted {
+                    self.theme.accent
+                } else {
+                    self.theme.border
+                },
+            );
+            let sq = self.s(14);
+            let sq_rc = RECT {
+                left: rect.left + self.s(6),
+                top: rect.top + (rect.bottom - rect.top - sq) / 2,
+                right: rect.left + self.s(6) + sq,
+                bottom: rect.top + (rect.bottom - rect.top - sq) / 2 + sq,
+            };
+            draw_rounded_box(hdc, &sq_rc, self.s(4), rgb_to_colorref(col), self.theme.border);
+            let trc = RECT {
+                left: sq_rc.right + self.s(5),
+                top: rect.top,
+                right: rect.right - self.s(4),
+                bottom: rect.bottom,
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                if highlighted {
+                    self.theme.text
+                } else {
+                    self.theme.muted
+                },
+                label,
+                &trc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+
+        // Row 3: Mode Colors palette swatches for the currently selected Lighting Mode
+        let pal_lbl = RECT {
+            left: lbl_x,
+            top: self.set_card_appear_rect.top + self.s(96),
+            right: self.set_card_appear_rect.left + self.s(102),
+            bottom: self.set_card_appear_rect.top + self.s(120),
+        };
+        draw_text(
+            hdc,
+            self.font_regular,
+            self.theme.text,
+            "Mode Colors",
+            &pal_lbl,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        let active_palette = self.config.active_mode_colors();
+        for i in 0..MAX_MODE_COLORS {
+            let r = self.set_mode_swatch_rects[i];
+            if let Some(&c) = active_palette.get(i) {
+                draw_rounded_box(hdc, &r, self.s(6), rgb_to_colorref(c), self.theme.accent);
+            } else {
+                draw_rounded_box(hdc, &r, self.s(6), self.theme.surface_alt, self.theme.border);
+                draw_text(
+                    hdc,
+                    self.font_small,
+                    self.theme.muted,
+                    "+",
+                    &r,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+            }
+        }
+
+        let pal_hint_rc = RECT {
+            left: lbl_x,
+            top: self.set_card_appear_rect.top + self.s(124),
+            right: self.set_card_appear_rect.right - self.s(14),
+            bottom: self.set_card_appear_rect.top + self.s(142),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            &format!(
+                "{} colors · Click swatch to pick · Right-click to remove",
+                self.config.mode.display_name()
+            ),
+            &pal_hint_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
         let theme_lbl = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(68),
+            top: self.set_card_appear_rect.top + self.s(150),
             right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(92),
+            bottom: self.set_card_appear_rect.top + self.s(174),
         };
         draw_text(
             hdc,
@@ -2112,9 +2519,9 @@ impl AppState {
         };
         let gpu_rc = RECT {
             left: self.set_card_gpu_rect.left + self.s(14),
-            top: self.set_card_gpu_rect.top + self.s(60),
+            top: self.set_card_gpu_rect.top + self.s(56),
             right: self.set_card_gpu_rect.right - self.s(14),
-            bottom: self.set_card_gpu_rect.bottom - self.s(8),
+            bottom: self.set_card_gpu_rect.bottom - self.s(6),
         };
         draw_text(
             hdc,
@@ -2140,9 +2547,9 @@ impl AppState {
         );
         let inst_rc = RECT {
             left: self.set_card_app_rect.left + self.s(14),
-            top: self.set_card_app_rect.top + self.s(30),
+            top: self.set_card_app_rect.top + self.s(28),
             right: self.set_card_app_rect.right - self.s(180),
-            bottom: self.set_card_app_rect.top + self.s(58),
+            bottom: self.set_card_app_rect.top + self.s(54),
         };
         draw_text(
             hdc,
@@ -2175,7 +2582,7 @@ impl AppState {
             .unwrap_or_else(|| "Conflicts: None detected".into());
 
         for (i, line) in [board_line, ctrl_line, conflict_line].iter().enumerate() {
-            let y = self.set_card_app_rect.top + self.s(68) + i as i32 * self.s(23);
+            let y = self.set_card_app_rect.top + self.s(62) + i as i32 * self.s(22);
             let lrc = RECT {
                 left: self.set_card_app_rect.left + self.s(14),
                 top: y,
@@ -2332,8 +2739,8 @@ pub fn run_gui(use_mock: bool, start_minimized: bool) -> Result<(), String> {
             ShowWindow(hwnd, SW_HIDE);
         } else {
             ShowWindow(hwnd, SW_SHOW);
-            if st.config.power_on && st.config.mode == HardwareMode::MusicSync {
-                st.sync_music_engine(hwnd);
+            if st.needs_effect_engine() {
+                st.sync_effect_engine(hwnd);
             }
         }
 
@@ -2488,6 +2895,16 @@ unsafe extern "system" fn wnd_proc(
             }
 
             if st.active_tab == ActiveTab::Lighting {
+                if st.config.two_color_mode {
+                    if pt_in_rect(x, y, &st.slot1_pill_rect) {
+                        st.select_color_slot(hwnd, 0);
+                        return 0;
+                    }
+                    if pt_in_rect(x, y, &st.slot2_pill_rect) {
+                        st.select_color_slot(hwnd, 1);
+                        return 0;
+                    }
+                }
                 if pt_in_rect(x, y, &st.sv_rect) {
                     st.drag = DragTarget::SvBox;
                     SetCapture(hwnd);
@@ -2517,7 +2934,7 @@ unsafe extern "system" fn wnd_proc(
                         if let Some(c) = st.config.custom_colors[i] {
                             st.set_color_and_apply_now(hwnd, c, null_mut());
                         } else {
-                            st.config.custom_colors[i] = Some(st.config.color);
+                            st.config.custom_colors[i] = Some(st.editing_color());
                             st.save_config_silent();
                             InvalidateRect(hwnd, null(), 0);
                         }
@@ -2525,6 +2942,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             } else if st.active_tab == ActiveTab::Headers {
+                let cur_color = st.editing_color();
                 for row in &st.header_rows {
                     if pt_in_rect(x, y, &row.swatch_rect) {
                         if let Some(hcfg) = st
@@ -2533,10 +2951,84 @@ unsafe extern "system" fn wnd_proc(
                             .iter_mut()
                             .find(|c| c.id == row.header_id)
                         {
-                            hcfg.color_override = Some(st.config.color);
+                            hcfg.color_override = Some(cur_color);
                         }
                         InvalidateRect(hwnd, null(), 0);
                         st.send_apply(hwnd, false);
+                        return 0;
+                    }
+                }
+            } else if st.active_tab == ActiveTab::Settings {
+                if pt_in_rect(x, y, &st.set_c1_rect) {
+                    if let Some(picked) = pick_native_color(hwnd, st.config.color, &st.config) {
+                        st.config.color = picked;
+                        if st.active_color_slot == 0 || !st.config.two_color_mode {
+                            st.hsv = picked.to_hsv();
+                            st.sync_color_inputs(null_mut());
+                        }
+                        st.config.power_on = true;
+                        st.sync_power_button();
+                        st.save_config_silent();
+                        InvalidateRect(hwnd, null(), 0);
+                        st.send_apply(hwnd, false);
+                    }
+                    return 0;
+                }
+                if pt_in_rect(x, y, &st.set_c2_rect) {
+                    if let Some(picked) =
+                        pick_native_color(hwnd, st.config.secondary_color, &st.config)
+                    {
+                        st.config.secondary_color = picked;
+                        if !st.config.two_color_mode {
+                            st.config.two_color_mode = true;
+                            SendMessageW(st.set_two_color_chk, BM_SETCHECK, 1, 0);
+                            st.layout_controls(hwnd);
+                        }
+                        if st.active_color_slot == 1 {
+                            st.hsv = picked.to_hsv();
+                            st.sync_color_inputs(null_mut());
+                        }
+                        st.config.power_on = true;
+                        st.sync_power_button();
+                        st.save_config_silent();
+                        InvalidateRect(hwnd, null(), 0);
+                        st.send_apply(hwnd, false);
+                    }
+                    return 0;
+                }
+                for i in 0..MAX_MODE_COLORS {
+                    if pt_in_rect(x, y, &st.set_mode_swatch_rects[i]) {
+                        let mut pal = st.config.active_mode_colors();
+                        let initial = pal.get(i).copied().unwrap_or_else(|| {
+                            PRESET_SWATCHES[i % PRESET_SWATCHES.len()].1
+                        });
+                        if let Some(picked) = pick_native_color(hwnd, initial, &st.config) {
+                            if i < pal.len() {
+                                pal[i] = picked;
+                            } else if pal.len() < MAX_MODE_COLORS {
+                                pal.push(picked);
+                            }
+                            if st.config.mode == HardwareMode::Static {
+                                if i == 0 {
+                                    st.config.color = picked;
+                                } else if i == 1 {
+                                    st.config.secondary_color = picked;
+                                    if !st.config.two_color_mode {
+                                        st.config.two_color_mode = true;
+                                        SendMessageW(st.set_two_color_chk, BM_SETCHECK, 1, 0);
+                                        st.layout_controls(hwnd);
+                                    }
+                                }
+                                st.hsv = st.editing_color().to_hsv();
+                                st.sync_color_inputs(null_mut());
+                            }
+                            st.config.set_mode_colors(st.config.mode, pal);
+                            st.config.power_on = true;
+                            st.sync_power_button();
+                            st.save_config_silent();
+                            InvalidateRect(hwnd, null(), 0);
+                            st.send_apply(hwnd, false);
+                        }
                         return 0;
                     }
                 }
@@ -2550,10 +3042,11 @@ unsafe extern "system" fn wnd_proc(
             if st.active_tab == ActiveTab::Lighting {
                 for i in 0..CUSTOM_COLOR_SLOTS {
                     if pt_in_rect(x, y, &st.custom_rects[i]) {
-                        if st.config.custom_colors[i] == Some(st.config.color) {
+                        let cur = st.editing_color();
+                        if st.config.custom_colors[i] == Some(cur) {
                             st.config.custom_colors[i] = None;
                         } else {
-                            st.config.custom_colors[i] = Some(st.config.color);
+                            st.config.custom_colors[i] = Some(cur);
                         }
                         st.save_config_silent();
                         InvalidateRect(hwnd, null(), 0);
@@ -2573,6 +3066,20 @@ unsafe extern "system" fn wnd_proc(
                         }
                         InvalidateRect(hwnd, null(), 0);
                         st.send_apply(hwnd, false);
+                        return 0;
+                    }
+                }
+            } else if st.active_tab == ActiveTab::Settings {
+                for i in 0..MAX_MODE_COLORS {
+                    if pt_in_rect(x, y, &st.set_mode_swatch_rects[i]) {
+                        let mut pal = st.config.active_mode_colors();
+                        if i < pal.len() && pal.len() > 1 {
+                            pal.remove(i);
+                            st.config.set_mode_colors(st.config.mode, pal);
+                            st.save_config_silent();
+                            InvalidateRect(hwnd, null(), 0);
+                            st.send_apply(hwnd, false);
+                        }
                         return 0;
                     }
                 }
@@ -2633,7 +3140,7 @@ unsafe extern "system" fn wnd_proc(
         WM_DESTROY => {
             KillTimer(hwnd, TIMER_DEBOUNCE_PREVIEW);
             KillTimer(hwnd, TIMER_AUDIO_METER);
-            st.stop_music_engine(hwnd);
+            st.stop_effect_engine(hwnd);
             st.remove_tray_icon(hwnd);
             st.free_gdi_resources();
             if !st.app_icon_small.is_null() {
@@ -2923,6 +3430,57 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
     }
     SendMessageW(st.mode_combo, CB_SETCURSEL, selected_idx, 0);
 
+    st.set_two_color_chk = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide("Use 2 colors").as_ptr(),
+        WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+        0,
+        0,
+        150,
+        24,
+        hwnd,
+        ID_SET_TWO_COLOR_CHK as _,
+        hinst,
+        null(),
+    );
+    SendMessageW(
+        st.set_two_color_chk,
+        BM_SETCHECK,
+        if st.config.two_color_mode { 1 } else { 0 },
+        0,
+    );
+
+    st.set_mode_add_btn = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide("+ Add").as_ptr(),
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+        0,
+        0,
+        54,
+        24,
+        hwnd,
+        ID_SET_MODE_ADD_BTN as _,
+        hinst,
+        null(),
+    );
+
+    st.set_mode_reset_btn = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide("Reset").as_ptr(),
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+        0,
+        0,
+        54,
+        24,
+        hwnd,
+        ID_SET_MODE_RESET_BTN as _,
+        hinst,
+        null(),
+    );
+
     st.theme_combo = CreateWindowExW(
         0,
         to_wide("COMBOBOX").as_ptr(),
@@ -3128,6 +3686,39 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
                 st.send_apply(hwnd, false);
             }
         }
+        ID_SET_TWO_COLOR_CHK => {
+            let checked = SendMessageW(st.set_two_color_chk, BM_GETCHECK, 0, 0) != 0;
+            st.config.two_color_mode = checked;
+            if !checked {
+                st.active_color_slot = 0;
+                st.hsv = st.config.color.to_hsv();
+                st.sync_color_inputs(null_mut());
+            }
+            st.layout_controls(hwnd);
+            st.save_config_silent();
+            st.send_apply(hwnd, false);
+        }
+        ID_SET_MODE_ADD_BTN => {
+            let mut pal = st.config.active_mode_colors();
+            if pal.len() < MAX_MODE_COLORS {
+                let seed = PRESET_SWATCHES[pal.len() % PRESET_SWATCHES.len()].1;
+                if let Some(picked) = pick_native_color(hwnd, seed, &st.config) {
+                    pal.push(picked);
+                    st.config.set_mode_colors(st.config.mode, pal);
+                    st.config.power_on = true;
+                    st.sync_power_button();
+                    st.save_config_silent();
+                    InvalidateRect(hwnd, null(), 0);
+                    st.send_apply(hwnd, false);
+                }
+            }
+        }
+        ID_SET_MODE_RESET_BTN => {
+            st.config.clear_mode_colors(st.config.mode);
+            st.save_config_silent();
+            InvalidateRect(hwnd, null(), 0);
+            st.send_apply(hwnd, false);
+        }
         ID_THEME_COMBO if code == CBN_SELCHANGE => {
             let sel = SendMessageW(st.theme_combo, CB_GETCURSEL, 0, 0) as usize;
             if let Some(&pref) = ThemePreference::ALL.get(sel) {
@@ -3199,7 +3790,7 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             st.config.sync_gpu = checked;
             st.save_config_silent();
             InvalidateRect(hwnd, null(), 0);
-            if checked || st.music_engine.is_some() {
+            if checked || st.effect_engine.is_some() {
                 st.send_apply(hwnd, false);
             }
         }
@@ -3320,7 +3911,60 @@ fn preferred_startup_exe() -> std::io::Result<std::path::PathBuf> {
 }
 
 fn is_settings_checkbox(st: &AppState, ctrl: HWND) -> bool {
-    ctrl == st.set_bg_chk || ctrl == st.set_startup_chk || ctrl == st.set_gpu_chk
+    ctrl == st.set_two_color_chk
+        || ctrl == st.set_bg_chk
+        || ctrl == st.set_startup_chk
+        || ctrl == st.set_gpu_chk
+}
+
+#[repr(C)]
+struct ChooseColorWStruct {
+    l_struct_size: u32,
+    hwnd_owner: HWND,
+    h_instance: HWND,
+    rgb_result: u32,
+    lp_cust_colors: *mut u32,
+    flags: u32,
+    l_cust_data: usize,
+    lpfn_hook: *const core::ffi::c_void,
+    lp_template_name: *const u16,
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    fn ChooseColorW(lpcc: *mut ChooseColorWStruct) -> i32;
+}
+
+const CC_RGBINIT: u32 = 0x0000_0001;
+const CC_FULLOPEN: u32 = 0x0000_0002;
+
+/// Open Windows' native color picker dialog pre-seeded with the user's preset & custom swatches.
+unsafe fn pick_native_color(hwnd: HWND, initial: Rgb, cfg: &AppConfig) -> Option<Rgb> {
+    let mut cust = [0x00FF_FFFFu32; 16];
+    for (i, &(_, c)) in PRESET_SWATCHES.iter().enumerate() {
+        cust[i] = c.to_colorref();
+    }
+    for (i, slot) in cfg.custom_colors.iter().enumerate() {
+        if let Some(c) = *slot {
+            cust[8 + i] = c.to_colorref();
+        }
+    }
+    let mut cc = ChooseColorWStruct {
+        l_struct_size: size_of::<ChooseColorWStruct>() as u32,
+        hwnd_owner: hwnd,
+        h_instance: null_mut(),
+        rgb_result: initial.to_colorref(),
+        lp_cust_colors: cust.as_mut_ptr(),
+        flags: CC_RGBINIT | CC_FULLOPEN,
+        l_cust_data: 0,
+        lpfn_hook: null(),
+        lp_template_name: null(),
+    };
+    if ChooseColorW(&mut cc) != 0 {
+        Some(Rgb::from_colorref(cc.rgb_result))
+    } else {
+        None
+    }
 }
 
 fn is_header_checkbox(st: &AppState, ctrl: HWND) -> bool {

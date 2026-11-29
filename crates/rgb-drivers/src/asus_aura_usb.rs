@@ -276,6 +276,8 @@ mod tests {
             mode: HardwareMode::Breathing,
             save_to_flash: true,
             headers: Vec::new(),
+            zone_colors: Vec::new(),
+            smooth_rgb_scaling: false,
         };
         ctrl.apply(&req).unwrap();
         let last = ctrl.transport.writes.last().unwrap();

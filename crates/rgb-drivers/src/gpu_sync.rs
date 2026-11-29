@@ -423,13 +423,19 @@ pub fn apply_to_gpu(gpu: &GpuDeviceInfo, req: &ApplyRequest) -> Result<(), Strin
     match gpu.protocol {
         GpuRgbProtocol::GigabyteBlackwellRdna4 => {
             for zone in 0..gpu.zone_count {
+                let zc = req.effective_zone_rgb(zone as usize);
+                let effective_mode = if req.smooth_rgb_scaling && req.power_on && req.mode != HardwareMode::Off {
+                    HardwareMode::MusicSync
+                } else {
+                    req.mode
+                };
                 let mut pkt = encode_blackwell_zone_packet(
                     zone,
-                    req.mode,
+                    effective_mode,
                     req.power_on,
-                    req.color.r,
-                    req.color.g,
-                    req.color.b,
+                    zc.r,
+                    zc.g,
+                    zc.b,
                     req.brightness,
                 );
                 if !adl.i2c_write(gpu.adapter_idx, gpu.i2c_line, gpu.i2c_addr, &mut pkt) {
@@ -446,12 +452,13 @@ pub fn apply_to_gpu(gpu: &GpuDeviceInfo, req: &ApplyRequest) -> Result<(), Strin
             Ok(())
         }
         GpuRgbProtocol::GigabyteFusion2Legacy => {
+            let zc = req.effective_zone_rgb(0);
             let (mut color_pkt, mut mode_pkt) = encode_legacy_gpu_mode_packet(
                 req.mode,
                 req.power_on,
-                req.color.r,
-                req.color.g,
-                req.color.b,
+                zc.r,
+                zc.g,
+                zc.b,
                 req.brightness,
             );
             if !adl.i2c_write(gpu.adapter_idx, gpu.i2c_line, gpu.i2c_addr, &mut color_pkt)

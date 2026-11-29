@@ -95,6 +95,46 @@ impl Rgb {
     pub const fn to_colorref(self) -> u32 {
         (self.r as u32) | ((self.g as u32) << 8) | ((self.b as u32) << 16)
     }
+
+    /// Unpack a Win32 `COLORREF` (`0x00BBGGRR`) into `Rgb`.
+    pub const fn from_colorref(cr: u32) -> Self {
+        Self {
+            r: (cr & 0xFF) as u8,
+            g: ((cr >> 8) & 0xFF) as u8,
+            b: ((cr >> 16) & 0xFF) as u8,
+        }
+    }
+
+    /// Linearly interpolate between `self` (`t = 0.0`) and `other` (`t = 1.0`).
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let mix = |a: u8, b: u8| -> u8 {
+            (f32::from(a) + (f32::from(b) - f32::from(a)) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        Self {
+            r: mix(self.r, other.r),
+            g: mix(self.g, other.g),
+            b: mix(self.b, other.b),
+        }
+    }
+
+    /// Smoothly sample a cyclic palette of user-chosen colors at normalized `phase` in `[0.0, 1.0)`.
+    /// Always stays strictly within the provided palette (never introduces random colors).
+    pub fn sample_palette(colors: &[Self], phase: f32) -> Self {
+        match colors.len() {
+            0 => Self::WHITE,
+            1 => colors[0],
+            n => {
+                let p = phase.rem_euclid(1.0) * n as f32;
+                let idx = (p.floor() as usize) % n;
+                let next = (idx + 1) % n;
+                let frac = p - p.floor();
+                colors[idx].lerp(colors[next], frac)
+            }
+        }
+    }
 }
 
 fn scale_channel(val: u8, factor: f64) -> u8 {

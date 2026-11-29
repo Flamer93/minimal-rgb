@@ -409,7 +409,6 @@ impl<T: HidTransport> Controller for GigabyteIteController<T> {
         }
 
         let global_enabled = request.power_on && request.mode != HardwareMode::Off;
-        let global_scaled = request.color.scale_gamma(request.brightness);
 
         let total = self.chip.total_zones();
         for zone_idx in 0..total {
@@ -420,7 +419,8 @@ impl<T: HidTransport> Controller for GigabyteIteController<T> {
                 .find(|h| self.chip.zone_index_for_header(&h.id) == Some(zone_idx));
 
             let (enabled, r, g, b) = if let Some(h) = mapped_header {
-                let (en, scaled, _led_count, order) = request.effective_header_rgb(h);
+                let (en, scaled, _led_count, order) =
+                    request.effective_header_rgb_at(h, zone_idx as usize);
                 if h.id == "led_c1" {
                     rgb12v_order = order;
                 }
@@ -431,13 +431,16 @@ impl<T: HidTransport> Controller for GigabyteIteController<T> {
                 };
                 (en, r, g, b)
             } else {
-                // Keep all unmapped onboard / extended zones synchronized to global state so
-                // no motherboard zone stays stuck in factory rainbow.
+                // Keep all unmapped onboard / extended zones synchronized to global or per-zone state
+                // so no motherboard zone stays stuck in factory rainbow.
+                let zone_scaled = request
+                    .effective_zone_rgb(zone_idx as usize)
+                    .scale_gamma(request.brightness);
                 (
                     global_enabled,
-                    global_scaled.r,
-                    global_scaled.g,
-                    global_scaled.b,
+                    zone_scaled.r,
+                    zone_scaled.g,
+                    zone_scaled.b,
                 )
             };
 
@@ -558,6 +561,8 @@ mod tests {
                 led_count: 90,
                 channel_order: ChannelOrder::Rgb,
             }],
+            zone_colors: Vec::new(),
+            smooth_rgb_scaling: false,
         };
 
         ctrl.apply(&req).unwrap();
@@ -623,6 +628,8 @@ mod tests {
                 led_count: 1,
                 channel_order: ChannelOrder::Grb,
             }],
+            zone_colors: Vec::new(),
+            smooth_rgb_scaling: false,
         };
         ctrl.apply(&req).unwrap();
         let sent = &ctrl.transport.features;

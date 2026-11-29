@@ -95,6 +95,7 @@ pub fn install_windows_app(source_exe: &Path) -> Result<InstallResult, String> {
 
     register_uninstall_entry(&target_exe, &dir, size_kb)?;
     register_app_path(&target_exe, &dir)?;
+    place_tray_icon_in_overflow();
 
     if is_startup_enabled() {
         let _ = set_startup_enabled(true, &target_exe, true);
@@ -246,11 +247,10 @@ fn delete_reg_tree(subkey: &str) {
     }
 }
 
-/// On Windows 11, newly-created system tray icons default to the hidden `^` overflow menu
-/// (`IsPromoted` unset in `HKCU\Control Panel\NotifyIconSettings\<id>`).
-/// This helper checks our own per-user HKCU NotifyIconSettings entry and sets `IsPromoted = 1`
-/// **only if `IsPromoted` is not yet configured** (respecting if the user explicitly unpins it to 0).
-pub fn promote_tray_icon_if_unset() {
+/// Place Minimal RGB's system tray icon inside Windows 11's hidden tray overflow drawer
+/// (`IsPromoted = 0` in `HKCU\Control Panel\NotifyIconSettings\<id>`) rather than pinning it
+/// onto the main visible taskbar tray.
+pub fn place_tray_icon_in_overflow() {
     let root_w = to_wide("Control Panel\\NotifyIconSettings");
     let exe_val_w = to_wide("ExecutablePath");
     let promo_val_w = to_wide("IsPromoted");
@@ -317,7 +317,6 @@ pub fn promote_tray_icon_if_unset() {
                     .trim_end_matches('\0')
                     .to_ascii_lowercase();
                 if exe_str.ends_with("minimal-rgb.exe") {
-                    // Only promote if `IsPromoted` does not exist yet.
                     let mut existing: u32 = 0;
                     let mut ex_len = size_of::<u32>() as u32;
                     let mut ex_ty: u32 = 0;
@@ -329,14 +328,14 @@ pub fn promote_tray_icon_if_unset() {
                         &mut existing as *mut u32 as *mut u8,
                         &mut ex_len,
                     ) == ERROR_SUCCESS;
-                    if !exists {
-                        let one: u32 = 1;
+                    if exists && existing != 0 {
+                        let zero: u32 = 0;
                         let _ = RegSetValueExW(
                             item_key,
                             promo_val_w.as_ptr(),
                             0,
                             REG_DWORD,
-                            &one as *const u32 as *const u8,
+                            &zero as *const u32 as *const u8,
                             size_of::<u32>() as u32,
                         );
                     }

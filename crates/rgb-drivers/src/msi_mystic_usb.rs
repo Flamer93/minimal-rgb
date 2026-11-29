@@ -284,6 +284,8 @@ mod tests {
                 led_count: 1,
                 channel_order: ChannelOrder::Grb,
             }],
+            zone_colors: Vec::new(),
+            smooth_rgb_scaling: false,
         };
 
         ctrl.apply(&req).unwrap();
@@ -358,6 +360,8 @@ mod tests {
             mode: HardwareMode::Static,
             save_to_flash: true,
             headers: Vec::new(),
+            zone_colors: Vec::new(),
+            smooth_rgb_scaling: false,
         };
         assert!(matches!(
             short_ctrl.apply(&req),
