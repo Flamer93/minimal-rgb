@@ -13,6 +13,43 @@ pub const MAX_LEDS_PER_FAN: u16 = 64;
 pub const DEFAULT_MUSIC_GAIN: u16 = 100;
 pub const MIN_MUSIC_GAIN: u16 = 25;
 pub const MAX_MUSIC_GAIN: u16 = 500;
+pub const DEFAULT_ACCENT_COLOR: Rgb = Rgb::new(96, 165, 250);
+
+/// Curated UI accent palette shown in Settings alongside a custom color picker.
+pub const ACCENT_PRESETS: [(&str, Rgb); 16] = [
+    ("Sky Blue", Rgb::new(96, 165, 250)),
+    ("Cobalt", Rgb::new(59, 130, 246)),
+    ("Indigo", Rgb::new(129, 140, 248)),
+    ("Violet", Rgb::new(167, 139, 250)),
+    ("Orchid", Rgb::new(192, 132, 252)),
+    ("Fuchsia", Rgb::new(232, 121, 249)),
+    ("Hot Pink", Rgb::new(244, 114, 182)),
+    ("Rose", Rgb::new(251, 113, 133)),
+    ("Crimson", Rgb::new(239, 68, 68)),
+    ("Coral", Rgb::new(255, 107, 74)),
+    ("Sunset", Rgb::new(251, 146, 60)),
+    ("Amber", Rgb::new(245, 158, 11)),
+    ("Gold", Rgb::new(250, 204, 21)),
+    ("Lime", Rgb::new(132, 204, 22)),
+    ("Emerald", Rgb::new(52, 211, 153)),
+    ("Cyan", Rgb::new(34, 211, 238)),
+];
+
+pub fn accent_preset_name(color: Rgb) -> Option<&'static str> {
+    ACCENT_PRESETS
+        .iter()
+        .find_map(|&(name, c)| (c == color).then_some(name))
+}
+
+pub fn parse_accent_color(s: &str) -> Option<Rgb> {
+    if let Some(rgb) = Rgb::from_hex(s) {
+        return Some(rgb);
+    }
+    let norm = s.trim().to_ascii_lowercase();
+    ACCENT_PRESETS
+        .iter()
+        .find_map(|&(name, c)| (name.to_ascii_lowercase() == norm).then_some(c))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModePalette {
@@ -72,6 +109,7 @@ pub struct AppConfig {
     pub music_gain: u16,
     pub mode: HardwareMode,
     pub theme: ThemePreference,
+    pub accent_color: Rgb,
     pub apply_at_startup: bool,
     pub run_in_background: bool,
     pub sync_gpu: bool,
@@ -93,6 +131,7 @@ impl Default for AppConfig {
             music_gain: DEFAULT_MUSIC_GAIN,
             mode: HardwareMode::Static,
             theme: ThemePreference::System,
+            accent_color: DEFAULT_ACCENT_COLOR,
             apply_at_startup: false,
             run_in_background: true,
             sync_gpu: true,
@@ -365,6 +404,7 @@ impl AppConfig {
             self.layout.sweep_direction.as_str()
         ));
         out.push_str(&format!("theme = \"{}\"\n", self.theme.as_str()));
+        out.push_str(&format!("accent_color = \"{}\"\n", self.accent_color.to_hex()));
         out.push_str(&format!("apply_at_startup = {}\n", self.apply_at_startup));
         out.push_str(&format!("close_to_tray = {}\n", self.run_in_background));
         out.push_str(&format!("sync_gpu = {}\n", self.sync_gpu));
@@ -672,6 +712,11 @@ impl AppConfig {
                             cfg.theme = t;
                         }
                     }
+                    "accent_color" | "accent" => {
+                        if let Some(c) = parse_accent_color(&unquote(val)) {
+                            cfg.accent_color = c;
+                        }
+                    }
                     "apply_at_startup" => {
                         if let Some(b) = parse_bool(val) {
                             cfg.apply_at_startup = b;
@@ -799,6 +844,7 @@ mod tests {
             music_gain: 240,
             mode: HardwareMode::MusicSync,
             theme: ThemePreference::Light,
+            accent_color: Rgb::new(52, 211, 153),
             apply_at_startup: true,
             run_in_background: false,
             sync_gpu: true,
