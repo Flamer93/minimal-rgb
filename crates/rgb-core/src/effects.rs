@@ -27,13 +27,17 @@ pub struct EffectFrame {
 /// Returns `true` when `mode` with `palette_len` chosen colors should run through the
 /// lightweight software effect engine instead of single-color MCU offload.
 ///
-/// Any mode with 2+ colors (including `Static` in 2-color mode) uses the software engine so the
-/// colors combine and smoothly rotate around each individual fan's LED ring.
+/// Animated modes (`Breathing`, `Wave`, `Sweep`, `MusicSync`) and multi-color `Static` use the
+/// software engine so colors render identically to Static mode across motherboard headers and GPU
+/// on one synchronized clock without controller-specific hardware effect quirks.
 pub const fn mode_uses_software_engine(mode: HardwareMode, palette_len: usize) -> bool {
     match mode {
         HardwareMode::Off => false,
-        HardwareMode::Static | HardwareMode::Breathing => palette_len > 1,
-        HardwareMode::Wave | HardwareMode::Sweep | HardwareMode::MusicSync => true,
+        HardwareMode::Static => palette_len > 1,
+        HardwareMode::Breathing
+        | HardwareMode::Wave
+        | HardwareMode::Sweep
+        | HardwareMode::MusicSync => true,
     }
 }
 
@@ -372,7 +376,7 @@ mod tests {
     fn software_engine_predicate_offloads_single_color_and_rotates_multi_color() {
         assert!(!mode_uses_software_engine(HardwareMode::Static, 1));
         assert!(mode_uses_software_engine(HardwareMode::Static, 2));
-        assert!(!mode_uses_software_engine(HardwareMode::Breathing, 1));
+        assert!(mode_uses_software_engine(HardwareMode::Breathing, 1));
         assert!(mode_uses_software_engine(HardwareMode::Breathing, 2));
         assert!(mode_uses_software_engine(HardwareMode::Wave, 2));
         assert!(mode_uses_software_engine(HardwareMode::Sweep, 1));
@@ -380,6 +384,7 @@ mod tests {
         assert!(mode_uses_spatial_layout(HardwareMode::Wave));
         assert!(mode_uses_spatial_layout(HardwareMode::Sweep));
         assert!(!mode_uses_spatial_layout(HardwareMode::Static));
+        assert!(!mode_uses_spatial_layout(HardwareMode::Breathing));
     }
 
     #[test]
@@ -547,6 +552,44 @@ mod tests {
         assert_eq!(peak.fan_led_colors.len(), 12);
         assert!(peak.zone_colors.is_empty());
         assert!(peak.fan_led_colors.iter().all(|c| c.b == 0));
+    }
+
+    #[test]
+    fn breathing_single_color_preserves_white_and_primaries_across_cycle() {
+        for color in [
+            Rgb::WHITE,
+            Rgb::new(255, 0, 0),
+            Rgb::new(0, 255, 0),
+            Rgb::new(0, 0, 255),
+            Rgb::new(0xCE, 0xA9, 0x72),
+        ] {
+            let pal = [color];
+            let peak = evaluate_effect_frame(HardwareMode::Breathing, &pal, 1.5, 100, 8);
+            assert_eq!(peak.primary_color, color);
+            assert_eq!(peak.brightness, 100);
+            assert!(peak.fan_led_colors.is_empty());
+
+            // Verify gamma-scaled output stays neutral for White (R == G == B) throughout the cycle.
+            for step in 0..12 {
+                let t = step as f32 * 0.25;
+                let frame = evaluate_effect_frame(HardwareMode::Breathing, &pal, t, 100, 8);
+                assert_eq!(frame.primary_color, color);
+                let scaled = frame.primary_color.scale_gamma(frame.brightness);
+                if color == Rgb::WHITE {
+                    assert_eq!(scaled.r, scaled.g);
+                    assert_eq!(scaled.g, scaled.b);
+                } else if color == Rgb::new(255, 0, 0) {
+                    assert_eq!(scaled.g, 0);
+                    assert_eq!(scaled.b, 0);
+                } else if color == Rgb::new(0, 255, 0) {
+                    assert_eq!(scaled.r, 0);
+                    assert_eq!(scaled.b, 0);
+                } else if color == Rgb::new(0, 0, 255) {
+                    assert_eq!(scaled.r, 0);
+                    assert_eq!(scaled.g, 0);
+                }
+            }
+        }
     }
 
     #[test]

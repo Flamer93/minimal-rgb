@@ -6823,7 +6823,7 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             }
         }
         ID_SET_TWO_COLOR_CHK => {
-            let checked = SendMessageW(st.set_two_color_chk, BM_SETCHECK, 0, 0) != 0;
+            let checked = SendMessageW(st.set_two_color_chk, BM_GETCHECK, 0, 0) != 0;
             st.config.set_two_color_mode(checked);
             if !checked {
                 st.active_color_slot = 0;

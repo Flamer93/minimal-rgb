@@ -34,6 +34,11 @@ pub const CMD_DIRECT_D_LED3: u8 = 0x62;
 pub const ZONE_MASK_8: u32 = 0x00FF;
 pub const ZONE_MASK_IT5711: u32 = 0x07FF;
 
+/// Gigabyte ITE `EFFECT_PULSE` (`0x02`) caps `max_brightness` at `100` (`0x64`) on all chips
+/// (including IT5711 where Static uses `0xFF`); sending `0xFF` overflows MCU channel scaling
+/// and turns high-luminance colors such as white into green.
+pub const BREATHING_MAX_BRIGHTNESS: u8 = 0x64;
+
 /// Factory calibration values from Gigabyte's ITE lookup table (LSB..MSB = [bo_b, bo_g, bo_r, 0]).
 pub const CAL_GRB: u32 = 0x0001_0002; // Standard WS2812B 5V ARGB (G=0, R=1, B=2)
 pub const CAL_RGB: u32 = 0x0000_0102; // Standard 12V RGB / mainboard (R=0, G=1, B=2)
@@ -340,14 +345,14 @@ pub fn encode_zone_packet(
         }
         HardwareMode::Breathing => {
             pkt[11] = 0x02;
-            pkt[12] = max_bri;
+            pkt[12] = BREATHING_MAX_BRIGHTNESS;
             pkt[13] = 0x00;
             pkt[14] = b;
             pkt[15] = g;
             pkt[16] = r;
             pkt[22..24].copy_from_slice(&1000u16.to_le_bytes()); // fade in
             pkt[24..26].copy_from_slice(&1000u16.to_le_bytes()); // fade out
-            pkt[26..28].copy_from_slice(&500u16.to_le_bytes()); // hold
+            pkt[26..28].copy_from_slice(&200u16.to_le_bytes()); // hold
         }
         HardwareMode::Wave | HardwareMode::Sweep => {
             // Rainbow wave / digital wave effect (0x07 on IT5711/IT5702, 0x04 fallback on IT8297).
@@ -1265,5 +1270,44 @@ mod tests {
         // 12V led_c1 is zone 0 (cmd 0x20), BGR wire order: Green = [0, 255, 0]
         let z0 = sent.iter().find(|p| p[1] == 0x20).unwrap();
         assert_eq!(&z0[14..17], &[0, 255, 0]);
+    }
+
+    #[test]
+    fn it5711_breathing_caps_max_brightness_at_100_and_preserves_bgr_white_and_primaries() {
+        let samples = [
+            (Rgb::WHITE, [255, 255, 255]),
+            (Rgb::new(255, 0, 0), [0, 0, 255]),
+            (Rgb::new(0, 255, 0), [0, 255, 0]),
+            (Rgb::new(0, 0, 255), [255, 0, 0]),
+            (Rgb::new(0xCE, 0xA9, 0x72), [0x72, 0xA9, 0xCE]),
+        ];
+
+        for chip in [IteChip::It5711, IteChip::It5702, IteChip::It8297] {
+            for (rgb, expected_bgr) in samples {
+                let pkt = encode_zone_packet(
+                    chip,
+                    5,
+                    HardwareMode::Breathing,
+                    true,
+                    rgb.r,
+                    rgb.g,
+                    rgb.b,
+                    100,
+                );
+                assert_eq!(pkt[0], REPORT_ID);
+                assert_eq!(pkt[1], 0x25);
+                assert_eq!(pkt[11], 0x02);
+                assert_eq!(
+                    pkt[12], BREATHING_MAX_BRIGHTNESS,
+                    "EFFECT_PULSE max_brightness must be capped at 0x64 (100) on {chip:?}"
+                );
+                assert_eq!(pkt[13], 0x00);
+                assert_eq!(&pkt[14..17], &expected_bgr);
+                assert_eq!(u16::from_le_bytes([pkt[22], pkt[23]]), 1000);
+                assert_eq!(u16::from_le_bytes([pkt[24], pkt[25]]), 1000);
+                assert_eq!(u16::from_le_bytes([pkt[26], pkt[27]]), 200);
+                assert_eq!(pkt[30], 0x00);
+            }
+        }
     }
 }

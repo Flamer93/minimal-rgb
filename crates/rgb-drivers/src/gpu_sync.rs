@@ -90,17 +90,16 @@ pub fn encode_blackwell_zone_packet(
     };
 
     // Scale 1..=100% into Gigabyte's 0x01..=0x0A hardware brightness range.
-    // Breathing requires brightness 0x0A per firmware quirk.
-    // MusicSync pre-scales RGB smoothly in software so we keep full 0x0A headroom for smooth fades.
-    let (hw_bri, out_r, out_g, out_b) = if mode == HardwareMode::Breathing {
-        (0x0A, r, g, b)
-    } else if mode == HardwareMode::MusicSync {
-        let scaled = rgb_core::Rgb::new(r, g, b).scale_gamma(brightness_pct);
-        (0x0A, scaled.r, scaled.g, scaled.b)
-    } else {
-        let b_step = (((brightness_pct.min(100) as u16 * 10) + 50) / 100).clamp(1, 10) as u8;
-        (b_step, r, g, b)
-    };
+    // Breathing requires hardware brightness 0x0A per firmware quirk, so we gamma-scale RGB in
+    // software (matching MusicSync) so GPU Breathing obeys the Brightness slider accurately.
+    let (hw_bri, out_r, out_g, out_b) =
+        if mode == HardwareMode::Breathing || mode == HardwareMode::MusicSync {
+            let scaled = rgb_core::Rgb::new(r, g, b).scale_gamma(brightness_pct);
+            (0x0A, scaled.r, scaled.g, scaled.b)
+        } else {
+            let b_step = (((brightness_pct.min(100) as u16 * 10) + 50) / 100).clamp(1, 10) as u8;
+            (b_step, r, g, b)
+        };
 
     pkt[2] = hw_mode;
     pkt[3] = 0x03; // normal speed (0x01..=0x06)
@@ -870,9 +869,18 @@ mod tests {
         assert_eq!(&pkt[5..8], &[0x11, 0x22, 0x33]);
         assert_eq!(pkt[9], 3);
 
-        let breath = encode_blackwell_zone_packet(0, HardwareMode::Breathing, true, 255, 0, 0, 30);
-        assert_eq!(breath[2], 0x02);
-        assert_eq!(breath[4], 0x0A); // breathing quirk forces max brightness
+        let breath_full =
+            encode_blackwell_zone_packet(0, HardwareMode::Breathing, true, 255, 255, 255, 100);
+        assert_eq!(breath_full[2], 0x02);
+        assert_eq!(breath_full[4], 0x0A); // breathing quirk forces max hw brightness
+        assert_eq!(&breath_full[5..8], &[255, 255, 255]);
+
+        let breath_dim =
+            encode_blackwell_zone_packet(0, HardwareMode::Breathing, true, 255, 0, 0, 30);
+        assert_eq!(breath_dim[2], 0x02);
+        assert_eq!(breath_dim[4], 0x0A);
+        let expected_dim = rgb_core::Rgb::new(255, 0, 0).scale_gamma(30);
+        assert_eq!(&breath_dim[5..8], &[expected_dim.r, expected_dim.g, expected_dim.b]);
 
         let sweep = encode_blackwell_zone_packet(1, HardwareMode::Sweep, true, 0, 255, 0, 100);
         assert_eq!(sweep[2], 0x06);
