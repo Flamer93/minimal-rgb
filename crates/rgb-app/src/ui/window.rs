@@ -46,8 +46,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     InitCommonControlsEx, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
-    CDRF_SKIPDEFAULT, ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, NMCUSTOMDRAW,
-    NMHDR, NM_CUSTOMDRAW, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_GETTHUMBRECT, TBM_SETPOS,
+    CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
+    MEASUREITEMSTRUCT, NMCUSTOMDRAW, NMHDR, NM_CUSTOMDRAW, ODS_COMBOBOXEDIT, ODS_DISABLED,
+    ODS_SELECTED, ODT_COMBOBOX, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_GETTHUMBRECT, TBM_SETPOS,
     TBM_SETRANGE, TBS_AUTOTICKS, TBS_HORZ, TRACKBAR_CLASSW,
 };
 use windows_sys::Win32::UI::HiDpi::{
@@ -70,17 +71,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, SystemParametersInfoW, TrackPopupMenu, TranslateMessage, BM_GETCHECK, BM_SETCHECK,
     BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, BS_TYPEMASK, CB_ADDSTRING, CB_GETCURSEL,
-    CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CW_USEDEFAULT, DI_NORMAL, EN_CHANGE,
+    CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE,
+    CBS_DROPDOWNLIST, CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CW_USEDEFAULT, DI_NORMAL, EN_CHANGE,
     EN_SETFOCUS, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HICON,
     HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
     IMAGE_ICON, LR_DEFAULTCOLOR, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON,
     SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE,
     WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_HSCROLL, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NOTIFY, WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETFONT, WM_SETICON, WM_TIMER, WM_USER, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_HSCROLL, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_NOTIFY, WM_NULL, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_TIMER, WM_USER, WNDCLASSEXW, WS_BORDER,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE,
 };
 
 const BST_CHECKED_VAL: usize = 1;
@@ -133,6 +136,9 @@ const ID_POS_W_DEC_BTN: i32 = 209;
 const ID_POS_W_INC_BTN: i32 = 210;
 const ID_POS_H_DEC_BTN: i32 = 211;
 const ID_POS_H_INC_BTN: i32 = 212;
+const ID_POS_ADD_FAN_BTN: i32 = 213;
+const ID_POS_REMOVE_FAN_BTN: i32 = 214;
+const ID_POS_HUB_HDR_COMBO: i32 = 215;
 const ID_HDR_CHECK_BASE: i32 = 300;
 const ID_HDR_NAME_EDIT_BASE: i32 = 350;
 const ID_HDR_LED_EDIT_BASE: i32 = 400;
@@ -547,11 +553,14 @@ struct AppState {
     pos_w_val_rect: RECT,
     pos_h_val_rect: RECT,
     pos_sweep_combo: HWND,
+    pos_add_fan_btn: HWND,
     pos_reset_layout_btn: HWND,
     pos_kind_combo: HWND,
     pos_rotate_btn: HWND,
     pos_flip_btn: HWND,
     pos_fans_combo: HWND,
+    pos_hub_hdr_combo: HWND,
+    pos_remove_fan_btn: HWND,
     pos_w_dec_btn: HWND,
     pos_w_inc_btn: HWND,
     pos_h_dec_btn: HWND,
@@ -862,11 +871,14 @@ impl AppState {
             pos_w_val_rect: zero_rect(),
             pos_h_val_rect: zero_rect(),
             pos_sweep_combo: null_mut(),
+            pos_add_fan_btn: null_mut(),
             pos_reset_layout_btn: null_mut(),
             pos_kind_combo: null_mut(),
             pos_rotate_btn: null_mut(),
             pos_flip_btn: null_mut(),
             pos_fans_combo: null_mut(),
+            pos_hub_hdr_combo: null_mut(),
+            pos_remove_fan_btn: null_mut(),
             pos_w_dec_btn: null_mut(),
             pos_w_inc_btn: null_mut(),
             pos_h_dec_btn: null_mut(),
@@ -938,6 +950,7 @@ impl AppState {
             self.pos_sweep_combo,
             self.pos_kind_combo,
             self.pos_fans_combo,
+            self.pos_hub_hdr_combo,
         ] {
             apply_combobox_theme(combo, dark);
         }
@@ -1277,56 +1290,95 @@ impl AppState {
             .iter()
             .filter(|it| {
                 (include_gpu && it.id == GPU_LAYOUT_ID)
-                    || self.controller_info.headers.iter().any(|h| h.id == it.id)
+                    || self
+                        .controller_info
+                        .headers
+                        .iter()
+                        .any(|h| h.id == it.source_header_id())
             })
             .collect()
     }
 
-    fn layout_item_display_name(&self, id: &str) -> String {
-        if id == GPU_LAYOUT_ID {
-            return "GPU".to_string();
-        }
+    fn layout_item_source_header_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.config
+            .layout
+            .item(id)
+            .map(|it| it.source_header_id())
+            .unwrap_or(id)
+    }
+
+    fn header_display_name(&self, header_id: &str) -> String {
         if let Some(custom) = self
             .config
             .headers
             .iter()
-            .find(|c| c.id == id)
+            .find(|c| c.id == header_id)
             .and_then(|c| c.custom_name.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
             return custom.to_string();
         }
-        if let Some(h) = self.controller_info.headers.iter().find(|h| h.id == id) {
+        if let Some(h) = self
+            .controller_info
+            .headers
+            .iter()
+            .find(|h| h.id == header_id)
+        {
             return h.name.clone();
         }
-        id.to_string()
+        header_id.to_string()
+    }
+
+    fn layout_item_display_name(&self, id: &str) -> String {
+        if id == GPU_LAYOUT_ID {
+            return "GPU".to_string();
+        }
+        if let Some(item) = self.config.layout.item(id) {
+            if item.is_hub_fan() {
+                let parent_id = item.source_header_id();
+                let parent_name = self.header_display_name(parent_id);
+                let hub_idx = self
+                    .config
+                    .layout
+                    .items
+                    .iter()
+                    .filter(|it| it.is_hub_fan() && it.source_header_id() == parent_id)
+                    .position(|it| it.id == id)
+                    .map(|i| i + 1)
+                    .unwrap_or(1);
+                return format!("Hub {hub_idx} ({parent_name})");
+            }
+        }
+        self.header_display_name(id)
     }
 
     fn layout_item_is_active(&self, id: &str) -> bool {
         if !self.config.power_on {
             return false;
         }
-        if id == GPU_LAYOUT_ID {
+        let src = self.layout_item_source_header_id(id);
+        if src == GPU_LAYOUT_ID {
             self.config.sync_gpu
         } else {
             self.config
                 .headers
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.id == src)
                 .map(|c| c.enabled)
                 .unwrap_or(true)
         }
     }
 
     fn layout_item_override_color(&self, id: &str) -> Option<Rgb> {
-        if id == GPU_LAYOUT_ID {
+        let src = self.layout_item_source_header_id(id);
+        if src == GPU_LAYOUT_ID {
             return None;
         }
         self.config
             .headers
             .iter()
-            .find(|c| c.id == id)
+            .find(|c| c.id == src)
             .and_then(|c| c.color_override)
     }
 
@@ -1484,6 +1536,40 @@ impl AppState {
                         && self.active_tab == ActiveTab::Position
                         && supports_fans;
                     ShowWindow(self.pos_fans_combo, if show { SW_SHOW } else { SW_HIDE });
+                }
+                let is_hub = item.is_hub_fan();
+                let show_hub = self.open_anim_start.is_none()
+                    && self.active_tab == ActiveTab::Position
+                    && is_hub;
+                if !self.pos_hub_hdr_combo.is_null() {
+                    SendMessageW(self.pos_hub_hdr_combo, CB_RESETCONTENT, 0, 0);
+                    let mut sel_idx: usize = 0;
+                    for (idx, h) in self.controller_info.headers.iter().enumerate() {
+                        let lbl = self.header_display_name(&h.id);
+                        let w = to_wide(&lbl);
+                        SendMessageW(
+                            self.pos_hub_hdr_combo,
+                            CB_ADDSTRING,
+                            0,
+                            w.as_ptr() as LPARAM,
+                        );
+                        if h.id == item.source_header_id() {
+                            sel_idx = idx;
+                        }
+                    }
+                    if !self.controller_info.headers.is_empty() {
+                        SendMessageW(self.pos_hub_hdr_combo, CB_SETCURSEL, sel_idx, 0);
+                    }
+                    ShowWindow(
+                        self.pos_hub_hdr_combo,
+                        if show_hub { SW_SHOW } else { SW_HIDE },
+                    );
+                }
+                if !self.pos_remove_fan_btn.is_null() {
+                    ShowWindow(
+                        self.pos_remove_fan_btn,
+                        if show_hub { SW_SHOW } else { SW_HIDE },
+                    );
                 }
             }
         }
@@ -1730,6 +1816,7 @@ impl AppState {
 
             for h in [
                 self.pos_sweep_combo,
+                self.pos_add_fan_btn,
                 self.pos_reset_layout_btn,
                 self.pos_kind_combo,
                 self.pos_rotate_btn,
@@ -1745,11 +1832,9 @@ impl AppState {
                     ShowWindow(h, show_hdr);
                 }
             }
+            let sel_item = self.config.layout.item(&self.selected_layout_id);
             if !self.pos_fans_combo.is_null() {
-                let supports_fans = self
-                    .config
-                    .layout
-                    .item(&self.selected_layout_id)
+                let supports_fans = sel_item
                     .map(|it| it.kind.supports_fan_count())
                     .unwrap_or(false);
                 let show_fans = if !splash && self.active_tab == ActiveTab::Position && supports_fans
@@ -1759,6 +1844,20 @@ impl AppState {
                     SW_HIDE
                 };
                 ShowWindow(self.pos_fans_combo, show_fans);
+            }
+            let show_hub = if !splash
+                && self.active_tab == ActiveTab::Position
+                && sel_item.map(|it| it.is_hub_fan()).unwrap_or(false)
+            {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            };
+            if !self.pos_hub_hdr_combo.is_null() {
+                ShowWindow(self.pos_hub_hdr_combo, show_hub);
+            }
+            if !self.pos_remove_fan_btn.is_null() {
+                ShowWindow(self.pos_remove_fan_btn, show_hub);
             }
             for row in &self.header_rows {
                 ShowWindow(row.check_hwnd, show_hdr);
@@ -2039,6 +2138,8 @@ impl AppState {
         // ==================== TAB 2: POSITION (2D PC CASE + HEADERS) ====================
         let pos_top_y = content_y;
         let reset_layout_w = self.s(108);
+        let add_fan_w = self.s(92);
+        let add_fan_x = pad + inner_w - reset_layout_w - self.s(8) - add_fan_w;
         let sweep_combo_x = pad + self.s(62);
         let sweep_combo_w = self.s(164);
         unsafe {
@@ -2048,6 +2149,14 @@ impl AppState {
                 pos_top_y,
                 sweep_combo_w,
                 self.s(160),
+                1,
+            );
+            MoveWindow(
+                self.pos_add_fan_btn,
+                add_fan_x,
+                pos_top_y,
+                add_fan_w,
+                self.s(26),
                 1,
             );
             MoveWindow(
@@ -2106,6 +2215,10 @@ impl AppState {
             right: h_inc_x,
             bottom: insp_row2_y + self.s(24),
         };
+        let rm_btn_w = self.s(64);
+        let rm_btn_x = pad + inner_w - self.s(10) - rm_btn_w;
+        let hub_combo_w = self.s(98);
+        let hub_combo_x = rm_btn_x - self.s(6) - hub_combo_w;
         unsafe {
             MoveWindow(self.pos_kind_combo, kind_x, insp_row1_y, kind_w, self.s(160), 1);
             MoveWindow(self.pos_rotate_btn, rot_x, insp_row1_y, rot_w, self.s(24), 1);
@@ -2122,6 +2235,22 @@ impl AppState {
             MoveWindow(self.pos_w_inc_btn, w_inc_x, insp_row2_y, btn_w, self.s(24), 1);
             MoveWindow(self.pos_h_dec_btn, h_dec_x, insp_row2_y, btn_w, self.s(24), 1);
             MoveWindow(self.pos_h_inc_btn, h_inc_x, insp_row2_y, btn_w, self.s(24), 1);
+            MoveWindow(
+                self.pos_hub_hdr_combo,
+                hub_combo_x,
+                insp_row2_y,
+                hub_combo_w,
+                self.s(180),
+                1,
+            );
+            MoveWindow(
+                self.pos_remove_fan_btn,
+                rm_btn_x,
+                insp_row2_y,
+                rm_btn_w,
+                self.s(24),
+                1,
+            );
         }
 
         let mut hy = self.pos_toolbar_rect.bottom + self.s(28);
@@ -2445,11 +2574,14 @@ impl AppState {
             self.save_custom_btn,
             self.power_btn,
             self.pos_sweep_combo,
+            self.pos_add_fan_btn,
             self.pos_reset_layout_btn,
             self.pos_kind_combo,
             self.pos_rotate_btn,
             self.pos_flip_btn,
             self.pos_fans_combo,
+            self.pos_hub_hdr_combo,
+            self.pos_remove_fan_btn,
             self.pos_w_dec_btn,
             self.pos_w_inc_btn,
             self.pos_h_dec_btn,
@@ -2501,6 +2633,29 @@ impl AppState {
                         self.font_regular as WPARAM,
                         1,
                     );
+                }
+            }
+            // Keep owner-drawn ComboBox edit & dropdown row heights crisp at any DPI
+            let edit_h = self.s(18).max(16) as LPARAM;
+            let row_h = self.s(22).max(18) as LPARAM;
+            let combos = [
+                self.pos_sweep_combo,
+                self.pos_kind_combo,
+                self.pos_fans_combo,
+                self.pos_hub_hdr_combo,
+                self.mode_combo,
+                self.theme_combo,
+            ];
+            for cb in combos {
+                if !cb.is_null() {
+                    SendMessageW(cb, CB_SETITEMHEIGHT, usize::MAX, edit_h);
+                    SendMessageW(cb, CB_SETITEMHEIGHT, 0, row_h);
+                }
+            }
+            for row in &self.header_rows {
+                if !row.order_combo_hwnd.is_null() {
+                    SendMessageW(row.order_combo_hwnd, CB_SETITEMHEIGHT, usize::MAX, edit_h);
+                    SendMessageW(row.order_combo_hwnd, CB_SETITEMHEIGHT, 0, row_h);
                 }
             }
         }
@@ -3456,14 +3611,14 @@ impl AppState {
         let tip_rc = RECT {
             left: pad + self.s(236),
             top,
-            right: pad + inner_w - self.s(118),
+            right: pad + inner_w - self.s(216),
             bottom: top + self.s(26),
         };
         draw_text(
             hdc,
             self.font_small,
             self.theme.muted,
-            "Drag devices to place · Drag edges to resize",
+            "Drag to place · Add hub fans",
             &tip_rc,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
@@ -4636,20 +4791,38 @@ impl AppState {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
 
-        let resize_hint_rc = RECT {
-            left: self.pos_h_val_rect.right + self.s(32),
-            top: row2_top,
-            right: tr.right - self.s(12),
-            bottom: row2_bot,
-        };
-        draw_text(
-            hdc,
-            self.font_small,
-            self.theme.muted,
-            "Click % to reset",
-            &resize_hint_rc,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
+        let is_hub_selected = sel_item.map(|it| it.is_hub_fan()).unwrap_or(false);
+        if is_hub_selected {
+            let hub_lbl_rc = RECT {
+                left: self.pos_h_val_rect.right + self.s(30),
+                top: row2_top,
+                right: tr.right - self.s(182),
+                bottom: row2_bot,
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.muted,
+                "Hub",
+                &hub_lbl_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+        } else {
+            let resize_hint_rc = RECT {
+                left: self.pos_h_val_rect.right + self.s(32),
+                top: row2_top,
+                right: tr.right - self.s(12),
+                bottom: row2_bot,
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.muted,
+                "Click % to reset",
+                &resize_hint_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
 
         // ==================== Linked Header / Device Table ====================
         let col_top = self.pos_toolbar_rect.bottom + self.s(8);
@@ -4697,8 +4870,9 @@ impl AppState {
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
 
+        let selected_source_hdr = self.layout_item_source_header_id(&self.selected_layout_id);
         for row in &self.header_rows {
-            let is_selected = row.header_id == self.selected_layout_id;
+            let is_selected = row.header_id == selected_source_hdr;
             draw_frosted_box(
                 hdc,
                 &row.row_rect,
@@ -5252,6 +5426,22 @@ unsafe extern "system" fn wnd_proc(
             SetBkColor(hdc, st.theme.input_bg);
             st.input_brush as LRESULT
         }
+        WM_MEASUREITEM => {
+            let mis = lparam as *mut MEASUREITEMSTRUCT;
+            if !mis.is_null() && (*mis).CtlType == ODT_COMBOBOX {
+                (*mis).itemHeight = st.s(22).max(18) as u32;
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_DRAWITEM => {
+            let dis = lparam as *const DRAWITEMSTRUCT;
+            if !dis.is_null() && (*dis).CtlType == ODT_COMBOBOX {
+                draw_owner_combobox_item(st, &*dis);
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_NOTIFY => {
             let hdr = lparam as *const NMHDR;
             if !hdr.is_null() && (*hdr).code == NM_CUSTOMDRAW {
@@ -5741,6 +5931,9 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_HSCROLL => {
             let src = lparam as HWND;
+            if !src.is_null() {
+                InvalidateRect(src, null(), 0);
+            }
             if src == st.bright_slider {
                 let pos = SendMessageW(st.bright_slider, TBM_GETPOS, 0, 0) as i32;
                 let clamped = pos.clamp(0, 100) as u8;
@@ -5756,9 +5949,11 @@ unsafe extern "system" fn wnd_proc(
                     st.config.music_gain = clamped;
                     if src != st.light_music_gain_slider && !st.light_music_gain_slider.is_null() {
                         SendMessageW(st.light_music_gain_slider, TBM_SETPOS, 1, clamped as LPARAM);
+                        InvalidateRect(st.light_music_gain_slider, null(), 0);
                     }
                     if src != st.set_music_gain_slider && !st.set_music_gain_slider.is_null() {
                         SendMessageW(st.set_music_gain_slider, TBM_SETPOS, 1, clamped as LPARAM);
+                        InvalidateRect(st.set_music_gain_slider, null(), 0);
                     }
                     st.save_config_silent();
                     InvalidateRect(hwnd, null(), 0);
@@ -5945,7 +6140,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         to_wide("COMBOBOX").as_ptr(),
         null(),
-        WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        WS_CHILD | WS_TABSTOP | (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32,
         0,
         0,
         160,
@@ -5959,6 +6154,21 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         let w = to_wide(dir.display_name());
         SendMessageW(st.pos_sweep_combo, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
     }
+
+    st.pos_add_fan_btn = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide("+ Add Fan").as_ptr(),
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+        0,
+        0,
+        92,
+        26,
+        hwnd,
+        ID_POS_ADD_FAN_BTN as _,
+        hinst,
+        null(),
+    );
 
     st.pos_reset_layout_btn = CreateWindowExW(
         0,
@@ -5979,7 +6189,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         to_wide("COMBOBOX").as_ptr(),
         null(),
-        WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        WS_CHILD | WS_TABSTOP | (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32,
         0,
         0,
         82,
@@ -6028,7 +6238,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         to_wide("COMBOBOX").as_ptr(),
         null(),
-        WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        WS_CHILD | WS_TABSTOP | (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32,
         0,
         0,
         86,
@@ -6047,6 +6257,36 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         let w = to_wide(&lbl);
         SendMessageW(st.pos_fans_combo, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
     }
+
+    st.pos_hub_hdr_combo = CreateWindowExW(
+        0,
+        to_wide("COMBOBOX").as_ptr(),
+        null(),
+        WS_CHILD | WS_TABSTOP | (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32,
+        0,
+        0,
+        98,
+        180,
+        hwnd,
+        ID_POS_HUB_HDR_COMBO as _,
+        hinst,
+        null(),
+    );
+
+    st.pos_remove_fan_btn = CreateWindowExW(
+        0,
+        to_wide("BUTTON").as_ptr(),
+        to_wide("Remove").as_ptr(),
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+        0,
+        0,
+        64,
+        24,
+        hwnd,
+        ID_POS_REMOVE_FAN_BTN as _,
+        hinst,
+        null(),
+    );
 
     st.pos_w_dec_btn = CreateWindowExW(
         0,
@@ -6208,7 +6448,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
                     0,
                     to_wide("COMBOBOX").as_ptr(),
                     null(),
-                    WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+                    WS_CHILD | WS_TABSTOP | (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32,
                     0,
                     0,
                     80,
@@ -6249,7 +6489,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         to_wide("COMBOBOX").as_ptr(),
         null(),
-        WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        WS_CHILD | WS_TABSTOP | (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32,
         0,
         0,
         240,
@@ -6367,7 +6607,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         to_wide("COMBOBOX").as_ptr(),
         null(),
-        WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        WS_CHILD | WS_TABSTOP | (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32,
         0,
         0,
         240,
@@ -6649,6 +6889,66 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             if let Some(&dir) = SweepDirection::ALL.get(sel) {
                 st.config.layout.sweep_direction = dir;
                 st.commit_layout_change(hwnd, true);
+            }
+        }
+        ID_POS_ADD_FAN_BTN => {
+            // Link the newly added fan to the selected item's physical header (or first ARGB header)
+            let sel_src = st
+                .layout_item_source_header_id(&st.selected_layout_id)
+                .to_string();
+            let parent_hdr = if st.controller_info.headers.iter().any(|h| h.id == sel_src) {
+                sel_src
+            } else {
+                st.controller_info
+                    .headers
+                    .iter()
+                    .find(|h| h.kind == HeaderKind::Argb5V)
+                    .or_else(|| st.controller_info.headers.first())
+                    .map(|h| h.id.clone())
+                    .unwrap_or_default()
+            };
+            if !parent_hdr.is_empty() {
+                let new_id = st.config.layout.add_hub_fan(&parent_hdr);
+                st.selected_layout_id = new_id;
+                st.sync_position_inspector();
+                st.commit_layout_change(hwnd, true);
+                let parent_name = st.header_display_name(&parent_hdr);
+                st.status_is_error = false;
+                st.status_line =
+                    format!("Added fan on {parent_name} hub · Drag to place or change Hub header");
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+        ID_POS_REMOVE_FAN_BTN => {
+            let sel_id = st.selected_layout_id.clone();
+            let parent_hdr = st
+                .config
+                .layout
+                .item(&sel_id)
+                .map(|it| it.source_header_id().to_string())
+                .unwrap_or_default();
+            if st.config.layout.remove_hub_fan(&sel_id) {
+                st.selected_layout_id = parent_hdr;
+                st.ensure_layout_defaults();
+                st.sync_position_inspector();
+                st.commit_layout_change(hwnd, true);
+                st.status_is_error = false;
+                st.status_line = "Removed added hub fan".into();
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+        ID_POS_HUB_HDR_COMBO if code == CBN_SELCHANGE => {
+            let sel = SendMessageW(st.pos_hub_hdr_combo, CB_GETCURSEL, 0, 0) as usize;
+            if let Some(target_hdr) = st.controller_info.headers.get(sel).map(|h| h.id.clone()) {
+                let sel_id = st.selected_layout_id.clone();
+                if let Some(item) = st.config.layout.item_mut(&sel_id) {
+                    if item.is_hub_fan() {
+                        item.header_id = Some(target_hdr.clone());
+                    }
+                }
+                st.sync_position_inspector();
+                st.commit_layout_change(hwnd, true);
+                InvalidateRect(hwnd, null(), 0);
             }
         }
         ID_POS_RESET_LAYOUT_BTN => {
@@ -6943,6 +7243,7 @@ fn control_on_card(st: &AppState, ctrl: HWND) -> bool {
         || ctrl == st.power_btn
         || ctrl == st.pos_rotate_btn
         || ctrl == st.pos_flip_btn
+        || ctrl == st.pos_remove_fan_btn
         || ctrl == st.pos_w_dec_btn
         || ctrl == st.pos_w_inc_btn
         || ctrl == st.pos_h_dec_btn
@@ -7020,6 +7321,60 @@ unsafe fn paint_control_backdrop(
     }
 }
 
+unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
+    let hdc = dis.hDC;
+    let rc = dis.rcItem;
+    let selected = (dis.itemState & ODS_SELECTED) != 0;
+    let is_edit = (dis.itemState & ODS_COMBOBOXEDIT) != 0;
+    let disabled = (dis.itemState & ODS_DISABLED) != 0;
+
+    let (bg_col, txt_col) = if selected && !is_edit {
+        (st.theme.accent, 0x00FFFFFF)
+    } else if disabled {
+        (st.theme.surface, st.theme.muted)
+    } else {
+        (st.theme.input_bg, st.theme.text)
+    };
+
+    let bg_br = CreateSolidBrush(bg_col);
+    FillRect(hdc, &rc, bg_br);
+    DeleteObject(bg_br as _);
+
+    if dis.itemID == u32::MAX {
+        return;
+    }
+    let len = SendMessageW(dis.hwndItem, CB_GETLBTEXTLEN, dis.itemID as WPARAM, 0);
+    if len < 0 || len > 512 {
+        return;
+    }
+    let mut buf = vec![0u16; (len as usize) + 2];
+    let got = SendMessageW(
+        dis.hwndItem,
+        CB_GETLBTEXT,
+        dis.itemID as WPARAM,
+        buf.as_mut_ptr() as LPARAM,
+    );
+    if got <= 0 {
+        return;
+    }
+    let text = String::from_utf16_lossy(&buf[..(got as usize)]);
+    SetBkMode(hdc, TRANSPARENT as i32);
+    let txt_rc = RECT {
+        left: rc.left + st.s(7),
+        top: rc.top,
+        right: (rc.right - st.s(4)).max(rc.left + st.s(8)),
+        bottom: rc.bottom,
+    };
+    draw_text(
+        hdc,
+        st.font_regular,
+        txt_col,
+        &text,
+        &txt_rc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+}
+
 unsafe fn handle_custom_draw(
     parent: HWND,
     st: &AppState,
@@ -7041,14 +7396,26 @@ unsafe fn handle_custom_draw(
     let focused = (state & CDIS_FOCUS) != 0;
     let disabled = (state & CDIS_DISABLED) != 0 || IsWindowEnabled(ctrl) == 0;
 
-    // 1. Custom-drawn Trackbars / Sliders (use GetClientRect because ComCtl32 passes empty cd.rc on CDDS_PREPAINT!)
+    // 1. Custom-drawn Trackbars / Sliders (double-buffered across full GetClientRect so dragging never smears!)
     if is_trackbar_ctrl(st, ctrl) {
         let mut rc: RECT = zeroed();
         GetClientRect(ctrl, &mut rc);
-        if rc.right <= rc.left || rc.bottom <= rc.top {
+        let cw = rc.right - rc.left;
+        let ch = rc.bottom - rc.top;
+        if cw <= 0 || ch <= 0 {
             return Some(CDRF_SKIPDEFAULT as LRESULT);
         }
-        paint_control_backdrop(st, parent, ctrl, hdc, &rc);
+
+        let mem_dc = CreateCompatibleDC(hdc);
+        let mem_bmp = CreateCompatibleBitmap(hdc, cw, ch);
+        let old_bmp = SelectObject(mem_dc, mem_bmp as _);
+        let local_rc = RECT {
+            left: 0,
+            top: 0,
+            right: cw,
+            bottom: ch,
+        };
+        paint_control_backdrop(st, parent, ctrl, mem_dc, &local_rc);
 
         let min_v = SendMessageW(ctrl, TBM_GETRANGEMIN, 0, 0) as i32;
         let max_v = SendMessageW(ctrl, TBM_GETRANGEMAX, 0, 0) as i32;
@@ -7064,9 +7431,9 @@ unsafe fn handle_custom_draw(
             &mut thumb_native as *mut RECT as LPARAM,
         );
         let pad_x = st.s(10);
-        let track_l = rc.left + pad_x;
-        let track_r = (rc.right - pad_x).max(track_l + 4);
-        let mid_y = (rc.top + rc.bottom) / 2;
+        let track_l = pad_x;
+        let track_r = (cw - pad_x).max(track_l + 4);
+        let mid_y = ch / 2;
         let track_h = st.s(6).max(5);
         let track_t = mid_y - track_h / 2;
         let track_b = track_t + track_h;
@@ -7093,7 +7460,7 @@ unsafe fn handle_custom_draw(
             right: track_r,
             bottom: track_b,
         };
-        draw_rounded_box(hdc, &track_rc, track_h, bg_track_col, track_border);
+        draw_rounded_box(mem_dc, &track_rc, track_h, bg_track_col, track_border);
 
         if thumb_cx > track_l + 1 {
             let fill_rc = RECT {
@@ -7102,7 +7469,7 @@ unsafe fn handle_custom_draw(
                 right: thumb_cx,
                 bottom: track_b,
             };
-            draw_rounded_box(hdc, &fill_rc, track_h, st.theme.accent, st.theme.accent);
+            draw_rounded_box(mem_dc, &fill_rc, track_h, st.theme.accent, st.theme.accent);
         }
 
         let thumb_r = if pressed || hot {
@@ -7117,26 +7484,26 @@ unsafe fn handle_custom_draw(
         } else {
             st.theme.accent
         };
-        let ring_col = if st.theme.dark {
-            0x00FFFFFF
-        } else {
-            0x00FFFFFF
-        };
         let t_br = CreateSolidBrush(outer_col);
-        let t_pen = CreatePen(PS_SOLID, st.s(2).max(2), ring_col);
-        let old_b = SelectObject(hdc, t_br as _);
-        let old_p = SelectObject(hdc, t_pen as _);
+        let t_pen = CreatePen(PS_SOLID, st.s(2).max(2), 0x00FFFFFF);
+        let old_b = SelectObject(mem_dc, t_br as _);
+        let old_p = SelectObject(mem_dc, t_pen as _);
         Ellipse(
-            hdc,
+            mem_dc,
             thumb_cx - thumb_r,
             mid_y - thumb_r,
             thumb_cx + thumb_r,
             mid_y + thumb_r,
         );
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_p);
+        SelectObject(mem_dc, old_b);
+        SelectObject(mem_dc, old_p);
         DeleteObject(t_br as _);
         DeleteObject(t_pen as _);
+
+        BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY);
+        SelectObject(mem_dc, old_bmp);
+        DeleteObject(mem_bmp as _);
+        DeleteDC(mem_dc);
 
         return Some(CDRF_SKIPDEFAULT as LRESULT);
     }

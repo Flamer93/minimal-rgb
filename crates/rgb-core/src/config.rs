@@ -433,6 +433,11 @@ impl AppConfig {
                 "fan_count = {}\n",
                 crate::layout::clamp_fan_count(item.fan_count)
             ));
+            if let Some(ref hdr) = item.header_id {
+                if !hdr.is_empty() {
+                    out.push_str(&format!("header = \"{}\"\n", escape_str(hdr)));
+                }
+            }
         }
 
         out
@@ -617,6 +622,10 @@ impl AppConfig {
                         if let Ok(n) = val.parse::<u8>() {
                             item.fan_count = crate::layout::clamp_fan_count(n);
                         }
+                    }
+                    "header" | "header_id" => {
+                        let s = unquote(val);
+                        item.header_id = if s.is_empty() { None } else { Some(s) };
                     }
                     _ => {}
                 },
@@ -837,6 +846,7 @@ mod tests {
                 items: vec![
                     LayoutItem {
                         id: "d_led1".into(),
+                        header_id: None,
                         x: 0.25,
                         y: 0.85,
                         kind: LayoutItemKind::Aio,
@@ -848,6 +858,7 @@ mod tests {
                     },
                     LayoutItem {
                         id: "gpu".into(),
+                        header_id: None,
                         x: 0.5,
                         y: 0.625,
                         kind: LayoutItemKind::Gpu,
@@ -1039,5 +1050,18 @@ mod tests {
                 vec![Rgb::new(0x11, 0x22, 0x33), Rgb::new(0x44, 0x55, 0x66)]
             );
         }
+    }
+
+    #[test]
+    fn hub_fan_layout_item_roundtrips_through_toml() {
+        let mut cfg = AppConfig::default();
+        let hub_id = cfg.layout.add_hub_fan("d_led1");
+        let toml = cfg.to_toml();
+        assert!(toml.contains("header = \"d_led1\""));
+        let parsed = AppConfig::parse_toml(&toml);
+        let item = parsed.layout.item(&hub_id).expect("hub item parsed back");
+        assert!(item.is_hub_fan());
+        assert_eq!(item.source_header_id(), "d_led1");
+        assert_eq!(item.kind, LayoutItemKind::Fan);
     }
 }

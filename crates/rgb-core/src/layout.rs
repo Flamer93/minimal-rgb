@@ -179,6 +179,9 @@ pub struct LayoutItem {
     pub scale_y: f32,
     /// Number of fans daisy-chained on this item (used by `Fan` and `Aio`, `1..=8`).
     pub fan_count: u8,
+    /// Optional physical header ID when this item is an extra user-added fan/group plugged into
+    /// a fan hub or splitter (`None` for primary motherboard headers & `"gpu"`).
+    pub header_id: Option<String>,
 }
 
 impl LayoutItem {
@@ -200,7 +203,24 @@ impl LayoutItem {
             scale_x: DEFAULT_LAYOUT_SCALE,
             scale_y: DEFAULT_LAYOUT_SCALE,
             fan_count: MIN_LAYOUT_FAN_COUNT,
+            header_id: None,
         }
+    }
+
+    pub fn with_header_id(mut self, header_id: impl Into<String>) -> Self {
+        let h = header_id.into();
+        self.header_id = if h.is_empty() { None } else { Some(h) };
+        self
+    }
+
+    /// Physical header ID driving this item (either its linked hub parent or its own `id`).
+    pub fn source_header_id(&self) -> &str {
+        self.header_id.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Returns `true` when this item is an extra user-added hub fan/device on the canvas.
+    pub fn is_hub_fan(&self) -> bool {
+        self.header_id.is_some()
     }
 
     pub fn with_scale(mut self, scale: f32) -> Self {
@@ -323,6 +343,80 @@ impl LayoutConfig {
         } else {
             self.items.push(item);
         }
+    }
+
+    /// Return all placed items driven by physical header `header_id` (primary item first, then
+    /// any user-added fan hub entries linked to that header).
+    pub fn items_for_header<'a>(&'a self, header_id: &str) -> Vec<&'a LayoutItem> {
+        let mut out = Vec::new();
+        if let Some(primary) = self.items.iter().find(|it| it.id == header_id) {
+            out.push(primary);
+        }
+        for it in &self.items {
+            if it.header_id.as_deref() == Some(header_id) && it.id != header_id {
+                out.push(it);
+            }
+        }
+        out
+    }
+
+    /// Add an extra fan/group on the 2D PC case canvas linked to a physical motherboard header
+    /// (for users running a 1-to-N ARGB fan hub or splitter plugged into one header).
+    pub fn add_hub_fan(&mut self, parent_header_id: &str) -> String {
+        let mut n: usize = 1;
+        let new_id = loop {
+            let cand = format!("hub_{}_{}", parent_header_id, n);
+            if self.item(&cand).is_none() {
+                break cand;
+            }
+            n += 1;
+        };
+
+        // Pick a sensible non-overlapping spot inside the mid-tower case
+        const CANDIDATES: [(f32, f32, u16); 6] = [
+            (0.86, 0.44, 90), // Front intake
+            (0.14, 0.28, 90), // Rear exhaust
+            (0.50, 0.14, 0),  // Top exhaust
+            (0.50, 0.86, 0),  // Bottom intake
+            (0.86, 0.22, 90), // Front-upper
+            (0.86, 0.68, 90), // Front-lower
+        ];
+        let mut best = CANDIDATES[0];
+        let mut best_min_dist2 = -1.0_f32;
+        for cand in CANDIDATES {
+            let min_d2 = self
+                .items
+                .iter()
+                .map(|it| {
+                    let dx = it.x - cand.0;
+                    let dy = it.y - cand.1;
+                    dx * dx + dy * dy
+                })
+                .fold(f32::INFINITY, f32::min);
+            if min_d2 > best_min_dist2 {
+                best_min_dist2 = min_d2;
+                best = cand;
+            }
+        }
+
+        let item = LayoutItem::new(
+            new_id.clone(),
+            best.0,
+            best.1,
+            LayoutItemKind::Fan,
+            best.2,
+            false,
+        )
+        .with_header_id(parent_header_id);
+        self.items.push(item);
+        new_id
+    }
+
+    /// Remove a user-added hub fan item (never removes real hardware headers or the GPU).
+    pub fn remove_hub_fan(&mut self, id: &str) -> bool {
+        let before = self.items.len();
+        self.items.retain(|it| !(it.id == id && it.is_hub_fan()));
+        self.items.len() != before
     }
 
     /// Ensure every detected motherboard header and (when `include_gpu`) the GPU entry have
@@ -797,5 +891,30 @@ mod tests {
             .with_fan_count(3);
         assert_eq!(aio_rad.effective_fan_count(), 3);
         assert!(aio_rad.effective_span() > 0.35);
+    }
+
+    #[test]
+    fn fan_hub_add_group_and_remove_work_cleanly() {
+        let mut layout = LayoutConfig::default();
+        layout.items.push(LayoutItem::new(
+            "d_led1",
+            0.5,
+            0.85,
+            LayoutItemKind::Fan,
+            0,
+            false,
+        ));
+        let hub1 = layout.add_hub_fan("d_led1");
+        let hub2 = layout.add_hub_fan("d_led1");
+        assert_ne!(hub1, hub2);
+        assert_eq!(layout.items_for_header("d_led1").len(), 3);
+        assert!(layout.item(&hub1).unwrap().is_hub_fan());
+        assert_eq!(layout.item(&hub1).unwrap().source_header_id(), "d_led1");
+
+        // Primary header cannot be removed via remove_hub_fan
+        assert!(!layout.remove_hub_fan("d_led1"));
+        // Hub fan removes cleanly
+        assert!(layout.remove_hub_fan(&hub1));
+        assert_eq!(layout.items_for_header("d_led1").len(), 2);
     }
 }

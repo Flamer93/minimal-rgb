@@ -234,23 +234,60 @@ pub fn evaluate_spatial_effect_frame(
     let mut header_led_colors = Vec::with_capacity(headers.len());
     for (idx, h) in headers.iter().enumerate() {
         let cfg = header_configs.iter().find(|c| c.id == h.id);
-        let item = layout
-            .item(&h.id)
-            .cloned()
-            .unwrap_or_else(|| default_item_for_header(h, cfg.and_then(|c| c.custom_name.as_deref()), idx));
+        let group: Vec<crate::layout::LayoutItem> = {
+            let items = layout.items_for_header(&h.id);
+            if items.is_empty() {
+                vec![default_item_for_header(
+                    h,
+                    cfg.and_then(|c| c.custom_name.as_deref()),
+                    idx,
+                )]
+            } else {
+                items.into_iter().cloned().collect()
+            }
+        };
 
         if h.kind == HeaderKind::Argb5V {
             let led_count = cfg
                 .map(|c| c.led_count.clamp(1, h.max_led_count.max(1)))
                 .unwrap_or(h.default_led_count.max(1)) as usize;
             let mut strip = Vec::with_capacity(led_count);
-            for led_idx in 0..led_count {
-                let spatial_t = sample_item_led_t(&item, led_idx, led_count, dir);
-                strip.push(sample_at(spatial_t));
+            if group.len() == 1 {
+                let item = &group[0];
+                for led_idx in 0..led_count {
+                    let spatial_t = sample_item_led_t(item, led_idx, led_count, dir);
+                    strip.push(sample_at(spatial_t));
+                }
+            } else {
+                // Distribute the header's LEDs proportionally across all fan-hub groups linked
+                // to this physical header (weighted by each placed group's fan count).
+                let total_weight: usize = group
+                    .iter()
+                    .map(|it| it.effective_fan_count() as usize)
+                    .sum::<usize>()
+                    .max(1);
+                let mut assigned = 0usize;
+                for (gi, item) in group.iter().enumerate() {
+                    let share = if gi + 1 == group.len() {
+                        led_count.saturating_sub(assigned)
+                    } else {
+                        let w = item.effective_fan_count() as usize;
+                        ((led_count * w) / total_weight).max(1).min(led_count.saturating_sub(assigned))
+                    };
+                    for local_idx in 0..share {
+                        let spatial_t = sample_item_led_t(item, local_idx, share.max(1), dir);
+                        strip.push(sample_at(spatial_t));
+                    }
+                    assigned += share;
+                }
+                while strip.len() < led_count {
+                    let spatial_t = sample_item_center_t(&group[0], dir);
+                    strip.push(sample_at(spatial_t));
+                }
             }
             header_led_colors.push((h.id.clone(), strip));
         } else {
-            let spatial_t = sample_item_center_t(&item, dir);
+            let spatial_t = sample_item_center_t(&group[0], dir);
             header_led_colors.push((h.id.clone(), vec![sample_at(spatial_t)]));
         }
     }
