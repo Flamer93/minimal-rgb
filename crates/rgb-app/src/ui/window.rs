@@ -33,8 +33,8 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
     CreateEllipticRgn, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC,
-    DeleteObject, DrawTextW, Ellipse, EndPaint, ExtSelectClipRgn, FillRect, FrameRect,
-    GdiAlphaBlend, GetStockObject, IntersectClipRect, InvalidateRect, LineTo, MoveToEx,
+    DeleteObject, DrawFocusRect, DrawTextW, Ellipse, EndPaint, ExtSelectClipRgn, FillRect,
+    FrameRect, GdiAlphaBlend, GetStockObject, IntersectClipRect, InvalidateRect, LineTo, MoveToEx,
     RedrawWindow, RestoreDC, RoundRect, SaveDC, ScreenToClient, SelectObject, SetBkColor,
     SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
@@ -56,7 +56,8 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, IsWindowEnabled, ReleaseCapture, SetCapture,
+    EnableWindow, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, VK_1, VK_2, VK_3,
+    VK_CONTROL, VK_LEFT, VK_RIGHT,
 };
 use windows_sys::Win32::UI::Shell::{
     SetCurrentProcessExplicitAppUserModelID, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE,
@@ -80,8 +81,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE,
     WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY,
     WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_HSCROLL, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_NOTIFY, WM_NULL, WM_PAINT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_TIMER, WM_USER, WNDCLASSEXW, WS_BORDER,
+    WM_KEYDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_NOTIFY, WM_NULL, WM_PAINT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_TIMER, WM_USER,
+    WNDCLASSEXW, WS_BORDER,
     WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP,
     WS_VISIBLE,
 };
@@ -1758,10 +1760,11 @@ impl AppState {
         if self.power_btn.is_null() {
             return;
         }
+        // Action wording matches the tray menu so demos read as a clear verb, not a status.
         let label = if self.config.power_on {
-            "Lights: On"
+            "Turn Lights Off"
         } else {
-            "Lights: Off"
+            "Turn Lights On"
         };
         let w = to_wide(label);
         unsafe {
@@ -1796,11 +1799,14 @@ impl AppState {
                 self.save_custom_btn,
                 self.bright_slider,
                 self.power_btn,
-                self.apply_save_btn,
             ] {
                 if !h.is_null() {
                     ShowWindow(h, show_light);
                 }
+            }
+            // Apply & Save stays visible on every tab so demos always have a clear primary action.
+            if !self.apply_save_btn.is_null() {
+                ShowWindow(self.apply_save_btn, if splash { SW_HIDE } else { SW_SHOW });
             }
             if !self.light_music_gain_slider.is_null() {
                 let show_gain = if !splash
@@ -1821,10 +1827,6 @@ impl AppState {
                 self.pos_kind_combo,
                 self.pos_rotate_btn,
                 self.pos_flip_btn,
-                self.pos_w_dec_btn,
-                self.pos_w_inc_btn,
-                self.pos_h_dec_btn,
-                self.pos_h_inc_btn,
                 self.hdr_reset_btn,
                 self.hdr_reset_names_btn,
             ] {
@@ -1833,6 +1835,7 @@ impl AppState {
                 }
             }
             let sel_item = self.config.layout.item(&self.selected_layout_id);
+            let is_hub = sel_item.map(|it| it.is_hub_fan()).unwrap_or(false);
             if !self.pos_fans_combo.is_null() {
                 let supports_fans = sel_item
                     .map(|it| it.kind.supports_fan_count())
@@ -1845,10 +1848,23 @@ impl AppState {
                 };
                 ShowWindow(self.pos_fans_combo, show_fans);
             }
-            let show_hub = if !splash
-                && self.active_tab == ActiveTab::Position
-                && sel_item.map(|it| it.is_hub_fan()).unwrap_or(false)
-            {
+            // Hub fans trade Width/Height for Hub + Remove so the inspector stays uncrowded.
+            let show_resize = if !splash && self.active_tab == ActiveTab::Position && !is_hub {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            };
+            for h in [
+                self.pos_w_dec_btn,
+                self.pos_w_inc_btn,
+                self.pos_h_dec_btn,
+                self.pos_h_inc_btn,
+            ] {
+                if !h.is_null() {
+                    ShowWindow(h, show_resize);
+                }
+            }
+            let show_hub = if !splash && self.active_tab == ActiveTab::Position && is_hub {
                 SW_SHOW
             } else {
                 SW_HIDE
@@ -1876,7 +1892,6 @@ impl AppState {
                 self.set_fan_leds_edit,
                 self.set_mode_add_btn,
                 self.set_mode_reset_btn,
-                self.set_music_gain_slider,
                 self.theme_combo,
                 self.set_bg_chk,
                 self.set_startup_chk,
@@ -1888,6 +1903,17 @@ impl AppState {
                 if !h.is_null() {
                     ShowWindow(h, show_set);
                 }
+            }
+            if !self.set_music_gain_slider.is_null() {
+                let show_amp = if !splash
+                    && self.active_tab == ActiveTab::Settings
+                    && self.config.mode == HardwareMode::MusicSync
+                {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                };
+                ShowWindow(self.set_music_gain_slider, show_amp);
             }
         }
     }
@@ -1951,9 +1977,11 @@ impl AppState {
         }
 
         let is_music_mode = self.config.mode == HardwareMode::MusicSync;
+        // Keep the SV hero tall and stable so enabling 2-color / Music Sync doesn't collapse the
+        // first viewport mid-demo. Mild shrink only when both extra rows are present.
         let sv_h = match (self.config.two_color_mode, is_music_mode) {
-            (true, true) => self.s(214),
-            (true, false) | (false, true) => self.s(244),
+            (true, true) => self.s(248),
+            (true, false) | (false, true) => self.s(262),
             (false, false) => self.s(278),
         };
         self.sv_rect = RECT {
@@ -2089,7 +2117,7 @@ impl AppState {
         }
 
         // Active Mode readout pill (click to open Settings) + Lights On/Off button
-        let power_w = self.s(118);
+        let power_w = self.s(148);
         self.mode_pill_rect = RECT {
             left: pad,
             top: y,
@@ -2112,28 +2140,6 @@ impl AppState {
             right: pad + inner_w + self.s(8),
             bottom: y + self.s(40),
         };
-        y += self.s(48);
-
-        // Footer bar: status on left, Apply & Save primary button on right
-        let apply_w = self.s(140);
-        let apply_h = self.s(34);
-        let bottom_y = (self.s(BASE_HEIGHT) - self.s(50)).max(y);
-        self.status_bar_rect = RECT {
-            left: pad,
-            top: bottom_y,
-            right: pad + inner_w - apply_w - self.s(12),
-            bottom: bottom_y + apply_h,
-        };
-        unsafe {
-            MoveWindow(
-                self.apply_save_btn,
-                pad + inner_w - apply_w,
-                bottom_y,
-                apply_w,
-                apply_h,
-                1,
-            );
-        }
 
         // ==================== TAB 2: POSITION (2D PC CASE + HEADERS) ====================
         let pos_top_y = content_y;
@@ -2199,26 +2205,49 @@ impl AppState {
         let fans_combo_w = self.s(84);
         let btn_w = self.s(26);
         let val_w = self.s(46);
-        let w_dec_x = pad + self.s(192);
-        let w_inc_x = w_dec_x + btn_w + val_w;
-        self.pos_w_val_rect = RECT {
-            left: w_dec_x + btn_w,
-            top: insp_row2_y,
-            right: w_inc_x,
-            bottom: insp_row2_y + self.s(24),
+        let hub_selected = self
+            .config
+            .layout
+            .item(&self.selected_layout_id)
+            .map(|it| it.is_hub_fan())
+            .unwrap_or(false);
+        // Hub tools replace Width/Height on row 2 so the inspector never overflows.
+        let (w_dec_x, w_inc_x, h_dec_x, h_inc_x, hub_combo_x, rm_btn_x, rm_btn_w, hub_combo_w) =
+            if hub_selected {
+                let rm_btn_w = self.s(72);
+                let rm_btn_x = pad + inner_w - self.s(10) - rm_btn_w;
+                let hub_combo_w = self.s(120);
+                let hub_combo_x = rm_btn_x - self.s(8) - hub_combo_w;
+                (
+                    -1000, -1000, -1000, -1000, hub_combo_x, rm_btn_x, rm_btn_w, hub_combo_w,
+                )
+            } else {
+                let w_dec_x = pad + self.s(192);
+                let w_inc_x = w_dec_x + btn_w + val_w;
+                let h_dec_x = pad + self.s(354);
+                let h_inc_x = h_dec_x + btn_w + val_w;
+                (w_dec_x, w_inc_x, h_dec_x, h_inc_x, -1000, -1000, self.s(64), self.s(98))
+            };
+        self.pos_w_val_rect = if hub_selected {
+            zero_rect()
+        } else {
+            RECT {
+                left: w_dec_x + btn_w,
+                top: insp_row2_y,
+                right: w_inc_x,
+                bottom: insp_row2_y + self.s(24),
+            }
         };
-        let h_dec_x = pad + self.s(354);
-        let h_inc_x = h_dec_x + btn_w + val_w;
-        self.pos_h_val_rect = RECT {
-            left: h_dec_x + btn_w,
-            top: insp_row2_y,
-            right: h_inc_x,
-            bottom: insp_row2_y + self.s(24),
+        self.pos_h_val_rect = if hub_selected {
+            zero_rect()
+        } else {
+            RECT {
+                left: h_dec_x + btn_w,
+                top: insp_row2_y,
+                right: h_inc_x,
+                bottom: insp_row2_y + self.s(24),
+            }
         };
-        let rm_btn_w = self.s(64);
-        let rm_btn_x = pad + inner_w - self.s(10) - rm_btn_w;
-        let hub_combo_w = self.s(98);
-        let hub_combo_x = rm_btn_x - self.s(6) - hub_combo_w;
         unsafe {
             MoveWindow(self.pos_kind_combo, kind_x, insp_row1_y, kind_w, self.s(160), 1);
             MoveWindow(self.pos_rotate_btn, rot_x, insp_row1_y, rot_w, self.s(24), 1);
@@ -2231,26 +2260,29 @@ impl AppState {
                 self.s(180),
                 1,
             );
-            MoveWindow(self.pos_w_dec_btn, w_dec_x, insp_row2_y, btn_w, self.s(24), 1);
-            MoveWindow(self.pos_w_inc_btn, w_inc_x, insp_row2_y, btn_w, self.s(24), 1);
-            MoveWindow(self.pos_h_dec_btn, h_dec_x, insp_row2_y, btn_w, self.s(24), 1);
-            MoveWindow(self.pos_h_inc_btn, h_inc_x, insp_row2_y, btn_w, self.s(24), 1);
-            MoveWindow(
-                self.pos_hub_hdr_combo,
-                hub_combo_x,
-                insp_row2_y,
-                hub_combo_w,
-                self.s(180),
-                1,
-            );
-            MoveWindow(
-                self.pos_remove_fan_btn,
-                rm_btn_x,
-                insp_row2_y,
-                rm_btn_w,
-                self.s(24),
-                1,
-            );
+            if hub_selected {
+                MoveWindow(
+                    self.pos_hub_hdr_combo,
+                    hub_combo_x,
+                    insp_row2_y,
+                    hub_combo_w,
+                    self.s(180),
+                    1,
+                );
+                MoveWindow(
+                    self.pos_remove_fan_btn,
+                    rm_btn_x,
+                    insp_row2_y,
+                    rm_btn_w,
+                    self.s(24),
+                    1,
+                );
+            } else {
+                MoveWindow(self.pos_w_dec_btn, w_dec_x, insp_row2_y, btn_w, self.s(24), 1);
+                MoveWindow(self.pos_w_inc_btn, w_inc_x, insp_row2_y, btn_w, self.s(24), 1);
+                MoveWindow(self.pos_h_dec_btn, h_dec_x, insp_row2_y, btn_w, self.s(24), 1);
+                MoveWindow(self.pos_h_inc_btn, h_inc_x, insp_row2_y, btn_w, self.s(24), 1);
+            }
         }
 
         let mut hy = self.pos_toolbar_rect.bottom + self.s(28);
@@ -2327,9 +2359,14 @@ impl AppState {
 
         // ==================== TAB 3: SETTINGS ====================
         let mut sy = content_y;
+        let show_settings_amp = self.config.mode == HardwareMode::MusicSync;
 
-        // Card 1: Lighting Mode & Appearance (Mode + 2-color + Mode Colors + LEDs/fan + Music Amp + Theme)
-        let card0_h = self.s(210);
+        // Card 1: Lighting Mode & Appearance (Mode + 2-color + Mode Colors + LEDs/fan + optional Music Amp + Theme)
+        let card0_h = if show_settings_amp {
+            self.s(210)
+        } else {
+            self.s(180)
+        };
         self.set_card_appear_rect = RECT {
             left: pad,
             top: sy,
@@ -2377,35 +2414,44 @@ impl AppState {
                 self.set_fan_leds_edit,
                 pad + self.s(128),
                 fan_y,
-                self.s(60),
+                self.s(52),
                 self.s(24),
                 1,
             );
         }
 
-        // Row 4: Music Sync Amplifier slider
-        let amp_y = sy + self.s(144);
+        // Row 4: Music Sync Amplifier slider (only when Music Sync is the active mode)
         let amp_val_w = self.s(50);
-        self.set_music_gain_row_rect = RECT {
-            left: pad + self.s(16),
-            top: amp_y,
-            right: pad + inner_w - self.s(16),
-            bottom: amp_y + self.s(24),
+        if show_settings_amp {
+            let amp_y = sy + self.s(144);
+            self.set_music_gain_row_rect = RECT {
+                left: pad + self.s(16),
+                top: amp_y,
+                right: pad + inner_w - self.s(16),
+                bottom: amp_y + self.s(24),
+            };
+            unsafe {
+                MoveWindow(
+                    self.set_music_gain_slider,
+                    pad + self.s(128),
+                    amp_y,
+                    (inner_w - self.s(144) - amp_val_w).max(self.s(160)),
+                    self.s(24),
+                    1,
+                );
+            }
+        } else {
+            self.set_music_gain_row_rect = zero_rect();
+        }
+
+        // App Theme dropdown sits under Music Amp when shown, otherwise under LEDs / Fan.
+        let theme_y = if show_settings_amp {
+            sy + self.s(174)
+        } else {
+            sy + self.s(144)
         };
         unsafe {
-            MoveWindow(
-                self.set_music_gain_slider,
-                pad + self.s(128),
-                amp_y,
-                (inner_w - self.s(144) - amp_val_w).max(self.s(160)),
-                self.s(24),
-                1,
-            );
-        }
-
-        // Row 5: App Theme dropdown
-        unsafe {
-            MoveWindow(self.theme_combo, combo_x, sy + self.s(174), combo_w, self.s(140), 1);
+            MoveWindow(self.theme_combo, combo_x, theme_y, combo_w, self.s(140), 1);
         }
         sy += card0_h + self.s(12);
 
@@ -2487,15 +2533,37 @@ impl AppState {
         }
         sy += card3_h + self.s(12);
 
-        // Quit button bottom-right
+        // Quit button sits above the shared footer so Apply & Save stays visible on Settings.
         let quit_w = self.s(164);
+        let footer_reserve = self.s(56);
         unsafe {
             MoveWindow(
                 self.set_quit_btn,
                 pad + inner_w - quit_w,
-                sy.min(self.s(BASE_HEIGHT) - self.s(42)),
+                sy.min(self.s(BASE_HEIGHT) - footer_reserve - self.s(34)),
                 quit_w,
                 self.s(30),
+                1,
+            );
+        }
+
+        // Shared footer on every tab: status on left, Apply & Save primary button on right.
+        let apply_w = self.s(140);
+        let apply_h = self.s(34);
+        let bottom_y = self.s(BASE_HEIGHT) - self.s(50);
+        self.status_bar_rect = RECT {
+            left: pad,
+            top: bottom_y,
+            right: pad + inner_w - apply_w - self.s(12),
+            bottom: bottom_y + apply_h,
+        };
+        unsafe {
+            MoveWindow(
+                self.apply_save_btn,
+                pad + inner_w - apply_w,
+                bottom_y,
+                apply_w,
+                apply_h,
                 1,
             );
         }
@@ -2723,6 +2791,9 @@ impl AppState {
     }
 
     fn rescan_hardware(&mut self, hwnd: HWND) {
+        let board = read_motherboard_info();
+        self.board_label = board.display_label();
+        self.bios_version = board.bios_version.clone();
         self.conflicts = detect_conflicts();
         if !self.use_mock {
             let detected = detect_controllers();
@@ -2736,6 +2807,8 @@ impl AppState {
         }
         self.ensure_layout_defaults();
         self.sync_position_inspector();
+        self.layout_controls(hwnd);
+        self.sync_tab_visibility();
         self.status_is_error = !self.use_mock && self.controller.is_none() && self.gpu.is_none();
         self.status_line = if self.status_is_error {
             "No RGB hardware detected".into()
@@ -2749,6 +2822,7 @@ impl AppState {
         if self.effect_engine.is_some() {
             self.sync_effect_engine(hwnd);
         }
+        self.update_tray_tooltip(hwnd);
         unsafe {
             InvalidateRect(hwnd, null(), 0);
         }
@@ -2824,6 +2898,7 @@ impl AppState {
                     ActiveTab::Position => self.paint_position_tab(mem_dc),
                     ActiveTab::Settings => self.paint_settings_tab(mem_dc),
                 }
+                self.paint_status_footer(mem_dc);
             }
 
             BitBlt(screen_dc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
@@ -3025,6 +3100,23 @@ impl AppState {
                 &sub_rc,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
+
+            let skip_top = sub_top + self.s(34);
+            let skip_rc = RECT {
+                left: pad,
+                top: skip_top,
+                right: width - pad,
+                bottom: skip_top + self.s(20),
+            };
+            let skip_col = blend_colorref(self.theme.bg, self.theme.muted, txt_alpha * 0.72);
+            draw_text(
+                hdc,
+                self.font_small,
+                skip_col,
+                "Click to skip",
+                &skip_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
         }
     }
 
@@ -3197,7 +3289,7 @@ impl AppState {
                     } else {
                         self.theme.muted
                     },
-                    &format!("{label}  {}", col.to_hex()),
+                    label,
                     &txt_rc,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
@@ -3554,7 +3646,10 @@ impl AppState {
             );
         }
 
-        // Frosted status pill on the footer bar for crisp legibility over the wave backdrop
+    }
+
+    unsafe fn paint_status_footer(&self, hdc: HDC) {
+        // Frosted status pill on the shared footer for crisp legibility over the backdrop.
         draw_frosted_box(
             hdc,
             &self.status_bar_rect,
@@ -3778,6 +3873,36 @@ impl AppState {
 
         // Draw draggable PC devices on the 2D canvas (selected item last so it renders on top)
         let mut visible = self.visible_layout_items();
+        if visible.is_empty() {
+            let empty_rc = RECT {
+                left: case_rc.left + self.s(16),
+                top: case_rc.top + (case_rc.bottom - case_rc.top) / 2 - self.s(28),
+                right: case_rc.right - self.s(16),
+                bottom: case_rc.top + (case_rc.bottom - case_rc.top) / 2 + self.s(28),
+            };
+            draw_text(
+                hdc,
+                self.font_bold,
+                self.theme.text,
+                "No RGB headers detected",
+                &empty_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            let empty_hint = RECT {
+                left: empty_rc.left,
+                top: empty_rc.bottom - self.s(4),
+                right: empty_rc.right,
+                bottom: empty_rc.bottom + self.s(22),
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.muted,
+                "Open Settings → Re-scan Hardware",
+                &empty_hint,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
         if let Some(pos) = visible.iter().position(|it| it.id == self.selected_layout_id) {
             let sel = visible.remove(pos);
             visible.push(sel);
@@ -4649,7 +4774,11 @@ impl AppState {
         );
         let sel_item = self.config.layout.item(&self.selected_layout_id);
         let sel_name = if self.selected_layout_id.is_empty() {
-            "None".to_string()
+            if self.visible_layout_items().is_empty() {
+                "No devices — Re-scan in Settings".to_string()
+            } else {
+                "None — click a device".to_string()
+            }
         } else {
             self.layout_item_display_name(&self.selected_layout_id)
         };
@@ -4739,75 +4868,75 @@ impl AppState {
             );
         }
 
-        let w_lbl_rc = RECT {
-            left: tr.left + self.s(142),
-            top: row2_top,
-            right: tr.left + self.s(186),
-            bottom: row2_bot,
-        };
-        draw_text(
-            hdc,
-            self.font_small,
-            self.theme.muted,
-            "Width",
-            &w_lbl_rc,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
-        );
-        let w_pct = sel_item
-            .map(|it| (quantize_scale(it.scale_x) * 100.0).round() as i32)
-            .unwrap_or(100);
-        draw_text(
-            hdc,
-            self.font_bold,
-            self.theme.accent,
-            &format!("{w_pct}%"),
-            &self.pos_w_val_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        let h_lbl_rc = RECT {
-            left: tr.left + self.s(302),
-            top: row2_top,
-            right: tr.left + self.s(348),
-            bottom: row2_bot,
-        };
-        draw_text(
-            hdc,
-            self.font_small,
-            self.theme.muted,
-            "Height",
-            &h_lbl_rc,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
-        );
-        let h_pct = sel_item
-            .map(|it| (quantize_scale(it.scale_y) * 100.0).round() as i32)
-            .unwrap_or(100);
-        draw_text(
-            hdc,
-            self.font_bold,
-            self.theme.accent,
-            &format!("{h_pct}%"),
-            &self.pos_h_val_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
         let is_hub_selected = sel_item.map(|it| it.is_hub_fan()).unwrap_or(false);
         if is_hub_selected {
             let hub_lbl_rc = RECT {
-                left: self.pos_h_val_rect.right + self.s(30),
+                left: tr.left + self.s(150),
                 top: row2_top,
-                right: tr.right - self.s(182),
+                right: tr.right - self.s(196),
                 bottom: row2_bot,
             };
             draw_text(
                 hdc,
                 self.font_small,
                 self.theme.muted,
-                "Hub",
+                "Header",
                 &hub_lbl_rc,
                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
             );
         } else {
+            let w_lbl_rc = RECT {
+                left: tr.left + self.s(142),
+                top: row2_top,
+                right: tr.left + self.s(186),
+                bottom: row2_bot,
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.muted,
+                "Width",
+                &w_lbl_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+            let w_pct = sel_item
+                .map(|it| (quantize_scale(it.scale_x) * 100.0).round() as i32)
+                .unwrap_or(100);
+            draw_text(
+                hdc,
+                self.font_bold,
+                self.theme.accent,
+                &format!("{w_pct}%"),
+                &self.pos_w_val_rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+
+            let h_lbl_rc = RECT {
+                left: tr.left + self.s(302),
+                top: row2_top,
+                right: tr.left + self.s(348),
+                bottom: row2_bot,
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.muted,
+                "Height",
+                &h_lbl_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+            let h_pct = sel_item
+                .map(|it| (quantize_scale(it.scale_y) * 100.0).round() as i32)
+                .unwrap_or(100);
+            draw_text(
+                hdc,
+                self.font_bold,
+                self.theme.accent,
+                &format!("{h_pct}%"),
+                &self.pos_h_val_rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+
             let resize_hint_rc = RECT {
                 left: self.pos_h_val_rect.right + self.s(32),
                 top: row2_top,
@@ -4837,7 +4966,7 @@ impl AppState {
             hdc,
             self.font_small,
             self.theme.muted,
-            "HEADER / NAME (CLICK ROW TO SELECT)",
+            "Header / Name  ·  click row to select",
             &col_hdr,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
@@ -4851,7 +4980,7 @@ impl AppState {
             hdc,
             self.font_small,
             self.theme.muted,
-            "COLOR OVERRIDE",
+            "Color override",
             &col_ov,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
@@ -4865,7 +4994,7 @@ impl AppState {
             hdc,
             self.font_small,
             self.theme.muted,
-            "LEDS / ORDER",
+            "LEDs / Order",
             &col_leds,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
@@ -4974,7 +5103,8 @@ impl AppState {
         for i in 0..MAX_MODE_COLORS {
             let r = self.set_mode_swatch_rects[i];
             if let Some(&c) = active_palette.get(i) {
-                draw_rounded_box(hdc, &r, self.s(6), rgb_to_colorref(c), self.theme.accent);
+                // Neutral border so every filled swatch doesn't look "selected".
+                draw_rounded_box(hdc, &r, self.s(6), rgb_to_colorref(c), self.theme.border);
             } else {
                 draw_rounded_box(hdc, &r, self.s(6), self.theme.surface_alt, self.theme.border);
                 draw_text(
@@ -5006,7 +5136,7 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
-        // Row 3: LEDs per fan
+        // Row 3: LEDs per fan + helper
         let fan_lbl = RECT {
             left: lbl_x,
             top: self.set_card_appear_rect.top + self.s(114),
@@ -5021,43 +5151,64 @@ impl AppState {
             &fan_lbl,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-
-        // Row 4: Music Sync Amplifier slider label + multiplier readout
-        let amp_lbl = RECT {
-            left: lbl_x,
-            top: self.set_music_gain_row_rect.top,
-            right: lbl_r,
-            bottom: self.set_music_gain_row_rect.bottom,
+        let fan_hint = RECT {
+            left: self.set_card_appear_rect.left + self.s(188),
+            top: self.set_card_appear_rect.top + self.s(114),
+            right: self.set_card_appear_rect.right - self.s(16),
+            bottom: self.set_card_appear_rect.top + self.s(138),
         };
         draw_text(
             hdc,
-            self.font_regular,
-            self.theme.text,
-            "Music Amp",
-            &amp_lbl,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-        let amp_val = RECT {
-            left: self.set_music_gain_row_rect.right - self.s(46),
-            top: self.set_music_gain_row_rect.top,
-            right: self.set_music_gain_row_rect.right,
-            bottom: self.set_music_gain_row_rect.bottom,
-        };
-        draw_text(
-            hdc,
-            self.font_bold,
-            self.theme.text,
-            &format!("{:.1}x", self.config.music_gain as f32 / 100.0),
-            &amp_val,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            self.font_small,
+            self.theme.muted,
+            "Combines & rotates multi-color effects on each fan",
+            &fan_hint,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
-        // Row 5: App Theme
+        // Row 4: Music Sync Amplifier (only when Music Sync is active)
+        if self.set_music_gain_row_rect.bottom > self.set_music_gain_row_rect.top {
+            let amp_lbl = RECT {
+                left: lbl_x,
+                top: self.set_music_gain_row_rect.top,
+                right: lbl_r,
+                bottom: self.set_music_gain_row_rect.bottom,
+            };
+            draw_text(
+                hdc,
+                self.font_regular,
+                self.theme.text,
+                "Music Amp",
+                &amp_lbl,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            let amp_val = RECT {
+                left: self.set_music_gain_row_rect.right - self.s(46),
+                top: self.set_music_gain_row_rect.top,
+                right: self.set_music_gain_row_rect.right,
+                bottom: self.set_music_gain_row_rect.bottom,
+            };
+            draw_text(
+                hdc,
+                self.font_bold,
+                self.theme.text,
+                &format!("{:.1}x", self.config.music_gain as f32 / 100.0),
+                &amp_val,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+
+        // App Theme label tracks the theme combo row (with or without Music Amp above it).
+        let theme_top = if self.set_music_gain_row_rect.bottom > self.set_music_gain_row_rect.top {
+            self.set_card_appear_rect.top + self.s(174)
+        } else {
+            self.set_card_appear_rect.top + self.s(144)
+        };
         let theme_lbl = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(174),
+            top: theme_top,
             right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(198),
+            bottom: theme_top + self.s(24),
         };
         draw_text(
             hdc,
@@ -5320,6 +5471,17 @@ pub fn run_gui(use_mock: bool, start_minimized: bool) -> Result<(), String> {
 
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            // Intercept Ctrl+1/2/3 and Ctrl+Left/Right before child controls swallow them,
+            // so tab switching works during demos even when a combo/edit has focus.
+            if msg.message == WM_KEYDOWN
+                && !hwnd.is_null()
+                && (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0
+            {
+                let vk = msg.wParam as u16;
+                if matches!(vk, VK_1 | VK_2 | VK_3 | VK_LEFT | VK_RIGHT) {
+                    msg.hwnd = hwnd;
+                }
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -5329,16 +5491,20 @@ pub fn run_gui(use_mock: bool, start_minimized: bool) -> Result<(), String> {
 }
 
 unsafe fn restore_window(hwnd: HWND) {
-    let was_hidden = IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0;
+    // Tray restores skip the cold-start splash so demos reopen instantly with full UI,
+    // and always re-scan motherboard + GPU so hardware that woke/replugged is picked up.
     let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
-    if was_hidden && !state_ptr.is_null() {
+    if !state_ptr.is_null() {
         let st = &mut *state_ptr;
-        st.start_open_animation(hwnd);
-    } else {
-        ShowWindow(hwnd, SW_SHOW);
-        ShowWindow(hwnd, SW_RESTORE);
-        SetForegroundWindow(hwnd);
+        if st.open_anim_start.is_some() {
+            st.finish_open_animation(hwnd);
+        }
+        st.rescan_hardware(hwnd);
     }
+    ShowWindow(hwnd, SW_SHOW);
+    ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+    InvalidateRect(hwnd, null(), 0);
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -5964,6 +6130,47 @@ unsafe extern "system" fn wnd_proc(
             }
             0
         }
+        WM_KEYDOWN => {
+            if st.open_anim_start.is_some() {
+                st.finish_open_animation(hwnd);
+            }
+            let vk = wparam as u16;
+            let ctrl_down = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            let next_tab = if ctrl_down && (vk == VK_1 || vk == VK_2 || vk == VK_3) {
+                Some(match vk {
+                    VK_1 => ActiveTab::Lighting,
+                    VK_2 => ActiveTab::Position,
+                    _ => ActiveTab::Settings,
+                })
+            } else if ctrl_down && (vk == VK_LEFT || vk == VK_RIGHT) {
+                let cur = match st.active_tab {
+                    ActiveTab::Lighting => 0,
+                    ActiveTab::Position => 1,
+                    ActiveTab::Settings => 2,
+                };
+                let next = if vk == VK_LEFT {
+                    (cur + 2) % 3
+                } else {
+                    (cur + 1) % 3
+                };
+                Some(match next {
+                    0 => ActiveTab::Lighting,
+                    1 => ActiveTab::Position,
+                    _ => ActiveTab::Settings,
+                })
+            } else {
+                None
+            };
+            if let Some(tab) = next_tab {
+                if tab != st.active_tab {
+                    st.active_tab = tab;
+                    st.sync_tab_visibility();
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
             let code = ((wparam >> 16) & 0xFFFF) as u32;
@@ -6104,15 +6311,15 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         to_wide("BUTTON").as_ptr(),
         to_wide(if st.config.power_on {
-            "Lights: On"
+            "Turn Lights Off"
         } else {
-            "Lights: Off"
+            "Turn Lights On"
         })
         .as_ptr(),
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
         0,
-        102,
+        148,
         28,
         hwnd,
         ID_POWER_BTN as _,
@@ -7586,6 +7793,15 @@ unsafe fn handle_custom_draw(
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         }
+        if focused && !disabled {
+            let focus_rc = RECT {
+                left: rc.left,
+                top: rc.top + st.s(1),
+                right: rc.right - st.s(1),
+                bottom: rc.bottom - st.s(1),
+            };
+            DrawFocusRect(hdc, &focus_rc);
+        }
         return Some(CDRF_SKIPDEFAULT as LRESULT);
     }
 
@@ -7639,6 +7855,15 @@ unsafe fn handle_custom_draw(
             &rc,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
+        if focused && !disabled {
+            let focus_rc = RECT {
+                left: rc.left + st.s(3),
+                top: rc.top + st.s(3),
+                right: rc.right - st.s(3),
+                bottom: rc.bottom - st.s(3),
+            };
+            DrawFocusRect(hdc, &focus_rc);
+        }
         return Some(CDRF_SKIPDEFAULT as LRESULT);
     }
 
@@ -8265,11 +8490,15 @@ unsafe fn draw_card(
     radius: i32,
 ) {
     draw_frosted_box(hdc, rect, radius, theme.surface, theme.card_alpha, theme.border);
+    // Title insets scale with the frosted card radius so high-DPI layouts stay aligned.
+    let inset_x = (radius + radius / 2).max(10);
+    let inset_y = (radius / 2 + 2).max(4);
+    let title_h = (radius * 2 + 8).max(24);
     let title_rc = RECT {
-        left: rect.left + 14,
-        top: rect.top + 6,
-        right: rect.right - 14,
-        bottom: rect.top + 32,
+        left: rect.left + inset_x,
+        top: rect.top + inset_y,
+        right: rect.right - inset_x,
+        bottom: rect.top + title_h,
     };
     draw_text(
         hdc,
