@@ -35,8 +35,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateEllipticRgn, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, Ellipse, EndPaint, ExtSelectClipRgn, FillRect,
     FrameRect, GdiAlphaBlend, GetStockObject, GetTextExtentPoint32W, GetTextMetricsW,
-    IntersectClipRect, InvalidateRect, LineTo, MoveToEx,
-    RedrawWindow, RestoreDC, RoundRect, SaveDC, ScreenToClient, SelectObject, SetBkColor,
+    GetWindowDC, IntersectClipRect, InvalidateRect, LineTo, MoveToEx,
+    RedrawWindow, ReleaseDC, RestoreDC, RoundRect, SaveDC, ScreenToClient, SelectObject, SetBkColor,
     SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
@@ -46,7 +46,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
-    InitCommonControlsEx, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
+    GetComboBoxInfo, InitCommonControlsEx, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT,
+    CDIS_SELECTED, COMBOBOXINFO,
     CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, EM_SETMARGINS, ICC_BAR_CLASSES, ICC_STANDARD_CLASSES,
     INITCOMMONCONTROLSEX,
     MEASUREITEMSTRUCT, NMCUSTOMDRAW, NMHDR, NM_CUSTOMDRAW, ODS_COMBOBOXEDIT, ODS_DISABLED,
@@ -69,7 +70,8 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW, GetClientRect,
-    GetCursorPos, GetMessageW, GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    GetCursorPos, GetMessageW, GetParent, GetPropW, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowRect, RemovePropW, SetPropW, WM_NCDESTROY,
     GetWindowTextW, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, LoadImageW, MoveWindow,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW,
     SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
@@ -80,7 +82,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CBS_OWNERDRAWFIXED, CW_USEDEFAULT, DI_NORMAL, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
     EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL,
     ES_NUMBER, GWLP_USERDATA, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE, HICON, HTCLIENT, ICON_BIG,
-    ICON_SMALL, IDC_ARROW, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON,
+    ICON_SMALL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON,
     LR_DEFAULTCOLOR, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON,
     SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SW_HIDE, SW_RESTORE, SW_SHOW, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE,
@@ -105,10 +107,25 @@ const WAKE_MESSAGE_NAME: &str = "MinimalRgbWakeExistingWindow";
 const APP_ICON_RES_ID: usize = 1;
 const TRAY_ICON_UID: u32 = 1;
 
-const BASE_WIDTH: i32 = 880;
-const BASE_HEIGHT: i32 = 920;
+const BASE_WIDTH: i32 = 1160;
+const BASE_HEIGHT: i32 = 660;
+/// Width of the right-hand column every tab shares.
+const RIGHT_COL_W: i32 = 480;
+/// Brand block and tab words; tab content starts this far down.
+const HEADER_H: i32 = 74;
+const TAB_LABELS: [&str; 3] = ["Lighting", "Position", "Settings"];
+/// Case height the device sizes in `layout_item_rect` were drawn for.
+const CASE_REFERENCE_H: i32 = 242;
+/// Height of a label / value row in the Settings hardware card.
+const HARDWARE_ROW_H: i32 = 22;
+const RESIZE_HINT: &str = "Click % to reset";
+/// Devices card header on the Lighting tab: title, hairline rule, small gap.
+const DEVICES_HEAD_H: i32 = 44;
+/// Width of the "Width" / "Height" labels in the Position inspector.
+const SIZE_LABEL_W: i32 = 46;
 const BASE_PAD: i32 = crate::ui::theme::space::XL;
-const ROW_HEIGHT_HEADER: i32 = 42;
+const ROW_HEIGHT_HEADER_MIN: i32 = 36;
+const ROW_HEIGHT_HEADER_MAX: i32 = 50;
 /// One height per row context, so a row's fields, dropdowns and labels share top and bottom edges.
 const FIELD_H: i32 = 28;
 const FIELD_H_COMPACT: i32 = 26;
@@ -477,6 +494,38 @@ struct HeaderRowControls {
     led_field_rect: RECT,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeviceState {
+    Synced,
+    Override,
+    Disabled,
+    NotSynced,
+    LightsOff,
+}
+
+impl DeviceState {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Synced => "Synced",
+            Self::Override => "Override",
+            Self::Disabled => "Disabled",
+            Self::NotSynced => "Not synced",
+            Self::LightsOff => "Lights off",
+        }
+    }
+}
+
+/// A row of the Lighting tab's Devices card.
+struct DeviceReadout {
+    /// Layout item to select when the row is clicked.
+    layout_id: String,
+    name: String,
+    detail: String,
+    state: DeviceState,
+    /// What the device is showing; empty when it is dark.
+    colors: Vec<Rgb>,
+}
+
 struct AppState {
     theme: Theme,
     dpi: u32,
@@ -545,6 +594,8 @@ struct AppState {
     set_card_bg_rect: RECT,
     set_card_gpu_rect: RECT,
     set_card_app_rect: RECT,
+    set_card_theme_rect: RECT,
+    dev_panel_rect: RECT,
     set_mode_swatch_rects: [RECT; MAX_MODE_COLORS],
     set_music_gain_row_rect: RECT,
     light_panel_rect: RECT,
@@ -555,7 +606,7 @@ struct AppState {
     set_fan_leds_field_rect: RECT,
     /// Left edges of the header table columns: name, color override, LEDs / order.
     hdr_col_x: [i32; 3],
-    pos_insp_rows: [RECT; 2],
+    pos_insp_rows: [RECT; 3],
     /// Left edge of the Quit button when it has to share the footer row on Settings.
     quit_footer_x: Option<i32>,
 
@@ -880,6 +931,8 @@ impl AppState {
             set_card_bg_rect: zero_rect(),
             set_card_gpu_rect: zero_rect(),
             set_card_app_rect: zero_rect(),
+            set_card_theme_rect: zero_rect(),
+            dev_panel_rect: zero_rect(),
             set_mode_swatch_rects: [zero_rect(); MAX_MODE_COLORS],
             set_music_gain_row_rect: zero_rect(),
             light_panel_rect: zero_rect(),
@@ -887,7 +940,7 @@ impl AppState {
             rgb_field_rects: [zero_rect(); 3],
             set_fan_leds_field_rect: zero_rect(),
             hdr_col_x: [0; 3],
-            pos_insp_rows: [zero_rect(); 2],
+            pos_insp_rows: [zero_rect(); 3],
             quit_footer_x: None,
             open_anim_start: None,
             open_anim_layered: false,
@@ -1549,10 +1602,19 @@ impl AppState {
             .and_then(|c| c.color_override)
     }
 
+    /// How much larger the case is drawn than its reference size. Devices and the margins
+    /// they keep from the case walls scale with it, so a layout looks the same at any size.
+    fn canvas_scale(&self) -> f32 {
+        let case_rc = pc_case_outer_rect(&self.pos_canvas_rect, self.dpi);
+        let reference_h = self.s(CASE_REFERENCE_H).max(1) as f32;
+        ((case_rc.bottom - case_rc.top) as f32 / reference_h).clamp(1.0, 2.4)
+    }
+
     fn canvas_inner_bounds(&self) -> (i32, i32, i32, i32) {
         let case_rc = pc_case_outer_rect(&self.pos_canvas_rect, self.dpi);
-        let mx = self.s(26);
-        let my = self.s(22);
+        let k = self.canvas_scale();
+        let mx = (self.s(26) as f32 * k).round() as i32;
+        let my = (self.s(22) as f32 * k).round() as i32;
         let left = case_rc.left + mx;
         let right = (case_rc.right - mx).max(left + 1);
         let top = case_rc.top + my;
@@ -1616,8 +1678,9 @@ impl AppState {
         let sy = quantize_scale(item.scale_y);
         let sw = ((bw as f32) * sx).round().clamp(28.0, 236.0) as i32;
         let sh = ((bh as f32) * sy).round().clamp(22.0, 184.0) as i32;
-        let hw = self.s(sw) / 2;
-        let hh = self.s(sh) / 2;
+        let k = self.canvas_scale();
+        let hw = (self.s(sw) as f32 * k).round() as i32 / 2;
+        let hh = (self.s(sh) as f32 * k).round() as i32 / 2;
         RECT {
             left: cx - hw,
             top: cy - hh,
@@ -2097,31 +2160,43 @@ impl AppState {
     }
 
     fn layout_controls(&mut self, hwnd: HWND) {
-        let pad = self.s(BASE_PAD);
-        let w = self.s(BASE_WIDTH);
-        let inner_w = w - pad * 2;
+        let page_pad = self.s(BASE_PAD);
+        let page_w = self.s(BASE_WIDTH) - page_pad * 2;
+        let page_r = page_pad + page_w;
 
-        // Tab bar — larger segmented track with generous breathing room under the header
-        let tab_top = self.s(68);
-        let tab_h = self.s(44);
+        // Every tab shares one two-column grid: a wide left column and a fixed right column.
+        let col_gap = self.s(space::LG);
+        let right_w = self.s(RIGHT_COL_W);
+        let left_w = page_w - col_gap - right_w;
+        let left_x = page_pad;
+        let left_r = left_x + left_w;
+        let right_x = left_r + col_gap;
+
+        // Tabs are plain words on the header row, right-aligned opposite the brand block.
+        let tab_pad_x = self.s(space::SM);
         let tab_gap = self.s(space::XS);
-        let tab_w = (inner_w - tab_gap * 2) / 3;
-        for i in 0..3 {
-            let left = pad + i as i32 * (tab_w + tab_gap);
+        let tab_top = self.s(16);
+        let tab_h = self.s(36);
+        let mut tab_right = page_r + tab_pad_x;
+        for i in (0..3).rev() {
+            // Measured in bold so a word keeps its slot when it becomes the active tab.
+            let word_w = unsafe { measure_text_width(self.font_bold, TAB_LABELS[i]) };
+            let tab_w = word_w + tab_pad_x * 2;
             self.tab_rects[i] = RECT {
-                left,
+                left: tab_right - tab_w,
                 top: tab_top,
-                right: left + tab_w,
+                right: tab_right,
                 bottom: tab_top + tab_h,
             };
+            tab_right -= tab_w + tab_gap;
         }
 
-        let mut content_y = tab_top + tab_h + self.s(space::MD);
+        let mut content_y = self.s(HEADER_H);
         if self.conflicts.has_any() {
             self.conflict_rect = RECT {
-                left: pad,
+                left: page_pad,
                 top: content_y,
-                right: pad + inner_w,
+                right: page_r,
                 bottom: content_y + self.s(26),
             };
             content_y += self.s(space::LG + space::LG);
@@ -2129,23 +2204,30 @@ impl AppState {
             self.conflict_rect = zero_rect();
         }
 
+        // Shared footer row; tab content runs from `content_y` down to `content_bottom`.
+        let apply_w = self.s(160);
+        let apply_h = self.s(40);
+        let bottom_y = self.s(BASE_HEIGHT) - self.s(58);
+        let content_bottom = bottom_y - self.s(space::MD);
+
         // ==================== TAB 1: LIGHTING ====================
+        // Left column: the picker. Right column: color controls, then the device readout.
         let mut y = content_y;
 
         if self.config.two_color_mode {
             let pill_h = self.s(30);
             let pill_gap = self.s(10);
-            let pill_w = (inner_w - pill_gap) / 2;
+            let pill_w = (left_w - pill_gap) / 2;
             self.slot1_pill_rect = RECT {
-                left: pad,
+                left: left_x,
                 top: y,
-                right: pad + pill_w,
+                right: left_x + pill_w,
                 bottom: y + pill_h,
             };
             self.slot2_pill_rect = RECT {
-                left: pad + pill_w + pill_gap,
+                left: left_x + pill_w + pill_gap,
                 top: y,
-                right: pad + inner_w,
+                right: left_r,
                 bottom: y + pill_h,
             };
             y += pill_h + self.s(10);
@@ -2155,32 +2237,35 @@ impl AppState {
         }
 
         let is_music_mode = self.config.mode == HardwareMode::MusicSync;
-        // Keep the SV hero tall and stable so enabling 2-color / Music Sync doesn't collapse the
-        // first viewport mid-demo. Mild shrink only when both extra rows are present.
-        let sv_h = match (self.config.two_color_mode, is_music_mode) {
-            (true, true) => self.s(248),
-            (true, false) | (false, true) => self.s(262),
-            (false, false) => self.s(278),
-        };
+        // The SV box takes whatever height the column has left, so the picker always ends on
+        // the same line as the right column.
+        let hue_h = self.s(24);
+        let hue_gap = self.s(12);
+        let sv_h = (content_bottom - hue_h - hue_gap - y).max(self.s(120));
         self.sv_rect = RECT {
-            left: pad,
+            left: left_x,
             top: y,
-            right: pad + inner_w,
+            right: left_r,
             bottom: y + sv_h,
         };
-        y += sv_h + self.s(12);
+        y += sv_h + hue_gap;
 
-        let hue_h = self.s(24);
         self.hue_rect = RECT {
-            left: pad,
+            left: left_x,
             top: y,
-            right: pad + inner_w,
+            right: left_r,
             bottom: y + hue_h,
         };
-        y += hue_h + self.s(space::LG);
+
+        // Controls card. Its content is inset like a Settings card.
+        let panel_inset = self.s(space::LG);
+        let panel_pad_y = self.s(16);
+        let pad = right_x + panel_inset;
+        let inner_w = right_w - panel_inset * 2;
+        let light_panel_top = content_y;
+        let mut y = light_panel_top + panel_pad_y;
 
         // Color Inspector Row: [Preview Swatch] [#HEX]  R [___] G [___] B [___]
-        let light_panel_top = y - self.s(8);
         let row_h = self.s(FIELD_H);
         let field_inset = self.s(FIELD_TEXT_INSET);
         let cell_h = self.text_cell_h;
@@ -2225,7 +2310,7 @@ impl AppState {
         y += row_h + self.s(16);
 
         // Preset & Custom color rows
-        let sw_lbl_w = self.s(76);
+        let sw_lbl_w = self.s(64);
         let save_btn_w = self.s(76);
         let sw_area_x = pad + sw_lbl_w;
         let sw_area_w = inner_w - sw_lbl_w - save_btn_w - self.s(12);
@@ -2309,7 +2394,7 @@ impl AppState {
         }
 
         // Active Mode readout pill (click to open Settings) + Lights On/Off button
-        let power_w = self.s(148);
+        let power_w = self.s(136);
         self.mode_pill_rect = RECT {
             left: pad,
             top: y,
@@ -2327,18 +2412,35 @@ impl AppState {
             );
         }
         self.light_panel_rect = RECT {
-            left: pad - self.s(8),
+            left: right_x,
             top: light_panel_top,
-            right: pad + inner_w + self.s(8),
-            bottom: y + self.s(40),
+            right: right_x + right_w,
+            bottom: y + self.s(32) + panel_pad_y,
+        };
+        // Device readout fills the rest of the right column.
+        self.dev_panel_rect = RECT {
+            left: right_x,
+            top: self.light_panel_rect.bottom + self.s(12),
+            right: right_x + right_w,
+            bottom: content_bottom,
         };
 
         // ==================== TAB 2: POSITION (2D PC CASE + HEADERS) ====================
+        // Left column: the case canvas. Right column: layout toolbar, inspector, headers.
+        self.pos_canvas_rect = RECT {
+            left: left_x,
+            top: content_y,
+            right: left_r,
+            bottom: content_bottom.max(content_y + self.s(160)),
+        };
+
+        let pad = right_x;
+        let inner_w = right_w;
         let pos_top_y = content_y;
         let reset_layout_w = self.s(108);
         let add_fan_w = self.s(92);
         let add_fan_x = pad + inner_w - reset_layout_w - self.s(8) - add_fan_w;
-        let sweep_combo_x = pad + self.s(62);
+        let sweep_combo_x = pad + self.s(56);
         let sweep_combo_w = self.s(164);
         let pos_ctrl_h = self.s(FIELD_H_COMPACT);
         unsafe {
@@ -2368,21 +2470,13 @@ impl AppState {
             );
         }
 
-        let canvas_top = pos_top_y + pos_ctrl_h + self.s(6);
-        let canvas_h = self.s(284);
-        self.pos_canvas_rect = RECT {
-            left: pad,
-            top: canvas_top,
-            right: pad + inner_w,
-            bottom: canvas_top + canvas_h,
-        };
-
-        // Inspector: two rows of equal-height controls, inset to line up with the header table.
-        let insp_top = self.pos_canvas_rect.bottom + self.s(10);
-        let insp_pad_y = self.s(6);
-        let insp_row_gap = self.s(4);
+        // Inspector: three rows of equal-height controls, inset to line up with the header
+        // table below it. Row 1 is the selection, row 2 its type, row 3 its size.
+        let insp_top = pos_top_y + pos_ctrl_h + self.s(space::SM);
+        let insp_pad_y = self.s(12);
+        let insp_row_gap = self.s(8);
         let insp_inset = self.s(space::MD);
-        let insp_h = insp_pad_y * 2 + pos_ctrl_h * 2 + insp_row_gap;
+        let insp_h = insp_pad_y * 2 + pos_ctrl_h * 3 + insp_row_gap * 2;
         self.pos_toolbar_rect = RECT {
             left: pad,
             top: insp_top,
@@ -2391,54 +2485,60 @@ impl AppState {
         };
         let insp_row1_y = insp_top + insp_pad_y;
         let insp_row2_y = insp_row1_y + pos_ctrl_h + insp_row_gap;
-        self.pos_insp_rows = [insp_row1_y, insp_row2_y].map(|top| RECT {
-            left: pad + insp_inset,
+        let insp_row3_y = insp_row2_y + pos_ctrl_h + insp_row_gap;
+        let insp_l = pad + insp_inset;
+        let insp_r = pad + inner_w - insp_inset;
+        self.pos_insp_rows = [insp_row1_y, insp_row2_y, insp_row3_y].map(|top| RECT {
+            left: insp_l,
             top,
-            right: pad + inner_w - insp_inset,
+            right: insp_r,
             bottom: top + pos_ctrl_h,
         });
+        let insp_lbl_w = self.s(36);
         let flip_w = self.s(74);
         let rot_w = self.s(86);
-        let kind_w = self.s(92);
-        let flip_x = pad + inner_w - insp_inset - flip_w;
+        let kind_w = self.s(108);
+        let flip_x = insp_r - flip_w;
         let rot_x = flip_x - self.s(8) - rot_w;
-        let kind_x = rot_x - self.s(8) - kind_w;
+        let kind_x = insp_l + insp_lbl_w;
 
-        let fans_combo_x = pad + insp_inset + self.s(36);
+        let fans_combo_x = insp_l + insp_lbl_w;
         let fans_combo_w = self.s(88);
         let btn_w = self.s(26);
         let val_w = self.s(46);
-        // Hub tools replace Width/Height on row 2 so the inspector never overflows. Both sets
+        let size_lbl_w = self.s(SIZE_LABEL_W);
+        let lbl_gap = self.s(LABEL_GAP);
+        // Hub tools replace Width/Height on row 3 so the inspector never overflows. Both sets
         // keep fixed slots; the selection only decides which set is visible, because selecting
         // an item does not run a layout pass.
         let rm_btn_w = self.s(72);
-        let rm_btn_x = pad + inner_w - insp_inset - rm_btn_w;
+        let rm_btn_x = insp_r - rm_btn_w;
         let hub_combo_w = self.s(120);
         let hub_combo_x = rm_btn_x - self.s(8) - hub_combo_w;
-        let w_dec_x = pad + self.s(200);
-        let w_inc_x = w_dec_x + btn_w + val_w;
-        let h_dec_x = pad + self.s(360);
-        let h_inc_x = h_dec_x + btn_w + val_w;
+        let h_inc_x = insp_r - btn_w;
+        let h_dec_x = h_inc_x - val_w - btn_w;
+        let w_inc_x = h_dec_x - lbl_gap - size_lbl_w - self.s(space::SM) - btn_w;
+        let w_dec_x = w_inc_x - val_w - btn_w;
         self.pos_w_val_rect = RECT {
             left: w_dec_x + btn_w,
-            top: insp_row2_y,
+            top: insp_row3_y,
             right: w_inc_x,
-            bottom: insp_row2_y + pos_ctrl_h,
+            bottom: insp_row3_y + pos_ctrl_h,
         };
         self.pos_h_val_rect = RECT {
             left: h_dec_x + btn_w,
-            top: insp_row2_y,
+            top: insp_row3_y,
             right: h_inc_x,
-            bottom: insp_row2_y + pos_ctrl_h,
+            bottom: insp_row3_y + pos_ctrl_h,
         };
         unsafe {
-            MoveWindow(self.pos_kind_combo, kind_x, insp_row1_y, kind_w, self.s(160), 1);
-            MoveWindow(self.pos_rotate_btn, rot_x, insp_row1_y, rot_w, pos_ctrl_h, 1);
-            MoveWindow(self.pos_flip_btn, flip_x, insp_row1_y, flip_w, pos_ctrl_h, 1);
+            MoveWindow(self.pos_kind_combo, kind_x, insp_row2_y, kind_w, self.s(160), 1);
+            MoveWindow(self.pos_rotate_btn, rot_x, insp_row2_y, rot_w, pos_ctrl_h, 1);
+            MoveWindow(self.pos_flip_btn, flip_x, insp_row2_y, flip_w, pos_ctrl_h, 1);
             MoveWindow(
                 self.pos_fans_combo,
                 fans_combo_x,
-                insp_row2_y,
+                insp_row3_y,
                 fans_combo_w,
                 self.s(180),
                 1,
@@ -2446,7 +2546,7 @@ impl AppState {
             MoveWindow(
                 self.pos_hub_hdr_combo,
                 hub_combo_x,
-                insp_row2_y,
+                insp_row3_y,
                 hub_combo_w,
                 self.s(180),
                 1,
@@ -2454,27 +2554,31 @@ impl AppState {
             MoveWindow(
                 self.pos_remove_fan_btn,
                 rm_btn_x,
-                insp_row2_y,
+                insp_row3_y,
                 rm_btn_w,
                 pos_ctrl_h,
                 1,
             );
-            MoveWindow(self.pos_w_dec_btn, w_dec_x, insp_row2_y, btn_w, pos_ctrl_h, 1);
-            MoveWindow(self.pos_w_inc_btn, w_inc_x, insp_row2_y, btn_w, pos_ctrl_h, 1);
-            MoveWindow(self.pos_h_dec_btn, h_dec_x, insp_row2_y, btn_w, pos_ctrl_h, 1);
-            MoveWindow(self.pos_h_inc_btn, h_inc_x, insp_row2_y, btn_w, pos_ctrl_h, 1);
+            MoveWindow(self.pos_w_dec_btn, w_dec_x, insp_row3_y, btn_w, pos_ctrl_h, 1);
+            MoveWindow(self.pos_w_inc_btn, w_inc_x, insp_row3_y, btn_w, pos_ctrl_h, 1);
+            MoveWindow(self.pos_h_dec_btn, h_dec_x, insp_row3_y, btn_w, pos_ctrl_h, 1);
+            MoveWindow(self.pos_h_inc_btn, h_inc_x, insp_row3_y, btn_w, pos_ctrl_h, 1);
         }
 
         let mut hy = self.pos_toolbar_rect.bottom + self.s(28);
-        let hdr_row_step = self.s(ROW_HEIGHT_HEADER);
-        let hdr_box_h = self.s(ROW_HEIGHT_HEADER - 4);
+        // Rows share the column height left over: roomy with a few headers, tight with many.
+        let hdr_reset_h = self.s(28);
+        let hdr_rows_avail = content_bottom - hy - self.s(8) - hdr_reset_h;
+        let hdr_row_step = (hdr_rows_avail / self.header_rows.len().max(1) as i32)
+            .clamp(self.s(ROW_HEIGHT_HEADER_MIN), self.s(ROW_HEIGHT_HEADER_MAX));
+        let hdr_box_h = hdr_row_step - self.s(4);
         let hdr_ctrl_h = pos_ctrl_h;
         // Every control is centred on the row, on the same axis as the color swatch.
         let hdr_cy_off = (hdr_box_h - hdr_ctrl_h) / 2;
         let hdr_pad_in = self.s(space::MD);
         let hdr_chk_w = self.s(22);
         let hdr_name_gap = self.s(6);
-        let hdr_name_w = self.s(280);
+        let hdr_name_w = self.s(200);
         let hdr_sw_gap = self.s(14);
         let hdr_sw_sz = self.s(22);
         let hdr_right_w = self.s(94);
@@ -2549,7 +2653,7 @@ impl AppState {
                 pad,
                 hy + self.s(8),
                 self.s(170),
-                self.s(28),
+                hdr_reset_h,
                 1,
             );
             MoveWindow(
@@ -2557,7 +2661,7 @@ impl AppState {
                 pad + self.s(182),
                 hy + self.s(8),
                 self.s(146),
-                self.s(28),
+                hdr_reset_h,
                 1,
             );
         }
@@ -2566,8 +2670,11 @@ impl AppState {
         let mut sy = content_y;
         let show_settings_amp = self.config.mode == HardwareMode::MusicSync;
 
-        // Every card shares one grid: content between `card_l` and `card_r`, controls from
-        // `ctl_x`, and the first row `card_head` below the card top (title + rule + gap).
+        // Two columns of cards. Every card shares one grid: content between `card_l` and
+        // `card_r`, controls from `ctl_x`, and the first row `card_head` below the card top
+        // (title + rule + gap).
+        let pad = left_x;
+        let inner_w = left_w;
         let card_l = pad + self.s(space::LG);
         let card_r = pad + inner_w - self.s(space::LG);
         let ctl_x = pad + self.s(140);
@@ -2578,11 +2685,11 @@ impl AppState {
         let btn_dy = (btn_h - field_h) / 2;
         let card_gap = self.s(12);
 
-        // Card 1: Lighting Mode & Appearance (Mode + 2-color + Mode Colors + LEDs/fan + optional Music Amp + Theme)
+        // Left card 1: Lighting Mode (Mode + 2-color + Mode Colors + LEDs/fan + optional Music Amp)
         let card0_h = if show_settings_amp {
-            self.s(260)
+            self.s(228)
         } else {
-            self.s(224)
+            self.s(192)
         };
         self.set_card_appear_rect = RECT {
             left: pad,
@@ -2591,7 +2698,6 @@ impl AppState {
             bottom: sy + card0_h,
         };
         let combo_x = ctl_x;
-        let combo_w = card_r - combo_x;
         // Size the checkbox to its label so its text ends on the card's right content edge.
         let two_w = self.s(1)
             + self.s(16).max(13)
@@ -2682,18 +2788,59 @@ impl AppState {
             self.set_music_gain_row_rect = zero_rect();
         }
 
-        // App Theme dropdown sits under Music Amp when shown, otherwise under LEDs / Fan.
-        let theme_y = if show_settings_amp {
-            amp_y + row_step
-        } else {
-            amp_y
-        };
-        unsafe {
-            MoveWindow(self.theme_combo, combo_x, theme_y, combo_w, self.s(160), 1);
-        }
         sy += card0_h + card_gap;
 
-        // Card 2: System Tray & Startup
+        // Left card 2: App Integration & Hardware Info
+        // Title, install row, then five hardware rows.
+        let card3_h = card_head - btn_dy + btn_h + self.s(LABEL_GAP) + self.s(HARDWARE_ROW_H) * 5 + self.s(space::MD);
+        self.set_card_app_rect = RECT {
+            left: pad,
+            top: sy,
+            right: pad + inner_w,
+            bottom: sy + card3_h,
+        };
+        let inst_w = self.s(188);
+        unsafe {
+            MoveWindow(
+                self.set_install_btn,
+                card_r - inst_w,
+                sy + card_head - btn_dy,
+                inst_w,
+                btn_h,
+                1,
+            );
+        }
+
+        // Right column: Appearance, System Tray & Startup, GPU RGB Sync.
+        let pad = right_x;
+        let inner_w = right_w;
+        let card_l = pad + self.s(space::LG);
+        let card_r = pad + inner_w - self.s(space::LG);
+        let mut sy = content_y;
+
+        // Right card 1: Appearance (App Theme)
+        // Combo, then a one-line hint, so both columns' cards end on the same line.
+        let card_theme_h = card_head + field_h + self.s(34);
+        self.set_card_theme_rect = RECT {
+            left: pad,
+            top: sy,
+            right: pad + inner_w,
+            bottom: sy + card_theme_h,
+        };
+        let theme_x = pad + self.s(124);
+        unsafe {
+            MoveWindow(
+                self.theme_combo,
+                theme_x,
+                sy + card_head,
+                card_r - theme_x,
+                self.s(160),
+                1,
+            );
+        }
+        sy += card_theme_h + card_gap;
+
+        // Right card 2: System Tray & Startup
         let card1_h = self.s(116);
         self.set_card_bg_rect = RECT {
             left: pad,
@@ -2721,7 +2868,7 @@ impl AppState {
         }
         sy += card1_h + card_gap;
 
-        // Card 3: GPU RGB Sync
+        // Right card 3: GPU RGB Sync
         let card2_h = self.s(108);
         self.set_card_gpu_rect = RECT {
             left: pad,
@@ -2748,42 +2895,19 @@ impl AppState {
                 1,
             );
         }
-        sy += card2_h + card_gap;
+        sy += card2_h + self.s(space::MD);
 
-        // Card 4: App Integration & Hardware Info
-        let card3_h = self.s(156);
-        self.set_card_app_rect = RECT {
-            left: pad,
-            top: sy,
-            right: pad + inner_w,
-            bottom: sy + card3_h,
-        };
-        let inst_w = self.s(188);
-        unsafe {
-            MoveWindow(
-                self.set_install_btn,
-                card_r - inst_w,
-                sy + card_head - btn_dy,
-                inst_w,
-                btn_h,
-                1,
-            );
-        }
-        sy += card3_h + self.s(space::MD);
+        // Shared footer on every tab: status under the left column, Apply & Save primary
+        // button on the right.
+        let apply_x = page_r - apply_w;
 
-        // Shared footer on every tab: status on left, Apply & Save primary button on right.
-        let apply_w = self.s(160);
-        let apply_h = self.s(40);
-        let bottom_y = self.s(BASE_HEIGHT) - self.s(58);
-        let apply_x = pad + inner_w - apply_w;
-
-        // Quit sits under the last card. When the cards run too close to the footer (conflict
-        // banner plus the Music Amp row), it joins the footer row rather than overlap a card.
+        // Quit sits under the right column's cards. When they run too close to the footer, it
+        // joins the footer row rather than overlap a card.
         let quit_w = self.s(180);
         let quit_fits = sy + self.s(36) + self.s(space::SM) <= bottom_y;
         // In the footer row it takes the row's height so status, Quit and Apply share edges.
         let (quit_x, quit_y, quit_h) = if quit_fits {
-            (pad + inner_w - quit_w, sy, self.s(36))
+            (page_r - quit_w, sy, self.s(36))
         } else {
             (apply_x - self.s(12) - quit_w, bottom_y, apply_h)
         };
@@ -2793,15 +2917,15 @@ impl AppState {
         }
 
         self.status_bar_rect = RECT {
-            left: pad,
+            left: left_x,
             top: bottom_y,
-            right: apply_x - self.s(12),
+            right: left_r,
             bottom: bottom_y + apply_h,
         };
         unsafe {
             MoveWindow(
                 self.apply_save_btn,
-                pad + inner_w - apply_w,
+                apply_x,
                 bottom_y,
                 apply_w,
                 apply_h,
@@ -3328,10 +3452,12 @@ impl AppState {
             );
         }
 
+        // The brand block stops short of the tab words on the same row.
+        let brand_r = (self.tab_rects[0].left - self.s(space::LG)).min(width - pad);
         let title_rc = RECT {
             left: pad + icon_sz + self.s(space::MD),
             top: self.s(12),
-            right: width - pad,
+            right: brand_r,
             bottom: self.s(36),
         };
         draw_text(
@@ -3355,7 +3481,7 @@ impl AppState {
         let sub_rc = RECT {
             left: pad + icon_sz + self.s(space::MD),
             top: self.s(36),
-            right: width - pad,
+            right: brand_r,
             bottom: self.s(54),
         };
         draw_text(
@@ -3367,37 +3493,11 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
-        let labels = ["Lighting", "Position", "Settings"];
-        // Outer segmented track (concentric: XL wraps MD tab cells with ~6px visual inset feel)
-        let track = RECT {
-            left: self.tab_rects[0].left - self.s(4),
-            top: self.tab_rects[0].top - self.s(4),
-            right: self.tab_rects[2].right + self.s(4),
-            bottom: self.tab_rects[0].bottom + self.s(4),
-        };
-        draw_frosted_box(
-            hdc,
-            &track,
-            self.s(radii::XL),
-            self.theme.surface,
-            self.theme.card_alpha,
-            self.theme.hairline,
-        );
-
-        for (i, label) in labels.iter().enumerate() {
+        // Tabs are plain words: the active one is bold, full-strength ink with a hairline under
+        // it; the others are muted. No track and no cells.
+        for (i, label) in TAB_LABELS.iter().enumerate() {
             let r = self.tab_rects[i];
             let selected = self.active_tab as usize == i;
-            if selected {
-                // Active cell: quiet fill + strong hairline — monochrome, no loud accent wash
-                draw_frosted_box(
-                    hdc,
-                    &r,
-                    self.s(radii::MD),
-                    self.theme.surface_alt,
-                    246,
-                    self.theme.border_strong,
-                );
-            }
 
             draw_text(
                 hdc,
@@ -3417,13 +3517,14 @@ impl AppState {
             );
 
             if selected {
-                // Thin underline — reference-like sparse accent (neutral white/ink)
-                let inset = ((r.right - r.left) / 5).max(self.s(18));
+                // Exactly as wide as the word above it.
+                let inset = self.s(space::SM);
+                let bar_top = r.bottom - self.s(5);
                 let bar = RECT {
                     left: r.left + inset,
-                    top: r.bottom - self.s(3),
+                    top: bar_top,
                     right: r.right - inset,
-                    bottom: r.bottom - self.s(2),
+                    bottom: bar_top + self.s(1).max(1),
                 };
                 let acc_br = CreateSolidBrush(self.theme.text);
                 FillRect(hdc, &bar, acc_br);
@@ -3555,11 +3656,11 @@ impl AppState {
         RestoreDC(hdc, saved_hue);
         draw_frame(hdc, &self.hue_rect, self.theme.border);
 
-        // Frosted card behind Lighting controls — XL nests MD swatches/inputs concentrically
+        // Frosted card behind the Lighting controls, same shell as a Settings card.
         draw_frosted_box(
             hdc,
             &self.light_panel_rect,
-            self.s(radii::XL),
+            self.s(radii::LG),
             self.theme.surface,
             self.theme.card_alpha,
             self.theme.hairline,
@@ -3591,8 +3692,9 @@ impl AppState {
         let rgb_lbl_w = self.s(18);
         let rgb_box_w = self.s(62);
         let rgb_gap = self.s(12);
-        let pad = self.s(BASE_PAD);
-        let inner_w = self.s(BASE_WIDTH) - pad * 2;
+        // The controls card's content column, as laid out in `layout_controls`.
+        let pad = self.brightness_row_rect.left;
+        let inner_w = self.brightness_row_rect.right - pad;
         let total_rgb_w = 3 * (rgb_lbl_w + rgb_box_w) + 2 * rgb_gap;
         let rgb_start_x = pad + inner_w - total_rgb_w;
         let row_top = self.preview_swatch_rect.top;
@@ -3627,7 +3729,7 @@ impl AppState {
         let preset_lbl_rc = RECT {
             left: pad,
             top: self.preset_rects[0].top,
-            right: pad + self.s(74),
+            right: pad + self.s(62),
             bottom: self.preset_rects[0].bottom,
         };
         draw_text(
@@ -3662,7 +3764,7 @@ impl AppState {
         let custom_lbl_rc = RECT {
             left: pad,
             top: self.custom_rects[0].top,
-            right: pad + self.s(74),
+            right: pad + self.s(62),
             bottom: self.custom_rects[0].bottom,
         };
         draw_text(
@@ -3865,13 +3967,412 @@ impl AppState {
             );
         }
 
+        self.paint_devices_panel(hdc);
+    }
+
+    /// One row per lighting target the app drives: each motherboard header, then the GPU.
+    /// Built from config and detection results already in memory, so it costs nothing between
+    /// paints and never touches hardware.
+    fn device_readout(&self) -> Vec<DeviceReadout> {
+        let lights_on = self.config.power_on && self.config.mode != HardwareMode::Off;
+        let palette = self.config.active_mode_colors();
+        let mut out = Vec::new();
+
+        for h in &self.controller_info.headers {
+            let cfg = self.config.headers.iter().find(|c| c.id == h.id);
+            let enabled = cfg.map(|c| c.enabled).unwrap_or(true);
+            let override_color = cfg.and_then(|c| c.color_override);
+
+            let mut detail = h.kind.label().to_string();
+            if matches!(h.kind, HeaderKind::Argb5V) {
+                let leds = cfg.map(|c| c.led_count).unwrap_or(h.default_led_count);
+                detail.push_str(&format!(" · {leds} LEDs"));
+            }
+            if let Some(item) = self.config.layout.item(&h.id) {
+                if item.kind.supports_fan_count() && item.effective_fan_count() > 1 {
+                    detail.push_str(&format!(
+                        " · {} ×{}",
+                        item.kind.display_name(),
+                        item.effective_fan_count()
+                    ));
+                } else {
+                    detail.push_str(&format!(" · {}", item.kind.display_name()));
+                }
+            }
+
+            let (state, colors) = if !lights_on {
+                (DeviceState::LightsOff, Vec::new())
+            } else if !enabled {
+                (DeviceState::Disabled, Vec::new())
+            } else if let Some(c) = override_color {
+                (DeviceState::Override, vec![c])
+            } else {
+                (DeviceState::Synced, palette.clone())
+            };
+            out.push(DeviceReadout {
+                layout_id: h.id.clone(),
+                name: self.header_display_name(&h.id),
+                detail,
+                state,
+                colors,
+            });
+        }
+
+        if self.has_layout_gpu() {
+            let detail = match &self.gpu {
+                Some(g) if g.zone_count > 1 => format!("{} · {} zones", g.name, g.zone_count),
+                Some(g) => g.name.clone(),
+                None => "Virtual GPU".to_string(),
+            };
+            let (state, colors) = if !lights_on {
+                (DeviceState::LightsOff, Vec::new())
+            } else if !self.config.sync_gpu {
+                (DeviceState::NotSynced, Vec::new())
+            } else {
+                (DeviceState::Synced, palette)
+            };
+            out.push(DeviceReadout {
+                layout_id: GPU_LAYOUT_ID.to_string(),
+                name: "Graphics card".to_string(),
+                detail,
+                state,
+                colors,
+            });
+        }
+        out
+    }
+
+    /// Row rectangles for `count` devices inside the Devices card, and whether a row is tall
+    /// enough for a second line. Rows share the card's height; past the minimum row height
+    /// the list is cut short and the last row reports how many are hidden.
+    fn device_row_rects(&self, count: usize) -> (Vec<RECT>, bool) {
+        let panel = self.dev_panel_rect;
+        let list_top = panel.top + self.s(DEVICES_HEAD_H);
+        let list_bottom = panel.bottom - self.s(space::XS);
+        let avail = list_bottom - list_top;
+        if count == 0 || avail <= 0 {
+            return (Vec::new(), false);
+        }
+        let min_h = self.s(30);
+        let row_h = (avail / count as i32).clamp(min_h, self.s(52));
+        let shown = ((avail / row_h).max(1) as usize).min(count);
+        let rects = (0..shown)
+            .map(|i| {
+                let top = list_top + i as i32 * row_h;
+                RECT {
+                    left: panel.left,
+                    top,
+                    right: panel.right,
+                    bottom: top + row_h,
+                }
+            })
+            .collect();
+        (rects, row_h >= self.s(40))
+    }
+
+    /// The device whose row is under a point, if any.
+    fn device_at(&self, x: i32, y: i32) -> Option<String> {
+        if !pt_in_rect(x, y, &self.dev_panel_rect) {
+            return None;
+        }
+        let devices = self.device_readout();
+        let (rects, _) = self.device_row_rects(devices.len());
+        // A cut-short list uses its last row for the "+N more" note, which is not a device.
+        let clickable = if rects.len() < devices.len() {
+            rects.len().saturating_sub(1)
+        } else {
+            rects.len()
+        };
+        rects
+            .iter()
+            .take(clickable)
+            .position(|r| pt_in_rect(x, y, r))
+            .map(|i| devices[i].layout_id.clone())
+    }
+
+    unsafe fn paint_devices_panel(&self, hdc: HDC) {
+        let panel = self.dev_panel_rect;
+        if panel.bottom - panel.top < self.s(DEVICES_HEAD_H) + self.s(30) {
+            return;
+        }
+        draw_frosted_box(
+            hdc,
+            &panel,
+            self.s(radii::LG),
+            self.theme.surface,
+            self.theme.card_alpha,
+            self.theme.hairline,
+        );
+
+        let inset = self.s(space::LG);
+        let devices = self.device_readout();
+        let lit = devices.iter().filter(|d| !d.colors.is_empty()).count();
+
+        let title_rc = RECT {
+            left: panel.left + inset,
+            top: panel.top + self.s(10),
+            right: panel.right - inset,
+            bottom: panel.top + self.s(36),
+        };
+        draw_text(
+            hdc,
+            self.font_bold,
+            self.theme.text,
+            "Devices",
+            &title_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let summary = if devices.is_empty() {
+            String::new()
+        } else if !self.config.power_on || self.config.mode == HardwareMode::Off {
+            "Lights off".to_string()
+        } else {
+            format!("{lit} of {} lit", devices.len())
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            &summary,
+            &title_rc,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let rule_y = panel.top + self.s(DEVICES_HEAD_H - 4);
+        let rule = RECT {
+            left: panel.left + inset,
+            top: rule_y,
+            right: panel.right - inset,
+            bottom: rule_y + 1,
+        };
+        let rule_br = CreateSolidBrush(self.theme.hairline);
+        FillRect(hdc, &rule, rule_br);
+
+        if devices.is_empty() {
+            DeleteObject(rule_br as _);
+            let empty_rc = RECT {
+                left: panel.left + inset,
+                top: rule_y + self.s(space::SM),
+                right: panel.right - inset,
+                bottom: rule_y + self.s(space::SM) + self.s(22),
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.muted,
+                "No RGB hardware detected · Re-scan in Settings",
+                &empty_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            return;
+        }
+
+        let (rects, two_line) = self.device_row_rects(devices.len());
+        let hidden = devices.len() - rects.len();
+        let chip_sz = if two_line { self.s(26) } else { self.s(20) };
+        let state_w = self.s(84);
+        let text_gap = self.s(12);
+
+        for (i, row) in rects.iter().enumerate() {
+            if i > 0 {
+                let sep = RECT {
+                    left: row.left + inset,
+                    top: row.top,
+                    right: row.right - inset,
+                    bottom: row.top + 1,
+                };
+                FillRect(hdc, &sep, rule_br);
+            }
+            if hidden > 0 && i + 1 == rects.len() {
+                let more_rc = RECT {
+                    left: row.left + inset,
+                    top: row.top,
+                    right: row.right - inset,
+                    bottom: row.bottom,
+                };
+                draw_text(
+                    hdc,
+                    self.font_small,
+                    self.theme.muted,
+                    &format!("+{} more · see Position", hidden + 1),
+                    &more_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                break;
+            }
+            let dev = &devices[i];
+            let is_lit = !dev.colors.is_empty();
+
+            // Color chip: what this device is showing, or hollow when it is dark.
+            let chip_top = row.top + (row.bottom - row.top - chip_sz) / 2;
+            let chip = RECT {
+                left: row.left + inset,
+                top: chip_top,
+                right: row.left + inset + chip_sz,
+                bottom: chip_top + chip_sz,
+            };
+            let chip_radius = self.s(radii::SM);
+            if is_lit {
+                let saved = SaveDC(hdc);
+                let rgn = CreateRoundRectRgn(
+                    chip.left,
+                    chip.top,
+                    chip.right + 1,
+                    chip.bottom + 1,
+                    chip_radius,
+                    chip_radius,
+                );
+                if !rgn.is_null() {
+                    ExtSelectClipRgn(hdc, rgn, RGN_AND);
+                    DeleteObject(rgn as _);
+                }
+                let n = dev.colors.len() as i32;
+                for (ci, &c) in dev.colors.iter().enumerate() {
+                    let seg = RECT {
+                        left: chip.left + chip_sz * ci as i32 / n,
+                        top: chip.top,
+                        right: chip.left + chip_sz * (ci as i32 + 1) / n,
+                        bottom: chip.bottom,
+                    };
+                    let br = CreateSolidBrush(rgb_to_colorref(c));
+                    FillRect(hdc, &seg, br);
+                    DeleteObject(br as _);
+                }
+                RestoreDC(hdc, saved);
+                draw_rounded_outline(hdc, &chip, chip_radius, self.theme.border);
+            } else {
+                draw_rounded_outline(hdc, &chip, chip_radius, self.theme.border_strong);
+            }
+
+            let state_rc = RECT {
+                left: row.right - inset - state_w,
+                top: row.top,
+                right: row.right - inset,
+                bottom: row.bottom,
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                if dev.state == DeviceState::Override {
+                    self.theme.text
+                } else {
+                    self.theme.muted
+                },
+                dev.state.label(),
+                &state_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+
+            let text_l = chip.right + text_gap;
+            let text_r = state_rc.left - self.s(LABEL_GAP);
+            let name_col = if is_lit {
+                self.theme.text
+            } else {
+                self.theme.muted
+            };
+            if two_line {
+                let name_h = self.s(20);
+                let detail_h = self.s(16);
+                let block_top = row.top + (row.bottom - row.top - name_h - detail_h) / 2;
+                let name_rc = RECT {
+                    left: text_l,
+                    top: block_top,
+                    right: text_r,
+                    bottom: block_top + name_h,
+                };
+                draw_text(
+                    hdc,
+                    self.font_regular,
+                    name_col,
+                    &dev.name,
+                    &name_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                let detail_rc = RECT {
+                    left: text_l,
+                    top: name_rc.bottom,
+                    right: text_r,
+                    bottom: name_rc.bottom + detail_h,
+                };
+                draw_text(
+                    hdc,
+                    self.font_small,
+                    self.theme.muted,
+                    &dev.detail,
+                    &detail_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            } else {
+                let name_w = self.s(132).min((text_r - text_l) / 2);
+                let name_rc = RECT {
+                    left: text_l,
+                    top: row.top,
+                    right: text_l + name_w,
+                    bottom: row.bottom,
+                };
+                draw_text(
+                    hdc,
+                    self.font_regular,
+                    name_col,
+                    &dev.name,
+                    &name_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                let detail_rc = RECT {
+                    left: name_rc.right + self.s(LABEL_GAP),
+                    top: row.top,
+                    right: text_r,
+                    bottom: row.bottom,
+                };
+                draw_text(
+                    hdc,
+                    self.font_small,
+                    self.theme.muted,
+                    &dev.detail,
+                    &detail_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            }
+        }
+        DeleteObject(rule_br as _);
+
+        // With only a few devices the card has room to say what a row does.
+        if hidden == 0 {
+            if let Some(last) = rects.last() {
+                let hint_top = last.bottom + self.s(space::XS);
+                if panel.bottom - self.s(space::SM) - hint_top >= self.s(18) {
+                    let sep = RECT {
+                        left: panel.left + inset,
+                        top: last.bottom,
+                        right: panel.right - inset,
+                        bottom: last.bottom + 1,
+                    };
+                    let sep_br = CreateSolidBrush(self.theme.hairline);
+                    FillRect(hdc, &sep, sep_br);
+                    DeleteObject(sep_br as _);
+                    let hint_rc = RECT {
+                        left: panel.left + inset,
+                        top: hint_top,
+                        right: panel.right - inset,
+                        bottom: hint_top + self.s(18),
+                    };
+                    draw_text(
+                        hdc,
+                        self.font_small,
+                        self.theme.muted,
+                        "Click a device to place it or change its override",
+                        &hint_rc,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                }
+            }
+        }
     }
 
     unsafe fn paint_status_footer(&self, hdc: HDC) {
         let mut bar = self.status_bar_rect;
         if self.active_tab == ActiveTab::Settings {
             if let Some(quit_x) = self.quit_footer_x {
-                bar.right = quit_x - self.s(12);
+                bar.right = bar.right.min(quit_x - self.s(12));
             }
         }
         // Frosted status pill on the shared footer for crisp legibility over the backdrop.
@@ -3905,23 +4406,14 @@ impl AppState {
     }
 
     unsafe fn paint_position_tab(&self, hdc: HDC) {
-        let pad = self.s(BASE_PAD);
-        let inner_w = self.s(BASE_WIDTH) - pad * 2;
-        let top = if self.conflicts.has_any() {
-            self.conflict_rect.bottom + self.s(6)
-        } else {
-            self.tab_rects[0].bottom + self.s(14)
-        };
 
         // Top toolbar label ("Sweep") + concise usage tip aligned with pos_sweep_combo
-        let toolbar_bot = top + self.s(FIELD_H_COMPACT);
         let sweep_rc = ctrl_client_rect(self.pos_sweep_combo);
-        let add_fan_rc = ctrl_client_rect(self.pos_add_fan_btn);
         let dir_lbl = RECT {
-            left: pad,
-            top,
+            left: self.pos_toolbar_rect.left,
+            top: sweep_rc.top,
             right: sweep_rc.left - self.s(LABEL_GAP),
-            bottom: toolbar_bot,
+            bottom: sweep_rc.bottom,
         };
         draw_text(
             hdc,
@@ -3930,20 +4422,6 @@ impl AppState {
             "Sweep",
             &dir_lbl,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-        let tip_rc = RECT {
-            left: sweep_rc.right + self.s(space::SM),
-            top,
-            right: add_fan_rc.left - self.s(space::SM),
-            bottom: toolbar_bot,
-        };
-        draw_text(
-            hdc,
-            self.font_small,
-            self.theme.muted,
-            "Drag to place · Add hub fans",
-            &tip_rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
         // ==================== 2D Side-View PC Tower Case Canvas ====================
@@ -3988,6 +4466,22 @@ impl AppState {
 
         // Case wall orientation cues tightly hugging the centered mid-tower chassis
         let case_rc = pc_case_outer_rect(&cr, self.dpi);
+
+        // Usage tip in the canvas's top-left corner, level with the sweep indicator opposite.
+        let tip_rc = RECT {
+            left: cr.left + self.s(space::MD),
+            top: cr.top + self.s(2),
+            right: case_rc.left + (case_rc.right - case_rc.left) / 2 - self.s(space::XL),
+            bottom: cr.top + self.s(18),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            "Drag to place · Add hub fans",
+            &tip_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
         let top_cue = RECT {
             left: case_rc.left,
             top: cr.top + self.s(2),
@@ -5017,7 +5511,7 @@ impl AppState {
         } else {
             self.layout_item_display_name(&self.selected_layout_id)
         };
-        let [row1, row2] = self.pos_insp_rows;
+        let [row1, type_row, row2] = self.pos_insp_rows;
         let (row1_top, row1_bot) = (row1.top, row1.bottom);
         let lbl_gap = self.s(LABEL_GAP);
         let kind_rc = ctrl_client_rect(self.pos_kind_combo);
@@ -5035,11 +5529,17 @@ impl AppState {
         DeleteObject(dot_br as _);
         DeleteObject(dot_pen as _);
 
-        let type_lbl_w = self.s(40);
+        // Only resizable items have the Width/Height readouts the hint refers to.
+        let resizable = sel_item.map(|it| !it.is_hub_fan()).unwrap_or(false);
+        let hint_w = if resizable {
+            measure_text_width(self.font_small, RESIZE_HINT)
+        } else {
+            0
+        };
         let sel_lbl_rc = RECT {
             left: dot_cx + dot_r + lbl_gap,
             top: row1_top,
-            right: kind_rc.left - lbl_gap - type_lbl_w - lbl_gap,
+            right: row1.right - hint_w - if resizable { self.s(space::MD) } else { 0 },
             bottom: row1_bot,
         };
         draw_text(
@@ -5051,11 +5551,28 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
+        if resizable {
+            let resize_hint_rc = RECT {
+                left: row1.right - hint_w,
+                top: row1_top,
+                right: row1.right,
+                bottom: row1_bot,
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.muted,
+                RESIZE_HINT,
+                &resize_hint_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+
         let type_lbl_rc = RECT {
-            left: kind_rc.left - lbl_gap - type_lbl_w,
-            top: row1_top,
+            left: type_row.left,
+            top: type_row.top,
             right: kind_rc.left - lbl_gap,
-            bottom: row1_bot,
+            bottom: type_row.bottom,
         };
         draw_text(
             hdc,
@@ -5063,7 +5580,7 @@ impl AppState {
             self.theme.muted,
             "Type",
             &type_lbl_rc,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
         let (row2_top, row2_bot) = (row2.top, row2.bottom);
@@ -5124,10 +5641,9 @@ impl AppState {
                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
             );
         } else {
-            let size_lbl_w = self.s(46);
+            let size_lbl_w = self.s(SIZE_LABEL_W);
             let w_dec_rc = ctrl_client_rect(self.pos_w_dec_btn);
             let h_dec_rc = ctrl_client_rect(self.pos_h_dec_btn);
-            let h_inc_rc = ctrl_client_rect(self.pos_h_inc_btn);
             let w_lbl_rc = RECT {
                 left: w_dec_rc.left - lbl_gap - size_lbl_w,
                 top: row2_top,
@@ -5179,21 +5695,6 @@ impl AppState {
                 &self.pos_h_val_rect,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
-
-            let resize_hint_rc = RECT {
-                left: h_inc_rc.right + self.s(space::MD),
-                top: row2_top,
-                right: row2.right,
-                bottom: row2_bot,
-            };
-            draw_text(
-                hdc,
-                self.font_small,
-                self.theme.muted,
-                "Click % to reset",
-                &resize_hint_rc,
-                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
         }
 
         // ==================== Linked Header / Device Table ====================
@@ -5232,7 +5733,7 @@ impl AppState {
         let col_leds = RECT {
             left: col_leds_x,
             top: col_top,
-            right: pad + inner_w,
+            right: self.pos_toolbar_rect.right,
             bottom: col_bot,
         };
         draw_text(
@@ -5309,8 +5810,8 @@ impl AppState {
     }
 
     unsafe fn paint_settings_tab(&self, hdc: HDC) {
-        // Card 1: Lighting Mode & Appearance
-        self.paint_card(hdc, &self.set_card_appear_rect, "Lighting Mode & Appearance");
+        // Left card 1: Lighting Mode
+        self.paint_card(hdc, &self.set_card_appear_rect, "Lighting Mode");
         let card_l = self.set_card_appear_rect.left + self.s(space::LG);
         let card_r = self.set_card_appear_rect.right - self.s(space::LG);
         let lbl_x = card_l;
@@ -5474,7 +5975,15 @@ impl AppState {
             );
         }
 
-        let theme_lbl = row_label(&ctrl_client_rect(self.theme_combo));
+        // Right card 1: Appearance
+        self.paint_card(hdc, &self.set_card_theme_rect, "Appearance");
+        let theme_rc = ctrl_client_rect(self.theme_combo);
+        let theme_lbl = RECT {
+            left: self.set_card_theme_rect.left + self.s(space::LG),
+            top: theme_rc.top,
+            right: theme_rc.left - self.s(LABEL_GAP),
+            bottom: theme_rc.bottom,
+        };
         draw_text(
             hdc,
             self.font_regular,
@@ -5482,6 +5991,20 @@ impl AppState {
             "App Theme",
             &theme_lbl,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let theme_hint_rc = RECT {
+            left: theme_rc.left,
+            top: theme_rc.bottom + self.s(2),
+            right: theme_rc.right,
+            bottom: theme_rc.bottom + self.s(20),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            "System follows the Windows light or dark setting",
+            &theme_hint_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
         // Card 2: System Tray & Startup
@@ -5495,9 +6018,9 @@ impl AppState {
         };
         let gpu_chk_rc = ctrl_client_rect(self.set_gpu_chk);
         let gpu_rc = RECT {
-            left: card_l,
+            left: self.set_card_gpu_rect.left + self.s(space::LG),
             top: gpu_chk_rc.bottom + self.s(2),
-            right: card_r,
+            right: self.set_card_gpu_rect.right - self.s(space::LG),
             bottom: gpu_chk_rc.bottom + self.s(20),
         };
         draw_text(
@@ -5532,41 +6055,72 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
-        let ctrl_line = if let Some(ref c) = self.controller {
-            format!(
-                "Controller: {} ({:04X}:{:04X})",
-                c.info.name, c.info.vid, c.info.pid
-            )
+        let controller = if let Some(ref c) = self.controller {
+            format!("{} ({:04X}:{:04X})", c.info.name, c.info.vid, c.info.pid)
         } else if self.use_mock {
-            "Controller: Virtual Mock Controller".into()
+            "Virtual Mock Controller".into()
         } else {
-            "Controller: Not detected".into()
+            "Not detected".into()
         };
-        let board_line = if self.bios_version.is_empty() {
-            format!("Board: {}", self.board_label)
+        let bios = if self.bios_version.is_empty() {
+            "Unknown".to_string()
         } else {
-            format!("Board: {} (BIOS {})", self.board_label, self.bios_version)
+            self.bios_version.clone()
         };
-        let conflict_line = self
-            .conflicts
-            .summary_line()
-            .map(|s| format!("Conflicts: {s}"))
-            .unwrap_or_else(|| "Conflicts: None detected".into());
+        let gpu = match &self.gpu {
+            Some(g) => g.short_label(),
+            None => "Not detected".into(),
+        };
+        let conflict_summary = self.conflicts.summary_line();
+        let has_conflict = conflict_summary.is_some();
+        let conflicts = conflict_summary.unwrap_or_else(|| "None detected".into());
 
-        for (i, line) in [board_line, ctrl_line, conflict_line].iter().enumerate() {
-            let y = install_rc.bottom + self.s(4) + i as i32 * self.s(20);
-            let lrc = RECT {
+        // Hardware facts as label / value rows; values share the control column of the card
+        // above, so the two cards read as one grid.
+        let value_x = mode_rc.left;
+        let row_h = self.s(HARDWARE_ROW_H);
+        let rows_top = install_rc.bottom + self.s(LABEL_GAP);
+        for (i, (label, value, warn)) in [
+            ("Board", self.board_label.as_str(), false),
+            ("BIOS", bios.as_str(), false),
+            ("Controller", controller.as_str(), false),
+            ("Graphics card", gpu.as_str(), false),
+            ("Conflicts", conflicts.as_str(), has_conflict),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = rows_top + i as i32 * row_h;
+            let label_rc = RECT {
                 left: card_l,
                 top: y,
-                right: card_r,
-                bottom: y + self.s(20),
+                right: value_x - self.s(LABEL_GAP),
+                bottom: y + row_h,
             };
             draw_text(
                 hdc,
                 self.font_small,
                 self.theme.muted,
-                line,
-                &lrc,
+                label,
+                &label_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            let value_rc = RECT {
+                left: value_x,
+                top: y,
+                right: card_r,
+                bottom: y + row_h,
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                if warn {
+                    self.theme.warning_text
+                } else {
+                    self.theme.text
+                },
+                value,
+                &value_rc,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         }
@@ -6014,6 +6568,17 @@ unsafe extern "system" fn wnd_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                // A device row opens Position with that device selected.
+                if let Some(id) = st.device_at(x, y) {
+                    if st.visible_layout_items().iter().any(|it| it.id == id) {
+                        st.selected_layout_id = id;
+                    }
+                    st.active_tab = ActiveTab::Position;
+                    st.sync_tab_visibility();
+                    st.sync_position_inspector();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 for (i, r) in st.preset_rects.iter().enumerate() {
                     if pt_in_rect(x, y, r) {
                         st.set_color_and_apply_now(hwnd, PRESET_SWATCHES[i].1, null_mut());
@@ -6228,12 +6793,21 @@ unsafe extern "system" fn wnd_proc(
             // Over a field's padding (this window, not the edit child) keep the text cursor.
             if (lparam & 0xFFFF) as u32 == HTCLIENT && wparam as HWND == hwnd {
                 let mut pt: POINT = zeroed();
-                if GetCursorPos(&mut pt) != 0
-                    && ScreenToClient(hwnd, &mut pt) != 0
-                    && st.edit_field_at(pt.x, pt.y).is_some()
-                {
-                    SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
-                    return 1;
+                if GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd, &mut pt) != 0 {
+                    if st.edit_field_at(pt.x, pt.y).is_some() {
+                        SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
+                        return 1;
+                    }
+                    // Tab words and device rows have no button chrome, so the cursor says
+                    // they click.
+                    let over_tab = st.tab_rects.iter().any(|r| pt_in_rect(pt.x, pt.y, r));
+                    let over_link = st.active_tab == ActiveTab::Lighting
+                        && (pt_in_rect(pt.x, pt.y, &st.mode_pill_rect)
+                            || st.device_at(pt.x, pt.y).is_some());
+                    if st.open_anim_start.is_none() && (over_tab || over_link) {
+                        SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                        return 1;
+                    }
                 }
             }
             if (lparam & 0xFFFF) as u32 == HTCLIENT && st.active_tab == ActiveTab::Position {
@@ -7875,6 +8449,100 @@ unsafe fn install_premium_combo_chrome(combo: HWND) {
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
     );
     InvalidateRect(combo, null(), 1);
+    install_combo_list_chrome(combo);
+}
+
+fn list_old_proc_prop() -> &'static [u16] {
+    static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    NAME.get_or_init(|| to_wide("MinimalRgbListProc"))
+}
+
+fn list_owner_prop() -> &'static [u16] {
+    static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    NAME.get_or_init(|| to_wide("MinimalRgbListOwner"))
+}
+
+/// Subclass a combo's popup list so its 1px frame is ours. The themed list box paints that
+/// frame in the system accent blue whenever the list is hot or focused, which is always
+/// while it is open.
+unsafe fn install_combo_list_chrome(combo: HWND) {
+    let mut cbi: COMBOBOXINFO = zeroed();
+    cbi.cbSize = size_of::<COMBOBOXINFO>() as u32;
+    if GetComboBoxInfo(combo, &mut cbi) == 0 || cbi.hwndList.is_null() {
+        return;
+    }
+    let list = cbi.hwndList;
+    SetPropW(list, list_owner_prop().as_ptr(), GetParent(combo) as _);
+    let proc_addr = combo_list_chrome_proc as *const () as isize;
+    if GetWindowLongPtrW(list, GWLP_WNDPROC) != proc_addr {
+        let old = SetWindowLongPtrW(list, GWLP_WNDPROC, proc_addr);
+        SetPropW(list, list_old_proc_prop().as_ptr(), old as _);
+    }
+}
+
+unsafe fn paint_combo_list_frame(list: HWND) {
+    let owner = GetPropW(list, list_owner_prop().as_ptr()) as HWND;
+    if owner.is_null() {
+        return;
+    }
+    let st_ptr = GetWindowLongPtrW(owner, GWLP_USERDATA) as *const AppState;
+    if st_ptr.is_null() {
+        return;
+    }
+    let mut wr: RECT = zeroed();
+    if GetWindowRect(list, &mut wr) == 0 {
+        return;
+    }
+    let hdc = GetWindowDC(list);
+    if hdc.is_null() {
+        return;
+    }
+    let frame = RECT {
+        left: 0,
+        top: 0,
+        right: wr.right - wr.left,
+        bottom: wr.bottom - wr.top,
+    };
+    let br = CreateSolidBrush((*st_ptr).theme.border_strong);
+    FrameRect(hdc, &frame, br);
+    DeleteObject(br as _);
+    ReleaseDC(list, hdc);
+}
+
+unsafe extern "system" fn combo_list_chrome_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let old = GetPropW(hwnd, list_old_proc_prop().as_ptr()) as isize;
+    let old_proc: WNDPROC = if old == 0 {
+        None
+    } else {
+        Some(core::mem::transmute(old))
+    };
+    match msg {
+        WM_NCPAINT => {
+            // DefWindowProc still draws the scroll bar; the themed list proc is skipped so
+            // it never gets to draw its accent frame.
+            let r = DefWindowProcW(hwnd, msg, wparam, lparam);
+            paint_combo_list_frame(hwnd);
+            r
+        }
+        WM_NCDESTROY => {
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, old);
+            RemovePropW(hwnd, list_old_proc_prop().as_ptr());
+            RemovePropW(hwnd, list_owner_prop().as_ptr());
+            match old_proc {
+                Some(_) => CallWindowProcW(old_proc, hwnd, msg, wparam, lparam),
+                None => DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+        }
+        _ => match old_proc {
+            Some(_) => CallWindowProcW(old_proc, hwnd, msg, wparam, lparam),
+            None => DefWindowProcW(hwnd, msg, wparam, lparam),
+        },
+    }
 }
 
 unsafe fn combo_old_proc(hwnd: HWND) -> WNDPROC {
@@ -8669,16 +9337,19 @@ fn pc_case_outer_rect(cr: &RECT, dpi: u32) -> RECT {
     let ch = (cr.bottom - cr.top).max(1);
     let case_t = cr.top + s(18);
     let case_b = cr.bottom - s(24);
-    let case_h = (case_b - case_t).max(s(80));
+    let avail_h = (case_b - case_t).max(s(80));
     let max_w = (cw - s(108)).max(s(120));
-    let case_w = ((case_h * 116) / 100).min(max_w);
+    // Width-limited canvases shrink the case's height with it, so the tower keeps its shape.
+    let case_w = ((avail_h * 116) / 100).min(max_w);
+    let case_h = ((case_w * 100) / 116).clamp(s(80), avail_h);
     let case_l = cr.left + (cw - case_w) / 2;
+    let case_top = case_t + (avail_h - case_h) / 2;
     let _ = ch;
     RECT {
         left: case_l,
-        top: case_t,
+        top: case_top,
         right: case_l + case_w,
-        bottom: case_b,
+        bottom: case_top + case_h,
     }
 }
 
