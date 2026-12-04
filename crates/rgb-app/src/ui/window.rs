@@ -33,7 +33,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
     CreateEllipticRgn, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC,
-    DeleteObject, DrawFocusRect, DrawTextW, Ellipse, EndPaint, ExtSelectClipRgn, FillRect,
+    DeleteObject, DrawTextW, Ellipse, EndPaint, ExtSelectClipRgn, FillRect,
     FrameRect, GdiAlphaBlend, GetStockObject, IntersectClipRect, InvalidateRect, LineTo, MoveToEx,
     RedrawWindow, RestoreDC, RoundRect, SaveDC, ScreenToClient, SelectObject, SetBkColor,
     SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
@@ -2209,8 +2209,8 @@ impl AppState {
         let kind_x = rot_x - self.s(8) - kind_w;
 
         let insp_row2_y = insp_top + self.s(35);
-        let fans_combo_x = pad + self.s(48);
-        let fans_combo_w = self.s(84);
+        let fans_combo_x = pad + self.s(56);
+        let fans_combo_w = self.s(92);
         let btn_w = self.s(26);
         let val_w = self.s(46);
         let hub_selected = self
@@ -4816,9 +4816,9 @@ impl AppState {
         );
 
         let type_lbl_rc = RECT {
-            left: tr.right - self.s(324),
+            left: tr.right - self.s(340),
             top: row1_top,
-            right: tr.right - self.s(284),
+            right: tr.right - self.s(292),
             bottom: row1_bot,
         };
         draw_text(
@@ -4839,7 +4839,7 @@ impl AppState {
             let fans_lbl_rc = RECT {
                 left: tr.left + self.s(10),
                 top: row2_top,
-                right: tr.left + self.s(44),
+                right: tr.left + self.s(52),
                 bottom: row2_bot,
             };
             draw_text(
@@ -7673,22 +7673,20 @@ unsafe fn paint_premium_combo_closed(hwnd: HWND, hdc: HDC) {
     let disabled = IsWindowEnabled(hwnd) == 0;
     let focused = GetFocus() == hwnd;
 
-    // Match the live backdrop plate under the control so rounded corners don't flash a white ring.
-    let erase = CreateSolidBrush(st.theme.bg);
+    // Quiet plate under the control — no light system frame, no loud focus ring.
+    let erase = CreateSolidBrush(st.theme.surface);
     FillRect(hdc, &rc, erase);
     DeleteObject(erase as _);
 
     let fill = if disabled {
         st.theme.surface
+    } else if focused {
+        st.theme.surface_alt
     } else {
         st.theme.input_bg
     };
-    let border = if focused {
-        st.theme.border_strong
-    } else {
-        st.theme.border
-    };
-    draw_rounded_box(hdc, &rc, st.s(radii::MD), fill, border);
+    // Hairline only — border_strong reads as the hard box users keep flagging.
+    draw_rounded_box(hdc, &rc, st.s(radii::MD), fill, st.theme.hairline);
 
     SetBkMode(hdc, TRANSPARENT as i32);
     let sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
@@ -7704,11 +7702,12 @@ unsafe fn paint_premium_combo_closed(hwnd: HWND, hdc: HDC) {
             );
             if got > 0 {
                 let text = String::from_utf16_lossy(&buf[..(got as usize)]);
+                // Optical vertical center + room for the chevron.
                 let txt_rc = RECT {
-                    left: rc.left + st.s(space::SM),
-                    top: rc.top,
-                    right: (rc.right - st.s(28)).max(rc.left + st.s(space::MD)),
-                    bottom: rc.bottom,
+                    left: rc.left + st.s(space::SM + 2),
+                    top: rc.top + st.s(1),
+                    right: (rc.right - st.s(26)).max(rc.left + st.s(space::MD)),
+                    bottom: rc.bottom - st.s(1),
                 };
                 draw_text(
                     hdc,
@@ -7727,18 +7726,10 @@ unsafe fn paint_premium_combo_closed(hwnd: HWND, hdc: HDC) {
     }
 
     // Chevron — replaces the system dropdown button glyph.
-    let cx = rc.right - st.s(16);
+    let cx = rc.right - st.s(14);
     let cy = (rc.top + rc.bottom) / 2;
     let arm = st.s(4).max(3);
-    let pen = CreatePen(
-        PS_SOLID,
-        1,
-        if disabled {
-            st.theme.muted
-        } else {
-            st.theme.text
-        },
-    );
+    let pen = CreatePen(PS_SOLID, 1, st.theme.muted);
     let old_pen = SelectObject(hdc, pen as _);
     MoveToEx(hdc, cx - arm, cy - arm / 2, null_mut());
     LineTo(hdc, cx, cy + arm / 2);
@@ -8033,15 +8024,7 @@ unsafe fn handle_custom_draw(
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         }
-        if focused && !disabled {
-            let focus_rc = RECT {
-                left: rc.left,
-                top: rc.top + st.s(1),
-                right: rc.right - st.s(1),
-                bottom: rc.bottom - st.s(1),
-            };
-            DrawFocusRect(hdc, &focus_rc);
-        }
+        let _ = focused;
         return Some(CDRF_SKIPDEFAULT as LRESULT);
     }
 
@@ -8078,10 +8061,11 @@ unsafe fn handle_custom_draw(
             } else {
                 st.theme.btn_fill
             };
+            // Quiet hairline — avoid border_strong / DrawFocusRect white boxes.
             let bdr = if hot || focused || is_power_on {
-                st.theme.border_strong
-            } else {
                 st.theme.border
+            } else {
+                st.theme.hairline
             };
             (bg, bdr, st.theme.text)
         };
@@ -8101,15 +8085,6 @@ unsafe fn handle_custom_draw(
             &rc,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
-        if focused && !disabled {
-            let focus_rc = RECT {
-                left: rc.left + st.s(3),
-                top: rc.top + st.s(3),
-                right: rc.right - st.s(3),
-                bottom: rc.bottom - st.s(3),
-            };
-            DrawFocusRect(hdc, &focus_rc);
-        }
         return Some(CDRF_SKIPDEFAULT as LRESULT);
     }
 
