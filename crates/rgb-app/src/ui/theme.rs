@@ -276,12 +276,31 @@ pub fn apply_control_theme(hwnd: HWND, dark: bool, dark_subapp: &str) {
 }
 
 /// Theme a Win32 ComboBox AND its internal dropdown listbox cleanly for Dark or Light mode.
+///
+/// The combo *shell* is intentionally unthemed (`SetWindowTheme("", "")`) so CFD does not
+/// paint a light rectangular frame around our owner-draw / subclassed rounded chrome.
+/// The dropdown listbox still gets DarkMode_Explorer in dark mode.
 pub fn apply_combobox_theme(combo: HWND, dark: bool) {
     if combo.is_null() {
         return;
     }
-    apply_control_theme(combo, dark, "DarkMode_CFD");
     unsafe {
+        let dll = to_wide_local("uxtheme.dll");
+        let hmod = LoadLibraryW(dll.as_ptr());
+        if !hmod.is_null() {
+            type AllowDarkModeForWindowFn = unsafe extern "system" fn(HWND, i32) -> i32;
+            if let Some(f) = GetProcAddress(hmod, 133usize as *const u8) {
+                let func: AllowDarkModeForWindowFn = core::mem::transmute(f);
+                func(combo, if dark { 1 } else { 0 });
+            }
+            type SetWindowThemeFn = unsafe extern "system" fn(HWND, *const u16, *const u16) -> i32;
+            if let Some(f) = GetProcAddress(hmod, b"SetWindowTheme\0".as_ptr()) {
+                let func: SetWindowThemeFn = core::mem::transmute(f);
+                let empty = to_wide_local("");
+                // Empty theme on the shell — kills the white/system CFD outer box.
+                func(combo, empty.as_ptr(), empty.as_ptr());
+            }
+        }
         let mut cbi: COMBOBOXINFO = zeroed();
         cbi.cbSize = size_of::<COMBOBOXINFO>() as u32;
         if GetComboBoxInfo(combo, &mut cbi) != 0 && !cbi.hwndList.is_null() {

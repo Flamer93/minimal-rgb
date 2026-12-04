@@ -48,7 +48,7 @@ use windows_sys::Win32::UI::Controls::{
     InitCommonControlsEx, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
     CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
     MEASUREITEMSTRUCT, NMCUSTOMDRAW, NMHDR, NM_CUSTOMDRAW, ODS_COMBOBOXEDIT, ODS_DISABLED,
-    ODS_FOCUS, ODS_SELECTED, ODT_COMBOBOX, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_GETTHUMBRECT,
+    ODS_SELECTED, ODT_COMBOBOX, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_GETTHUMBRECT,
     TBM_SETPOS,
     TBM_SETRANGE, TBS_AUTOTICKS, TBS_HORZ, TRACKBAR_CLASSW,
 };
@@ -57,36 +57,37 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, VK_1, VK_2, VK_3,
-    VK_CONTROL, VK_LEFT, VK_RIGHT,
+    EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, VK_1, VK_2,
+    VK_3, VK_CONTROL, VK_LEFT, VK_RIGHT,
 };
 use windows_sys::Win32::UI::Shell::{
     SetCurrentProcessExplicitAppUserModelID, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE,
     NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW, GetClientRect, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic,
-    IsWindowVisible, KillTimer, LoadCursorW, LoadImageW, MoveWindow, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SendMessageW, SetCursor, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, SystemParametersInfoW, TrackPopupMenu, TranslateMessage, BM_GETCHECK, BM_SETCHECK,
-    BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, BS_TYPEMASK, CB_ADDSTRING, CB_GETCURSEL,
-    CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE,
-    CBS_DROPDOWNLIST, CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CW_USEDEFAULT, DI_NORMAL, EN_CHANGE,
-    EN_SETFOCUS, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HICON,
-    HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-    IMAGE_ICON, LR_DEFAULTCOLOR, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON,
-    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
+    AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW, GetClientRect,
+    GetCursorPos, GetMessageW, GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, LoadImageW, MoveWindow,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW,
+    SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TrackPopupMenu,
+    TranslateMessage, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
+    BS_TYPEMASK, CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
+    CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
+    CBS_OWNERDRAWFIXED, CW_USEDEFAULT, DI_NORMAL, EN_CHANGE, EN_SETFOCUS, ES_AUTOHSCROLL,
+    ES_NUMBER, GWLP_USERDATA, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE, HICON, HTCLIENT, ICON_BIG,
+    ICON_SMALL, IDC_ARROW, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON,
+    LR_DEFAULTCOLOR, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON,
+    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_RESTORE, SW_SHOW, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE,
     WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY,
     WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_HSCROLL, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_KEYDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_NOTIFY, WM_NULL, WM_PAINT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_TIMER, WM_USER,
-    WNDCLASSEXW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    WM_KEYDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCPAINT, WM_NOTIFY,
+    WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON,
+    WM_TIMER, WM_USER, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_LAYERED, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 const BST_CHECKED_VAL: usize = 1;
@@ -956,6 +957,9 @@ impl AppState {
             self.pos_hub_hdr_combo,
         ] {
             apply_combobox_theme(combo, dark);
+            unsafe {
+                install_premium_combo_chrome(combo);
+            }
         }
         for edit in [
             self.hex_edit,
@@ -973,6 +977,9 @@ impl AppState {
             }
             if !row.order_combo_hwnd.is_null() {
                 apply_combobox_theme(row.order_combo_hwnd, dark);
+                unsafe {
+                    install_premium_combo_chrome(row.order_combo_hwnd);
+                }
             }
         }
     }
@@ -7564,53 +7571,214 @@ unsafe fn paint_control_backdrop(
     }
 }
 
+/// Subclass owner-draw ComboBoxes so the closed field is fully custom-painted.
+/// Win32 otherwise draws a hard rectangular (often white) frame around the control.
+unsafe fn install_premium_combo_chrome(combo: HWND) {
+    if combo.is_null() {
+        return;
+    }
+    // Strip classic 3D / client-edge chrome that reads as a white box in dark UI.
+    let ex = GetWindowLongPtrW(combo, GWL_EXSTYLE);
+    let edge = (WS_EX_CLIENTEDGE | WS_EX_STATICEDGE) as isize;
+    if (ex & edge) != 0 {
+        SetWindowLongPtrW(combo, GWL_EXSTYLE, ex & !edge);
+    }
+    let style = GetWindowLongPtrW(combo, GWL_STYLE);
+    if (style & WS_BORDER as isize) != 0 {
+        SetWindowLongPtrW(combo, GWL_STYLE, style & !(WS_BORDER as isize));
+    }
+
+    let current = GetWindowLongPtrW(combo, GWLP_WNDPROC);
+    let proc_addr = combo_chrome_proc as *const () as isize;
+    if current != proc_addr {
+        let old = SetWindowLongPtrW(combo, GWLP_WNDPROC, proc_addr);
+        SetWindowLongPtrW(combo, GWLP_USERDATA, old);
+    }
+    SetWindowPos(
+        combo,
+        null_mut(),
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    );
+    InvalidateRect(combo, null(), 1);
+}
+
+unsafe fn combo_old_proc(hwnd: HWND) -> WNDPROC {
+    let old = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if old == 0 {
+        None
+    } else {
+        Some(core::mem::transmute(old))
+    }
+}
+
+unsafe extern "system" fn combo_chrome_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let old = combo_old_proc(hwnd);
+    match msg {
+        WM_NCCALCSIZE => {
+            // Client area = full window — no non-client frame for the white box to live in.
+            0
+        }
+        WM_NCPAINT => 0,
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            paint_premium_combo_closed(hwnd, hdc);
+            EndPaint(hwnd, &mut ps);
+            0
+        }
+        _ => {
+            if let Some(proc) = old {
+                CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+    }
+}
+
+unsafe fn combo_parent_state(combo: HWND) -> Option<*mut AppState> {
+    let parent = GetParent(combo);
+    if parent.is_null() {
+        return None;
+    }
+    let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut AppState;
+    if ptr.is_null() {
+        None
+    } else {
+        Some(ptr)
+    }
+}
+
+unsafe fn paint_premium_combo_closed(hwnd: HWND, hdc: HDC) {
+    let Some(st_ptr) = combo_parent_state(hwnd) else {
+        return;
+    };
+    let st = &*st_ptr;
+    let mut rc: RECT = zeroed();
+    GetClientRect(hwnd, &mut rc);
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        return;
+    }
+
+    let disabled = IsWindowEnabled(hwnd) == 0;
+    let focused = GetFocus() == hwnd;
+
+    // Match the live backdrop plate under the control so rounded corners don't flash a white ring.
+    let erase = CreateSolidBrush(st.theme.bg);
+    FillRect(hdc, &rc, erase);
+    DeleteObject(erase as _);
+
+    let fill = if disabled {
+        st.theme.surface
+    } else {
+        st.theme.input_bg
+    };
+    let border = if focused {
+        st.theme.border_strong
+    } else {
+        st.theme.border
+    };
+    draw_rounded_box(hdc, &rc, st.s(radii::MD), fill, border);
+
+    SetBkMode(hdc, TRANSPARENT as i32);
+    let sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+    if sel >= 0 {
+        let len = SendMessageW(hwnd, CB_GETLBTEXTLEN, sel as WPARAM, 0);
+        if len >= 0 && len <= 512 {
+            let mut buf = vec![0u16; (len as usize) + 2];
+            let got = SendMessageW(
+                hwnd,
+                CB_GETLBTEXT,
+                sel as WPARAM,
+                buf.as_mut_ptr() as LPARAM,
+            );
+            if got > 0 {
+                let text = String::from_utf16_lossy(&buf[..(got as usize)]);
+                let txt_rc = RECT {
+                    left: rc.left + st.s(space::SM),
+                    top: rc.top,
+                    right: (rc.right - st.s(28)).max(rc.left + st.s(space::MD)),
+                    bottom: rc.bottom,
+                };
+                draw_text(
+                    hdc,
+                    st.font_regular,
+                    if disabled {
+                        st.theme.muted
+                    } else {
+                        st.theme.text
+                    },
+                    &text,
+                    &txt_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            }
+        }
+    }
+
+    // Chevron — replaces the system dropdown button glyph.
+    let cx = rc.right - st.s(16);
+    let cy = (rc.top + rc.bottom) / 2;
+    let arm = st.s(4).max(3);
+    let pen = CreatePen(
+        PS_SOLID,
+        1,
+        if disabled {
+            st.theme.muted
+        } else {
+            st.theme.text
+        },
+    );
+    let old_pen = SelectObject(hdc, pen as _);
+    MoveToEx(hdc, cx - arm, cy - arm / 2, null_mut());
+    LineTo(hdc, cx, cy + arm / 2);
+    LineTo(hdc, cx + arm, cy - arm / 2);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as _);
+}
+
 unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
     let hdc = dis.hDC;
     let rc = dis.rcItem;
     let selected = (dis.itemState & ODS_SELECTED) != 0;
     let is_edit = (dis.itemState & ODS_COMBOBOXEDIT) != 0;
     let disabled = (dis.itemState & ODS_DISABLED) != 0;
-    let focused = (dis.itemState & ODS_FOCUS) != 0;
 
-    // Premium dropdown language: quiet neutrals, hairline chrome — no loud accent washes
+    // Closed edit field is painted by combo_chrome_proc — skip system DRAWITEM chrome.
     if is_edit {
-        let fill = if disabled {
-            st.theme.surface
-        } else {
-            st.theme.input_bg
-        };
-        let border = if focused {
-            st.theme.border_strong
-        } else {
-            st.theme.border
-        };
-        // Erase behind so rounded corners don't leave native residue
-        let erase = CreateSolidBrush(st.theme.surface);
-        FillRect(hdc, &rc, erase);
-        DeleteObject(erase as _);
-        draw_rounded_box(hdc, &rc, st.s(radii::MD), fill, border);
+        return;
+    }
+
+    // Dropdown list rows: quiet neutrals, left ink bar on selection.
+    let (bg_col, border) = if selected {
+        (st.theme.surface_alt, st.theme.border_strong)
     } else {
-        let (bg_col, border) = if selected {
-            (st.theme.surface_alt, st.theme.border_strong)
-        } else {
-            (st.theme.input_bg, st.theme.hairline)
+        (st.theme.input_bg, st.theme.hairline)
+    };
+    let bg_br = CreateSolidBrush(bg_col);
+    FillRect(hdc, &rc, bg_br);
+    DeleteObject(bg_br as _);
+    if selected {
+        let bar = RECT {
+            left: rc.left,
+            top: rc.top + st.s(4),
+            right: rc.left + st.s(2).max(2),
+            bottom: rc.bottom - st.s(4),
         };
-        let bg_br = CreateSolidBrush(bg_col);
-        FillRect(hdc, &rc, bg_br);
-        DeleteObject(bg_br as _);
-        if selected {
-            // Left ink bar for selected list row (clear, monochrome)
-            let bar = RECT {
-                left: rc.left,
-                top: rc.top + st.s(4),
-                right: rc.left + st.s(2).max(2),
-                bottom: rc.bottom - st.s(4),
-            };
-            let bar_br = CreateSolidBrush(st.theme.text);
-            FillRect(hdc, &bar, bar_br);
-            DeleteObject(bar_br as _);
-            let _ = border;
-        }
+        let bar_br = CreateSolidBrush(st.theme.text);
+        FillRect(hdc, &bar, bar_br);
+        DeleteObject(bar_br as _);
+        let _ = border;
     }
 
     if dis.itemID == u32::MAX {
@@ -7634,8 +7802,6 @@ unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
     SetBkMode(hdc, TRANSPARENT as i32);
     let txt_col = if disabled {
         st.theme.muted
-    } else if selected && !is_edit {
-        st.theme.text
     } else {
         st.theme.text
     };
@@ -7647,7 +7813,7 @@ unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
     };
     draw_text(
         hdc,
-        if selected && !is_edit {
+        if selected {
             st.font_bold
         } else {
             st.font_regular
@@ -8632,6 +8798,7 @@ unsafe fn draw_frame(hdc: HDC, rect: &RECT, color: COLORREF) {
 
 unsafe fn draw_text(hdc: HDC, font: HFONT, color: COLORREF, text: &str, rect: &RECT, flags: u32) {
     let old = SelectObject(hdc, font as _);
+    SetBkMode(hdc, TRANSPARENT as i32);
     SetTextColor(hdc, color);
     let w = to_wide(text);
     let mut r = *rect;
