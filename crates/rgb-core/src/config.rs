@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const CUSTOM_COLOR_SLOTS: usize = 8;
-pub const MAX_MODE_COLORS: usize = 6;
+/// Maximum active colors per lighting-mode palette (hard limit, enforced in logic).
+pub const MAX_MODE_COLORS: usize = 5;
 pub const DEFAULT_LEDS_PER_FAN: u16 = 12;
 pub const MIN_LEDS_PER_FAN: u16 = 2;
 pub const MAX_LEDS_PER_FAN: u16 = 64;
@@ -792,6 +793,44 @@ fn escape_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_palette_hard_caps_at_five_colors() {
+        let mut cfg = AppConfig::default();
+        cfg.mode = HardwareMode::Static;
+        // Seed exactly one swatch, then fill up to the hard cap.
+        cfg.set_mode_colors(HardwareMode::Static, vec![Rgb::new(10, 10, 10)]);
+        while cfg.active_mode_colors().len() < MAX_MODE_COLORS {
+            let n = cfg.active_mode_colors().len() as u8;
+            assert!(
+                cfg.add_mode_color(HardwareMode::Static, Rgb::new(n * 40, 10, 20)),
+                "should accept color {}",
+                n + 1
+            );
+        }
+        assert_eq!(cfg.active_mode_colors().len(), MAX_MODE_COLORS);
+        assert!(
+            !cfg.add_mode_color(HardwareMode::Static, Rgb::new(1, 2, 3)),
+            "color beyond max must be rejected"
+        );
+        assert_eq!(cfg.active_mode_colors().len(), MAX_MODE_COLORS);
+        // Truncate oversized persisted palettes
+        cfg.set_mode_colors(
+            HardwareMode::Wave,
+            vec![
+                Rgb::new(1, 0, 0),
+                Rgb::new(2, 0, 0),
+                Rgb::new(3, 0, 0),
+                Rgb::new(4, 0, 0),
+                Rgb::new(5, 0, 0),
+                Rgb::new(6, 0, 0),
+            ],
+        );
+        assert_eq!(cfg.colors_for_mode(HardwareMode::Wave).len(), MAX_MODE_COLORS);
+        assert!(cfg.remove_mode_color_at(HardwareMode::Static, 0));
+        assert_eq!(cfg.active_mode_colors().len(), MAX_MODE_COLORS - 1);
+        assert!(cfg.add_mode_color(HardwareMode::Static, Rgb::new(9, 9, 9)));
+    }
 
     #[test]
     fn toml_roundtrip_with_headers_theme_and_custom_colors() {

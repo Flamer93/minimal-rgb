@@ -20,15 +20,15 @@ const DWMWA_BORDER_COLOR: u32 = 34;
 /// Rule: outer_radius = inner_radius + gap/padding between the nested edges.
 pub mod radii {
     /// Micro marks: picker dots, thumbs, tiny chips.
-    pub const XS: i32 = 4;
+    pub const XS: i32 = 5;
     /// Compact controls: checkbox box, small indicators.
-    pub const SM: i32 = 6;
-    /// Standard controls: buttons, inputs, tabs, swatches, pills.
-    pub const MD: i32 = 8;
-    /// Cards / frosted panels that nest MD controls with ~6px inset.
-    pub const LG: i32 = MD + 6;
-    /// Outer shells / light panel wrapping LG content with ~4px inset.
-    pub const XL: i32 = LG + 4;
+    pub const SM: i32 = 7;
+    /// Standard controls: buttons, inputs, tab cells, swatches, pills, dropdown edit.
+    pub const MD: i32 = 10;
+    /// Cards / frosted panels that nest MD controls with ~8px inset.
+    pub const LG: i32 = MD + 8;
+    /// Outer shells / tab track / light panel wrapping LG content with ~6px inset.
+    pub const XL: i32 = LG + 6;
 
     /// Concentric outer radius for a nested chrome pair.
     #[inline]
@@ -37,14 +37,14 @@ pub mod radii {
     }
 }
 
-/// Quiet spacing rhythm used across chrome (logical px).
+/// Quiet spacing rhythm used across chrome (logical px). Larger scale for premium breathing room.
 pub mod space {
-    pub const XS: i32 = 4;
-    pub const SM: i32 = 8;
-    pub const MD: i32 = 12;
-    pub const LG: i32 = 16;
-    /// Outer window content padding (matches historical BASE_PAD).
-    pub const XL: i32 = 22;
+    pub const XS: i32 = 6;
+    pub const SM: i32 = 10;
+    pub const MD: i32 = 14;
+    pub const LG: i32 = 20;
+    /// Outer window content padding.
+    pub const XL: i32 = 28;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -426,8 +426,8 @@ mod tests {
 
     #[test]
     fn radii_are_concentric() {
-        assert_eq!(radii::LG, radii::concentric(radii::MD, 6));
-        assert_eq!(radii::XL, radii::concentric(radii::LG, 4));
+        assert_eq!(radii::LG, radii::concentric(radii::MD, 8));
+        assert_eq!(radii::XL, radii::concentric(radii::LG, 6));
         assert!(radii::XS < radii::SM);
         assert!(radii::SM < radii::MD);
         assert!(radii::MD < radii::LG);
@@ -440,7 +440,7 @@ mod tests {
         assert!(space::SM < space::MD);
         assert!(space::MD < space::LG);
         assert!(space::LG < space::XL);
-        assert_eq!(space::XL, 22);
+        assert_eq!(space::XL, 28);
     }
 
     #[test]

@@ -15,7 +15,7 @@ Ultra-lightweight native Windows motherboard & GPU RGB controller built in Rust 
 - **Native Motherboard RGB** over USB HID (Gigabyte ITE `IT5711` / `IT5702` / `IT8297`, ASUS Aura USB, MSI Mystic Light USB, ASRock Polychrome USB, plus HID LampArray fallback).
 - **User-Mode GPU RGB Sync** via AMD ADL I2C (`atiadlxx.dll`) — supports Gigabyte RX 9000 / RDNA 4 (`0x75`) and legacy RX 6000/7000 GPUs without installing kernel drivers.
 - **Two-Color Mode**: Toggle **Use 2 colors** in **Settings** to pick **Color 1** and **Color 2** directly in Settings or with the Lighting tab switcher (splits zones/headers in `Static` and drives dual-color animations).
-- **Custom Per-Mode Color Palettes**: Pick up to 6 exact colors per lighting mode (`Static`, `Breathing`, `Flash`, `Double Flash`, `Color Cycle`, `Wave`, `Music Sync`) in **Settings → Mode Colors** — no random rainbow colors.
+- **Custom Per-Mode Color Palettes**: Pick up to 5 exact colors per lighting mode (`Static`, `Breathing`, `Flash`, `Double Flash`, `Color Cycle`, `Wave`, `Music Sync`) in **Settings → Mode Colors** — no random rainbow colors.
 - **Music Sync Mode** using native Windows WASAPI loopback audio capture — reacts smoothly to system audio & bass beats across motherboard and GPU using your chosen colors.
 - **Light & Dark Mode**: Live-switchable `System`, `Dark`, and `Light` themes in **Settings**.
 - **System Tray Persistence**: Close button (`X`) minimizes cleanly into the Windows tray overflow menu instead of exiting, with optional **Start with Windows**.

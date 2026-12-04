@@ -48,7 +48,8 @@ use windows_sys::Win32::UI::Controls::{
     InitCommonControlsEx, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
     CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
     MEASUREITEMSTRUCT, NMCUSTOMDRAW, NMHDR, NM_CUSTOMDRAW, ODS_COMBOBOXEDIT, ODS_DISABLED,
-    ODS_SELECTED, ODT_COMBOBOX, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_GETTHUMBRECT, TBM_SETPOS,
+    ODS_FOCUS, ODS_SELECTED, ODT_COMBOBOX, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_GETTHUMBRECT,
+    TBM_SETPOS,
     TBM_SETRANGE, TBS_AUTOTICKS, TBS_HORZ, TRACKBAR_CLASSW,
 };
 use windows_sys::Win32::UI::HiDpi::{
@@ -100,10 +101,10 @@ const WAKE_MESSAGE_NAME: &str = "MinimalRgbWakeExistingWindow";
 const APP_ICON_RES_ID: usize = 1;
 const TRAY_ICON_UID: u32 = 1;
 
-const BASE_WIDTH: i32 = 740;
-const BASE_HEIGHT: i32 = 780;
+const BASE_WIDTH: i32 = 880;
+const BASE_HEIGHT: i32 = 920;
 const BASE_PAD: i32 = crate::ui::theme::space::XL;
-const ROW_HEIGHT_HEADER: i32 = 36;
+const ROW_HEIGHT_HEADER: i32 = 42;
 
 const TIMER_DEBOUNCE_PREVIEW: usize = 1;
 const TIMER_AUDIO_METER: usize = 2;
@@ -916,11 +917,11 @@ impl AppState {
             self.bg_brush = CreateSolidBrush(self.theme.bg);
             self.surface_brush = CreateSolidBrush(self.theme.surface);
             self.input_brush = CreateSolidBrush(self.theme.input_bg);
-            self.font_title = make_font(self.s(20), FW_BOLD);
-            self.font_splash_title = make_font(self.s(34), FW_SEMIBOLD);
-            self.font_regular = make_font(self.s(15), FW_NORMAL);
-            self.font_bold = make_font(self.s(15), FW_SEMIBOLD);
-            self.font_small = make_font(self.s(12), FW_NORMAL);
+            self.font_title = make_font(self.s(24), FW_BOLD);
+            self.font_splash_title = make_font(self.s(38), FW_SEMIBOLD);
+            self.font_regular = make_font(self.s(16), FW_NORMAL);
+            self.font_bold = make_font(self.s(16), FW_SEMIBOLD);
+            self.font_small = make_font(self.s(13), FW_NORMAL);
         }
     }
 
@@ -1113,8 +1114,8 @@ impl AppState {
                 hinst,
                 APP_ICON_RES_ID as *const u16,
                 IMAGE_ICON,
-                self.s(32).max(32),
-                self.s(32).max(32),
+                self.s(40).max(40),
+                self.s(40).max(40),
                 LR_DEFAULTCOLOR,
             ) as HICON;
             self.app_icon_splash = LoadImageW(
@@ -1923,10 +1924,10 @@ impl AppState {
         let w = self.s(BASE_WIDTH);
         let inner_w = w - pad * 2;
 
-        // Tab bar: y = 60..94
-        let tab_top = self.s(60);
-        let tab_h = self.s(34);
-        let tab_gap = self.s(space::SM);
+        // Tab bar — larger segmented track with generous breathing room under the header
+        let tab_top = self.s(68);
+        let tab_h = self.s(44);
+        let tab_gap = self.s(space::XS);
         let tab_w = (inner_w - tab_gap * 2) / 3;
         for i in 0..3 {
             let left = pad + i as i32 * (tab_w + tab_gap);
@@ -1938,7 +1939,7 @@ impl AppState {
             };
         }
 
-        let mut content_y = tab_top + tab_h + self.s(14);
+        let mut content_y = tab_top + tab_h + self.s(space::MD);
         if self.conflicts.has_any() {
             self.conflict_rect = RECT {
                 left: pad,
@@ -2363,9 +2364,9 @@ impl AppState {
 
         // Card 1: Lighting Mode & Appearance (Mode + 2-color + Mode Colors + LEDs/fan + optional Music Amp + Theme)
         let card0_h = if show_settings_amp {
-            self.s(210)
+            self.s(240)
         } else {
-            self.s(180)
+            self.s(210)
         };
         self.set_card_appear_rect = RECT {
             left: pad,
@@ -2384,11 +2385,11 @@ impl AppState {
             MoveWindow(self.set_two_color_chk, two_x, sy + self.s(34), two_w, self.s(24), 1);
         }
 
-        // Row 2: Mode Colors: [sw0][sw1][sw2][sw3][sw4][sw5]  [+ Add] [Reset]
-        let pal_y = sy + self.s(66);
-        let pal_sw_sz = self.s(26);
-        let pal_sw_gap = self.s(8);
-        let pal_start_x = pad + self.s(128);
+        // Row 2: Mode Colors (max 5) — larger swatches + Add/Reset
+        let pal_y = sy + self.s(70);
+        let pal_sw_sz = self.s(32);
+        let pal_sw_gap = self.s(space::SM);
+        let pal_start_x = pad + self.s(140);
         for i in 0..MAX_MODE_COLORS {
             let left = pal_start_x + i as i32 * (pal_sw_sz + pal_sw_gap);
             self.set_mode_swatch_rects[i] = RECT {
@@ -2398,17 +2399,24 @@ impl AppState {
                 bottom: pal_y + pal_sw_sz,
             };
         }
-        let reset_w = self.s(64);
-        let add_w = self.s(64);
-        let reset_x = pad + inner_w - self.s(16) - reset_w;
-        let add_x = reset_x - self.s(8) - add_w;
+        let reset_w = self.s(72);
+        let add_w = self.s(72);
+        let reset_x = pad + inner_w - self.s(space::LG) - reset_w;
+        let add_x = reset_x - self.s(space::SM) - add_w;
+        let at_color_limit = self.config.active_mode_colors().len() >= MAX_MODE_COLORS;
         unsafe {
             MoveWindow(self.set_mode_add_btn, add_x, pal_y, add_w, pal_sw_sz, 1);
             MoveWindow(self.set_mode_reset_btn, reset_x, pal_y, reset_w, pal_sw_sz, 1);
+            // Hide Add once the hard 5-color limit is reached; Reset / remove still available
+            ShowWindow(
+                self.set_mode_add_btn,
+                if at_color_limit { SW_HIDE } else { SW_SHOW },
+            );
+            EnableWindow(self.set_mode_add_btn, if at_color_limit { 0 } else { 1 });
         }
 
         // Row 3: LEDs / Fan [ 12 ]
-        let fan_y = sy + self.s(114);
+        let fan_y = sy + self.s(130);
         unsafe {
             MoveWindow(
                 self.set_fan_leds_edit,
@@ -2423,7 +2431,7 @@ impl AppState {
         // Row 4: Music Sync Amplifier slider (only when Music Sync is the active mode)
         let amp_val_w = self.s(50);
         if show_settings_amp {
-            let amp_y = sy + self.s(144);
+            let amp_y = sy + self.s(160);
             self.set_music_gain_row_rect = RECT {
                 left: pad + self.s(16),
                 top: amp_y,
@@ -2446,17 +2454,17 @@ impl AppState {
 
         // App Theme dropdown sits under Music Amp when shown, otherwise under LEDs / Fan.
         let theme_y = if show_settings_amp {
-            sy + self.s(174)
+            sy + self.s(196)
         } else {
-            sy + self.s(144)
+            sy + self.s(166)
         };
         unsafe {
-            MoveWindow(self.theme_combo, combo_x, theme_y, combo_w, self.s(140), 1);
+            MoveWindow(self.theme_combo, combo_x, theme_y, combo_w, self.s(160), 1);
         }
-        sy += card0_h + self.s(12);
+        sy += card0_h + self.s(space::MD);
 
         // Card 2: System Tray & Startup
-        let card1_h = self.s(90);
+        let card1_h = self.s(100);
         self.set_card_bg_rect = RECT {
             left: pad,
             top: sy,
@@ -2481,10 +2489,10 @@ impl AppState {
                 1,
             );
         }
-        sy += card1_h + self.s(12);
+        sy += card1_h + self.s(space::MD);
 
         // Card 3: GPU RGB Sync
-        let card2_h = self.s(84);
+        let card2_h = self.s(96);
         self.set_card_gpu_rect = RECT {
             left: pad,
             top: sy,
@@ -2510,10 +2518,10 @@ impl AppState {
                 1,
             );
         }
-        sy += card2_h + self.s(12);
+        sy += card2_h + self.s(space::MD);
 
         // Card 4: App Integration & Hardware Info
-        let card3_h = self.s(136);
+        let card3_h = self.s(150);
         self.set_card_app_rect = RECT {
             left: pad,
             top: sy,
@@ -2531,26 +2539,26 @@ impl AppState {
                 1,
             );
         }
-        sy += card3_h + self.s(12);
+        sy += card3_h + self.s(space::MD);
 
         // Quit button sits above the shared footer so Apply & Save stays visible on Settings.
-        let quit_w = self.s(164);
-        let footer_reserve = self.s(56);
+        let quit_w = self.s(180);
+        let footer_reserve = self.s(64);
         unsafe {
             MoveWindow(
                 self.set_quit_btn,
                 pad + inner_w - quit_w,
-                sy.min(self.s(BASE_HEIGHT) - footer_reserve - self.s(34)),
+                sy.min(self.s(BASE_HEIGHT) - footer_reserve - self.s(40)),
                 quit_w,
-                self.s(30),
+                self.s(36),
                 1,
             );
         }
 
         // Shared footer on every tab: status on left, Apply & Save primary button on right.
-        let apply_w = self.s(140);
-        let apply_h = self.s(34);
-        let bottom_y = self.s(BASE_HEIGHT) - self.s(50);
+        let apply_w = self.s(160);
+        let apply_h = self.s(40);
+        let bottom_y = self.s(BASE_HEIGHT) - self.s(58);
         self.status_bar_rect = RECT {
             left: pad,
             top: bottom_y,
@@ -2703,9 +2711,9 @@ impl AppState {
                     );
                 }
             }
-            // Keep owner-drawn ComboBox edit & dropdown row heights crisp at any DPI
-            let edit_h = self.s(18).max(16) as LPARAM;
-            let row_h = self.s(22).max(18) as LPARAM;
+            // Premium dropdown proportions — taller edit field + list rows
+            let edit_h = self.s(26).max(22) as LPARAM;
+            let row_h = self.s(30).max(24) as LPARAM;
             let combos = [
                 self.pos_sweep_combo,
                 self.pos_kind_combo,
@@ -3082,12 +3090,12 @@ impl AppState {
     unsafe fn paint_header_and_tabs(&self, hdc: HDC, width: i32) {
         let pad = self.s(BASE_PAD);
 
-        let icon_sz = self.s(32);
+        let icon_sz = self.s(40);
         if !self.app_icon_large.is_null() {
             DrawIconEx(
                 hdc,
                 pad,
-                self.s(12),
+                self.s(14),
                 self.app_icon_large,
                 icon_sz,
                 icon_sz,
@@ -3098,10 +3106,10 @@ impl AppState {
         }
 
         let title_rc = RECT {
-            left: pad + icon_sz + self.s(12),
-            top: self.s(9),
+            left: pad + icon_sz + self.s(space::MD),
+            top: self.s(12),
             right: width - pad,
-            bottom: self.s(31),
+            bottom: self.s(36),
         };
         draw_text(
             hdc,
@@ -3122,10 +3130,10 @@ impl AppState {
             self.board_label.clone()
         };
         let sub_rc = RECT {
-            left: pad + icon_sz + self.s(12),
-            top: self.s(31),
+            left: pad + icon_sz + self.s(space::MD),
+            top: self.s(36),
             right: width - pad,
-            bottom: self.s(49),
+            bottom: self.s(54),
         };
         draw_text(
             hdc,
@@ -3137,32 +3145,36 @@ impl AppState {
         );
 
         let labels = ["Lighting", "Position", "Settings"];
+        // Outer segmented track (concentric: XL wraps MD tab cells with ~6px visual inset feel)
+        let track = RECT {
+            left: self.tab_rects[0].left - self.s(4),
+            top: self.tab_rects[0].top - self.s(4),
+            right: self.tab_rects[2].right + self.s(4),
+            bottom: self.tab_rects[0].bottom + self.s(4),
+        };
+        draw_frosted_box(
+            hdc,
+            &track,
+            self.s(radii::XL),
+            self.theme.surface,
+            self.theme.card_alpha,
+            self.theme.hairline,
+        );
+
         for (i, label) in labels.iter().enumerate() {
             let r = self.tab_rects[i];
             let selected = self.active_tab as usize == i;
-            // Premium tabs: quiet surface steps + hairline border; accent only on the under-bar
-            let fill = if selected {
-                self.theme.surface_alt
-            } else {
-                self.theme.surface
-            };
-            let border = if selected {
-                self.theme.border_strong
-            } else {
-                self.theme.border
-            };
-            draw_frosted_box(
-                hdc,
-                &r,
-                self.s(radii::MD),
-                fill,
-                if selected {
-                    240
-                } else {
-                    self.theme.card_alpha
-                },
-                border,
-            );
+            if selected {
+                // Active cell: quiet fill + strong hairline — monochrome, no loud accent wash
+                draw_frosted_box(
+                    hdc,
+                    &r,
+                    self.s(radii::MD),
+                    self.theme.surface_alt,
+                    246,
+                    self.theme.border_strong,
+                );
+            }
 
             draw_text(
                 hdc,
@@ -3182,11 +3194,13 @@ impl AppState {
             );
 
             if selected {
+                // Thin underline — reference-like sparse accent (neutral white/ink)
+                let inset = ((r.right - r.left) / 5).max(self.s(18));
                 let bar = RECT {
-                    left: r.left + self.s(28),
-                    top: r.bottom - self.s(2),
-                    right: r.right - self.s(28),
-                    bottom: r.bottom - self.s(1),
+                    left: r.left + inset,
+                    top: r.bottom - self.s(3),
+                    right: r.right - inset,
+                    bottom: r.bottom - self.s(2),
                 };
                 let acc_br = CreateSolidBrush(self.theme.text);
                 FillRect(hdc, &bar, acc_br);
@@ -5070,9 +5084,9 @@ impl AppState {
         let active_palette = self.config.active_mode_colors();
         let pal_lbl = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(66),
+            top: self.set_card_appear_rect.top + self.s(70),
             right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(92),
+            bottom: self.set_card_appear_rect.top + self.s(102),
         };
         draw_text(
             hdc,
@@ -5083,13 +5097,26 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
+        let at_limit = active_palette.len() >= MAX_MODE_COLORS;
         for i in 0..MAX_MODE_COLORS {
             let r = self.set_mode_swatch_rects[i];
             if let Some(&c) = active_palette.get(i) {
-                // Neutral border so every filled swatch doesn't look "selected".
-                draw_rounded_box(hdc, &r, self.s(radii::MD), rgb_to_colorref(c), self.theme.border);
-            } else {
-                draw_rounded_box(hdc, &r, self.s(radii::MD), self.theme.surface_alt, self.theme.border);
+                draw_rounded_box(
+                    hdc,
+                    &r,
+                    self.s(radii::MD),
+                    rgb_to_colorref(c),
+                    self.theme.border,
+                );
+            } else if !at_limit && i == active_palette.len() {
+                // Only the next empty slot shows "+" — remaining slots stay empty chrome
+                draw_rounded_box(
+                    hdc,
+                    &r,
+                    self.s(radii::MD),
+                    self.theme.surface_alt,
+                    self.theme.border,
+                );
                 draw_text(
                     hdc,
                     self.font_small,
@@ -5098,23 +5125,44 @@ impl AppState {
                     &r,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
+            } else {
+                draw_rounded_box(
+                    hdc,
+                    &r,
+                    self.s(radii::MD),
+                    self.theme.surface,
+                    self.theme.hairline,
+                );
             }
         }
 
         let pal_hint_rc = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(92),
+            top: self.set_card_appear_rect.top + self.s(104),
             right: self.set_card_appear_rect.right - self.s(16),
-            bottom: self.set_card_appear_rect.top + self.s(108),
+            bottom: self.set_card_appear_rect.top + self.s(122),
+        };
+        let hint = if at_limit {
+            format!(
+                "Max {} colors · Right-click a swatch to remove · then Add a replacement",
+                MAX_MODE_COLORS
+            )
+        } else {
+            format!(
+                "{}/{} colors · Click swatch to pick · Right-click to remove",
+                active_palette.len(),
+                MAX_MODE_COLORS
+            )
         };
         draw_text(
             hdc,
             self.font_small,
-            self.theme.muted,
-            &format!(
-                "{} colors · Click swatch to pick · Right-click to remove",
-                self.config.mode.display_name()
-            ),
+            if at_limit {
+                self.theme.warning_text
+            } else {
+                self.theme.muted
+            },
+            &hint,
             &pal_hint_rc,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
@@ -7517,18 +7565,48 @@ unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
     let selected = (dis.itemState & ODS_SELECTED) != 0;
     let is_edit = (dis.itemState & ODS_COMBOBOXEDIT) != 0;
     let disabled = (dis.itemState & ODS_DISABLED) != 0;
+    let focused = (dis.itemState & ODS_FOCUS) != 0;
 
-    let (bg_col, txt_col) = if selected && !is_edit {
-        (st.theme.accent, 0x00FFFFFF)
-    } else if disabled {
-        (st.theme.surface, st.theme.muted)
+    // Premium dropdown language: quiet neutrals, hairline chrome — no loud accent washes
+    if is_edit {
+        let fill = if disabled {
+            st.theme.surface
+        } else {
+            st.theme.input_bg
+        };
+        let border = if focused {
+            st.theme.border_strong
+        } else {
+            st.theme.border
+        };
+        // Erase behind so rounded corners don't leave native residue
+        let erase = CreateSolidBrush(st.theme.surface);
+        FillRect(hdc, &rc, erase);
+        DeleteObject(erase as _);
+        draw_rounded_box(hdc, &rc, st.s(radii::MD), fill, border);
     } else {
-        (st.theme.input_bg, st.theme.text)
-    };
-
-    let bg_br = CreateSolidBrush(bg_col);
-    FillRect(hdc, &rc, bg_br);
-    DeleteObject(bg_br as _);
+        let (bg_col, border) = if selected {
+            (st.theme.surface_alt, st.theme.border_strong)
+        } else {
+            (st.theme.input_bg, st.theme.hairline)
+        };
+        let bg_br = CreateSolidBrush(bg_col);
+        FillRect(hdc, &rc, bg_br);
+        DeleteObject(bg_br as _);
+        if selected {
+            // Left ink bar for selected list row (clear, monochrome)
+            let bar = RECT {
+                left: rc.left,
+                top: rc.top + st.s(4),
+                right: rc.left + st.s(2).max(2),
+                bottom: rc.bottom - st.s(4),
+            };
+            let bar_br = CreateSolidBrush(st.theme.text);
+            FillRect(hdc, &bar, bar_br);
+            DeleteObject(bar_br as _);
+            let _ = border;
+        }
+    }
 
     if dis.itemID == u32::MAX {
         return;
@@ -7549,15 +7627,26 @@ unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
     }
     let text = String::from_utf16_lossy(&buf[..(got as usize)]);
     SetBkMode(hdc, TRANSPARENT as i32);
+    let txt_col = if disabled {
+        st.theme.muted
+    } else if selected && !is_edit {
+        st.theme.text
+    } else {
+        st.theme.text
+    };
     let txt_rc = RECT {
-        left: rc.left + st.s(7),
+        left: rc.left + st.s(space::SM),
         top: rc.top,
-        right: (rc.right - st.s(4)).max(rc.left + st.s(8)),
+        right: (rc.right - st.s(space::SM)).max(rc.left + st.s(space::MD)),
         bottom: rc.bottom,
     };
     draw_text(
         hdc,
-        st.font_regular,
+        if selected && !is_edit {
+            st.font_bold
+        } else {
+            st.font_regular
+        },
         txt_col,
         &text,
         &txt_rc,
@@ -7714,17 +7803,17 @@ unsafe fn handle_custom_draw(
         };
 
         let (fill, border) = if checked {
-            let acc = if pressed {
-                st.theme.accent_pressed
+            let ink = if pressed {
+                blend_colorref(st.theme.text, st.theme.bg, 0.22)
             } else if hot {
-                st.theme.accent_hover
+                blend_colorref(st.theme.text, st.theme.bg, 0.10)
             } else {
-                st.theme.accent
+                st.theme.text
             };
-            (acc, acc)
+            (ink, ink)
         } else {
             let bdr = if hot || focused {
-                st.theme.accent
+                st.theme.border_strong
             } else {
                 st.theme.border
             };
@@ -7733,7 +7822,12 @@ unsafe fn handle_custom_draw(
         draw_rounded_box(hdc, &box_rc, st.s(radii::SM), fill, border);
 
         if checked {
-            let chk_pen = CreatePen(PS_SOLID, st.s(2).max(2), 0x00FFFFFF);
+            let chk_fg = if st.theme.dark {
+                st.theme.bg
+            } else {
+                0x00FFFFFF
+            };
+            let chk_pen = CreatePen(PS_SOLID, st.s(2).max(2), chk_fg);
             let old_p = SelectObject(hdc, chk_pen as _);
             let x1 = bx + (box_sz * 24) / 100;
             let y1 = by + (box_sz * 52) / 100;
@@ -7786,29 +7880,35 @@ unsafe fn handle_custom_draw(
 
         let is_primary = ctrl == st.apply_save_btn;
         let is_power_on = ctrl == st.power_btn && st.config.power_on;
+        // Ghost-button language for secondary chrome; solid ink fill for primary CTA
         let (fill, border, txt_col) = if disabled {
-            (st.theme.surface, st.theme.border, st.theme.muted)
+            (st.theme.surface, st.theme.hairline, st.theme.muted)
         } else if is_primary {
             let bg = if pressed {
-                st.theme.accent_pressed
+                blend_colorref(st.theme.text, st.theme.bg, 0.18)
             } else if hot {
-                st.theme.accent_hover
+                blend_colorref(st.theme.text, st.theme.bg, 0.08)
             } else {
-                st.theme.accent
+                st.theme.text
             };
-            (bg, bg, 0x00FFFFFF)
+            let fg = if st.theme.dark {
+                st.theme.bg
+            } else {
+                0x00FFFFFF
+            };
+            (bg, bg, fg)
         } else {
             let bg = if pressed {
                 st.theme.btn_pressed
             } else if hot {
                 st.theme.btn_hover
             } else if is_power_on {
-                st.theme.accent_soft
+                st.theme.surface_alt
             } else {
                 st.theme.btn_fill
             };
             let bdr = if hot || focused || is_power_on {
-                st.theme.accent
+                st.theme.border_strong
             } else {
                 st.theme.border
             };
