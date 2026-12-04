@@ -136,33 +136,35 @@ impl Theme {
     }
 
     pub fn light() -> Self {
-        let bg = rgb(244, 244, 246);
-        let surface = rgb(255, 255, 255);
-        let surface_alt = rgb(240, 240, 242);
-        let border = rgb(214, 214, 218);
+        // Refined cool neutrals — avoid opaque white "paper cards" on light chrome
+        let bg = rgb(242, 242, 244);
+        let surface = rgb(248, 248, 250);
+        let surface_alt = rgb(238, 238, 241);
+        let border = rgb(210, 210, 214);
         let acc = accent_for_theme(false);
         Self {
             dark: false,
             bg,
             surface,
             surface_alt,
-            input_bg: rgb(255, 255, 255),
+            input_bg: rgb(252, 252, 253),
             border,
-            border_strong: rgb(180, 180, 186),
+            border_strong: rgb(170, 170, 176),
             text: rgb(18, 18, 20),
-            muted: rgb(102, 102, 112),
+            muted: rgb(110, 110, 118),
             accent: acc,
             accent_soft: blend_colorref(surface, acc, 0.08),
             accent_hover: blend_colorref(acc, rgb(255, 255, 255), 0.12),
             accent_pressed: blend_colorref(acc, rgb(0, 0, 0), 0.18),
-            btn_fill: rgb(248, 248, 250),
+            btn_fill: rgb(246, 246, 248),
             btn_hover: blend_colorref(surface, acc, 0.06),
             btn_pressed: blend_colorref(surface, acc, 0.12),
-            card_alpha: 242,
+            // Lower opacity so backdrop shows through — no solid white panels
+            card_alpha: 168,
             success_text: rgb(22, 120, 64),
             warning_bg: rgb(252, 246, 230),
             warning_text: rgb(120, 72, 20),
-            hairline: rgb(228, 228, 232),
+            hairline: rgb(220, 220, 224),
         }
     }
 
@@ -478,8 +480,9 @@ mod tests {
         // Dark surfaces should be near-black charcoal family
         assert!((d.bg & 0xFF) < 20);
         assert!((d.surface & 0xFF) < 30);
-        // Light surfaces should stay high-key neutrals
+        // Light surfaces stay high-key neutrals without opaque pure-white cards
         assert!((l.bg & 0xFF) > 230);
-        assert!((l.surface & 0xFF) > 250);
+        assert!((l.surface & 0xFF) > 240);
+        assert!((l.surface & 0xFF) < 255);
     }
 }

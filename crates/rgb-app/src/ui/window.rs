@@ -2364,9 +2364,9 @@ impl AppState {
 
         // Card 1: Lighting Mode & Appearance (Mode + 2-color + Mode Colors + LEDs/fan + optional Music Amp + Theme)
         let card0_h = if show_settings_amp {
-            self.s(240)
+            self.s(268)
         } else {
-            self.s(210)
+            self.s(236)
         };
         self.set_card_appear_rect = RECT {
             left: pad,
@@ -2374,19 +2374,21 @@ impl AppState {
             right: pad + inner_w,
             bottom: sy + card0_h,
         };
-        let combo_x = pad + self.s(128);
-        let combo_w = inner_w - self.s(144);
-        let two_w = self.s(132);
-        let two_x = pad + inner_w - self.s(16) - two_w;
-        let mode_combo_w = (two_x - combo_x - self.s(12)).max(self.s(180));
+        let combo_x = pad + self.s(140);
+        let combo_w = inner_w - self.s(156);
+        let two_w = self.s(140);
+        let two_x = pad + inner_w - self.s(space::LG) - two_w;
+        let mode_combo_w = (two_x - combo_x - self.s(space::MD)).max(self.s(200));
+        // Leave room under section title + hairline rule
+        let row1_y = sy + self.s(48);
         unsafe {
             // Row 1: Lighting Mode [ dropdown ]  [x] Use 2 colors
-            MoveWindow(self.mode_combo, combo_x, sy + self.s(34), mode_combo_w, self.s(220), 1);
-            MoveWindow(self.set_two_color_chk, two_x, sy + self.s(34), two_w, self.s(24), 1);
+            MoveWindow(self.mode_combo, combo_x, row1_y, mode_combo_w, self.s(220), 1);
+            MoveWindow(self.set_two_color_chk, two_x, row1_y, two_w, self.s(28), 1);
         }
 
         // Row 2: Mode Colors (max 5) — larger swatches + Add/Reset
-        let pal_y = sy + self.s(70);
+        let pal_y = sy + self.s(88);
         let pal_sw_sz = self.s(32);
         let pal_sw_gap = self.s(space::SM);
         let pal_start_x = pad + self.s(140);
@@ -2416,14 +2418,14 @@ impl AppState {
         }
 
         // Row 3: LEDs / Fan [ 12 ]
-        let fan_y = sy + self.s(130);
+        let fan_y = sy + self.s(152);
         unsafe {
             MoveWindow(
                 self.set_fan_leds_edit,
-                pad + self.s(128),
+                pad + self.s(140),
                 fan_y,
-                self.s(52),
-                self.s(24),
+                self.s(56),
+                self.s(28),
                 1,
             );
         }
@@ -2431,20 +2433,20 @@ impl AppState {
         // Row 4: Music Sync Amplifier slider (only when Music Sync is the active mode)
         let amp_val_w = self.s(50);
         if show_settings_amp {
-            let amp_y = sy + self.s(160);
+            let amp_y = sy + self.s(188);
             self.set_music_gain_row_rect = RECT {
-                left: pad + self.s(16),
+                left: pad + self.s(space::LG),
                 top: amp_y,
-                right: pad + inner_w - self.s(16),
-                bottom: amp_y + self.s(24),
+                right: pad + inner_w - self.s(space::LG),
+                bottom: amp_y + self.s(28),
             };
             unsafe {
                 MoveWindow(
                     self.set_music_gain_slider,
-                    pad + self.s(128),
+                    pad + self.s(140),
                     amp_y,
-                    (inner_w - self.s(144) - amp_val_w).max(self.s(160)),
-                    self.s(24),
+                    (inner_w - self.s(156) - amp_val_w).max(self.s(180)),
+                    self.s(28),
                     1,
                 );
             }
@@ -2454,9 +2456,9 @@ impl AppState {
 
         // App Theme dropdown sits under Music Amp when shown, otherwise under LEDs / Fan.
         let theme_y = if show_settings_amp {
-            sy + self.s(196)
+            sy + self.s(224)
         } else {
-            sy + self.s(166)
+            sy + self.s(192)
         };
         unsafe {
             MoveWindow(self.theme_combo, combo_x, theme_y, combo_w, self.s(160), 1);
@@ -2464,7 +2466,7 @@ impl AppState {
         sy += card0_h + self.s(space::MD);
 
         // Card 2: System Tray & Startup
-        let card1_h = self.s(100);
+        let card1_h = self.s(112);
         self.set_card_bg_rect = RECT {
             left: pad,
             top: sy,
@@ -2474,68 +2476,68 @@ impl AppState {
         unsafe {
             MoveWindow(
                 self.set_bg_chk,
-                pad + self.s(16),
-                sy + self.s(32),
-                inner_w - self.s(32),
-                self.s(24),
+                pad + self.s(space::LG),
+                sy + self.s(48),
+                inner_w - self.s(space::LG * 2),
+                self.s(28),
                 1,
             );
             MoveWindow(
                 self.set_startup_chk,
-                pad + self.s(16),
-                sy + self.s(58),
-                inner_w - self.s(32),
-                self.s(24),
+                pad + self.s(space::LG),
+                sy + self.s(78),
+                inner_w - self.s(space::LG * 2),
+                self.s(28),
                 1,
             );
         }
         sy += card1_h + self.s(space::MD);
 
         // Card 3: GPU RGB Sync
-        let card2_h = self.s(96);
+        let card2_h = self.s(108);
         self.set_card_gpu_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
             bottom: sy + card2_h,
         };
-        let rescan_w = self.s(148);
+        let rescan_w = self.s(160);
         unsafe {
             MoveWindow(
                 self.set_gpu_chk,
-                pad + self.s(16),
-                sy + self.s(32),
-                inner_w - rescan_w - self.s(42),
-                self.s(24),
+                pad + self.s(space::LG),
+                sy + self.s(48),
+                inner_w - rescan_w - self.s(48),
+                self.s(28),
                 1,
             );
             MoveWindow(
                 self.set_rescan_btn,
-                pad + inner_w - rescan_w - self.s(14),
-                sy + self.s(30),
+                pad + inner_w - rescan_w - self.s(space::LG),
+                sy + self.s(46),
                 rescan_w,
-                self.s(28),
+                self.s(32),
                 1,
             );
         }
         sy += card2_h + self.s(space::MD);
 
         // Card 4: App Integration & Hardware Info
-        let card3_h = self.s(150);
+        let card3_h = self.s(168);
         self.set_card_app_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
             bottom: sy + card3_h,
         };
-        let inst_w = self.s(176);
+        let inst_w = self.s(188);
         unsafe {
             MoveWindow(
                 self.set_install_btn,
-                pad + inner_w - inst_w - self.s(14),
-                sy + self.s(32),
+                pad + inner_w - inst_w - self.s(space::LG),
+                sy + self.s(46),
                 inst_w,
-                self.s(28),
+                self.s(32),
                 1,
             );
         }
@@ -5063,13 +5065,13 @@ impl AppState {
             &self.theme,
             self.s(radii::LG),
         );
-        let lbl_x = self.set_card_appear_rect.left + self.s(16);
-        let lbl_r = self.set_card_appear_rect.left + self.s(122);
+        let lbl_x = self.set_card_appear_rect.left + self.s(space::LG);
+        let lbl_r = self.set_card_appear_rect.left + self.s(136);
         let mode_lbl = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(34),
+            top: self.set_card_appear_rect.top + self.s(48),
             right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(58),
+            bottom: self.set_card_appear_rect.top + self.s(76),
         };
         draw_text(
             hdc,
@@ -5084,9 +5086,9 @@ impl AppState {
         let active_palette = self.config.active_mode_colors();
         let pal_lbl = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(70),
+            top: self.set_card_appear_rect.top + self.s(88),
             right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(102),
+            bottom: self.set_card_appear_rect.top + self.s(120),
         };
         draw_text(
             hdc,
@@ -5137,10 +5139,10 @@ impl AppState {
         }
 
         let pal_hint_rc = RECT {
-            left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(104),
-            right: self.set_card_appear_rect.right - self.s(16),
-            bottom: self.set_card_appear_rect.top + self.s(122),
+            left: self.set_card_appear_rect.left + self.s(140),
+            top: self.set_card_appear_rect.top + self.s(124),
+            right: self.set_card_appear_rect.right - self.s(space::LG),
+            bottom: self.set_card_appear_rect.top + self.s(144),
         };
         let hint = if at_limit {
             format!(
@@ -5170,9 +5172,9 @@ impl AppState {
         // Row 3: LEDs per fan + helper
         let fan_lbl = RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(114),
+            top: self.set_card_appear_rect.top + self.s(152),
             right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(138),
+            bottom: self.set_card_appear_rect.top + self.s(180),
         };
         draw_text(
             hdc,
@@ -5183,10 +5185,10 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         let fan_hint = RECT {
-            left: self.set_card_appear_rect.left + self.s(188),
-            top: self.set_card_appear_rect.top + self.s(114),
-            right: self.set_card_appear_rect.right - self.s(16),
-            bottom: self.set_card_appear_rect.top + self.s(138),
+            left: self.set_card_appear_rect.left + self.s(204),
+            top: self.set_card_appear_rect.top + self.s(152),
+            right: self.set_card_appear_rect.right - self.s(space::LG),
+            bottom: self.set_card_appear_rect.top + self.s(180),
         };
         draw_text(
             hdc,
@@ -5231,9 +5233,9 @@ impl AppState {
 
         // App Theme label tracks the theme combo row (with or without Music Amp above it).
         let theme_top = if self.set_music_gain_row_rect.bottom > self.set_music_gain_row_rect.top {
-            self.set_card_appear_rect.top + self.s(174)
+            self.set_card_appear_rect.top + self.s(224)
         } else {
-            self.set_card_appear_rect.top + self.s(144)
+            self.set_card_appear_rect.top + self.s(192)
         };
         let theme_lbl = RECT {
             left: lbl_x,
@@ -5274,10 +5276,10 @@ impl AppState {
             None => "No supported GPU RGB controller detected via user-mode I2C".into(),
         };
         let gpu_rc = RECT {
-            left: self.set_card_gpu_rect.left + self.s(14),
-            top: self.set_card_gpu_rect.top + self.s(60),
-            right: self.set_card_gpu_rect.right - self.s(14),
-            bottom: self.set_card_gpu_rect.bottom - self.s(6),
+            left: self.set_card_gpu_rect.left + self.s(space::LG),
+            top: self.set_card_gpu_rect.top + self.s(78),
+            right: self.set_card_gpu_rect.right - self.s(space::LG),
+            bottom: self.set_card_gpu_rect.bottom - self.s(space::SM),
         };
         draw_text(
             hdc,
@@ -5302,10 +5304,10 @@ impl AppState {
             self.s(radii::LG),
         );
         let inst_rc = RECT {
-            left: self.set_card_app_rect.left + self.s(14),
-            top: self.set_card_app_rect.top + self.s(32),
-            right: self.set_card_app_rect.right - self.s(188),
-            bottom: self.set_card_app_rect.top + self.s(58),
+            left: self.set_card_app_rect.left + self.s(space::LG),
+            top: self.set_card_app_rect.top + self.s(48),
+            right: self.set_card_app_rect.right - self.s(200),
+            bottom: self.set_card_app_rect.top + self.s(76),
         };
         draw_text(
             hdc,
@@ -5338,12 +5340,12 @@ impl AppState {
             .unwrap_or_else(|| "Conflicts: None detected".into());
 
         for (i, line) in [board_line, ctrl_line, conflict_line].iter().enumerate() {
-            let y = self.set_card_app_rect.top + self.s(66) + i as i32 * self.s(22);
+            let y = self.set_card_app_rect.top + self.s(84) + i as i32 * self.s(24);
             let lrc = RECT {
-                left: self.set_card_app_rect.left + self.s(14),
+                left: self.set_card_app_rect.left + self.s(space::LG),
                 top: y,
-                right: self.set_card_app_rect.right - self.s(14),
-                bottom: y + self.s(20),
+                right: self.set_card_app_rect.right - self.s(space::LG),
+                bottom: y + self.s(22),
             };
             draw_text(
                 hdc,
@@ -7545,17 +7547,20 @@ unsafe fn paint_control_backdrop(
             .header_rows
             .iter()
             .any(|row| row.check_hwnd == ctrl && row.header_id == st.selected_layout_id);
-        let fill = if is_selected_hdr_chk {
-            st.theme.accent_soft
-        } else {
-            st.theme.surface
-        };
-        let alpha = if is_selected_hdr_chk {
-            230
-        } else {
-            st.theme.card_alpha
-        };
-        alpha_fill_rect(hdc, rc, fill, alpha);
+        if st.theme.dark || is_selected_hdr_chk {
+            let fill = if is_selected_hdr_chk {
+                st.theme.accent_soft
+            } else {
+                st.theme.surface
+            };
+            let alpha = if is_selected_hdr_chk {
+                220
+            } else {
+                st.theme.card_alpha
+            };
+            alpha_fill_rect(hdc, rc, fill, alpha);
+        }
+        // Light Settings: leave backdrop only — no white plate behind controls
     }
 }
 
@@ -8564,11 +8569,34 @@ unsafe fn draw_card(
     theme: &Theme,
     radius: i32,
 ) {
-    draw_frosted_box(hdc, rect, radius, theme.surface, theme.card_alpha, theme.border);
-    // Title insets scale with the frosted card radius so high-DPI layouts stay aligned.
-    let inset_x = (radius + radius / 2).max(10);
-    let inset_y = (radius / 2 + 2).max(4);
-    let title_h = (radius * 2 + 8).max(24);
+    let inset_x = (radius + radius / 2).max(12);
+    let inset_y = (radius / 2 + 4).max(8);
+    let title_h = (radius * 2 + 10).max(28);
+
+    if theme.dark {
+        // Dark: quiet frosted section panel
+        draw_frosted_box(
+            hdc,
+            rect,
+            radius,
+            theme.surface,
+            theme.card_alpha,
+            theme.hairline,
+        );
+    } else {
+        // Light: NO stacked white cards — editorial section on the live backdrop
+        // Top hairline only, so Settings doesn't read as a Windows form stack.
+        let top_rule = RECT {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.top + 1,
+        };
+        let rule_br = CreateSolidBrush(theme.hairline);
+        FillRect(hdc, &top_rule, rule_br);
+        DeleteObject(rule_br as _);
+    }
+
     let title_rc = RECT {
         left: rect.left + inset_x,
         top: rect.top + inset_y,
@@ -8583,6 +8611,17 @@ unsafe fn draw_card(
         &title_rc,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
+    // Thin rule under section title
+    let rule_y = title_rc.bottom + 2;
+    let rule = RECT {
+        left: rect.left + inset_x,
+        top: rule_y,
+        right: rect.right - inset_x,
+        bottom: rule_y + 1,
+    };
+    let under_br = CreateSolidBrush(theme.hairline);
+    FillRect(hdc, &rule, under_br);
+    DeleteObject(under_br as _);
 }
 
 unsafe fn draw_frame(hdc: HDC, rect: &RECT, color: COLORREF) {
