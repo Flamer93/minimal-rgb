@@ -16,6 +16,37 @@ use windows_sys::Win32::UI::Controls::{GetComboBoxInfo, COMBOBOXINFO};
 
 const DWMWA_BORDER_COLOR: u32 = 34;
 
+/// Concentric border-radius tokens (logical px before DPI scale).
+/// Rule: outer_radius = inner_radius + gap/padding between the nested edges.
+pub mod radii {
+    /// Micro marks: picker dots, thumbs, tiny chips.
+    pub const XS: i32 = 4;
+    /// Compact controls: checkbox box, small indicators.
+    pub const SM: i32 = 6;
+    /// Standard controls: buttons, inputs, tabs, swatches, pills.
+    pub const MD: i32 = 8;
+    /// Cards / frosted panels that nest MD controls with ~6px inset.
+    pub const LG: i32 = MD + 6;
+    /// Outer shells / light panel wrapping LG content with ~4px inset.
+    pub const XL: i32 = LG + 4;
+
+    /// Concentric outer radius for a nested chrome pair.
+    #[inline]
+    pub const fn concentric(inner: i32, gap: i32) -> i32 {
+        inner + gap
+    }
+}
+
+/// Quiet spacing rhythm used across chrome (logical px).
+pub mod space {
+    pub const XS: i32 = 4;
+    pub const SM: i32 = 8;
+    pub const MD: i32 = 12;
+    pub const LG: i32 = 16;
+    /// Outer window content padding (matches historical BASE_PAD).
+    pub const XL: i32 = 22;
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub dark: bool,
@@ -24,6 +55,7 @@ pub struct Theme {
     pub surface_alt: u32,
     pub input_bg: u32,
     pub border: u32,
+    pub border_strong: u32,
     pub text: u32,
     pub muted: u32,
     pub accent: u32,
@@ -37,6 +69,8 @@ pub struct Theme {
     pub success_text: u32,
     pub warning_bg: u32,
     pub warning_text: u32,
+    /// Hairline separator / divider tone (quieter than border).
+    pub hairline: u32,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -57,67 +91,78 @@ pub fn blend_colorref(a: u32, b: u32, t: f32) -> u32 {
     rgb(r, g, bl)
 }
 
-fn sky_blue_for_theme(dark: bool) -> u32 {
+/// Restrained interactive accent — cool neutral with a faint blue cast for focus/active only.
+fn accent_for_theme(dark: bool) -> u32 {
     let base: Rgb = DEFAULT_ACCENT_COLOR;
     if dark {
-        rgb(base.r, base.g, base.b)
+        // Soften the stock sky accent into a quieter steel highlight.
+        blend_colorref(rgb(210, 214, 220), rgb(base.r, base.g, base.b), 0.42)
     } else {
-        rgb(37, 130, 235)
+        // Charcoal-steel for light chrome — premium, not loud blue.
+        rgb(36, 40, 48)
     }
 }
 
 impl Theme {
     pub fn dark() -> Self {
-        let surface = rgb(21, 24, 31);
-        let surface_alt = rgb(30, 34, 44);
-        let acc = sky_blue_for_theme(true);
+        let bg = rgb(10, 10, 11);
+        let surface = rgb(18, 18, 20);
+        let surface_alt = rgb(26, 26, 29);
+        let border = rgb(42, 42, 46);
+        let acc = accent_for_theme(true);
         Self {
             dark: true,
-            bg: rgb(13, 15, 20),
+            bg,
             surface,
             surface_alt,
-            input_bg: rgb(28, 32, 41),
-            border: rgb(46, 52, 66),
-            text: rgb(241, 244, 249),
-            muted: rgb(148, 156, 173),
+            input_bg: rgb(22, 22, 24),
+            border,
+            border_strong: rgb(58, 58, 64),
+            text: rgb(245, 245, 247),
+            muted: rgb(138, 138, 146),
             accent: acc,
-            accent_soft: blend_colorref(surface, acc, 0.20),
-            accent_hover: rgb(118, 180, 252),
-            accent_pressed: rgb(72, 142, 230),
-            btn_fill: rgb(32, 36, 46),
-            btn_hover: blend_colorref(rgb(38, 43, 55), acc, 0.22),
-            btn_pressed: blend_colorref(rgb(30, 34, 44), acc, 0.34),
-            card_alpha: 204,
-            success_text: rgb(74, 222, 128),
-            warning_bg: rgb(56, 40, 16),
-            warning_text: rgb(253, 214, 112),
+            accent_soft: blend_colorref(surface, acc, 0.14),
+            accent_hover: blend_colorref(acc, rgb(255, 255, 255), 0.18),
+            accent_pressed: blend_colorref(acc, rgb(0, 0, 0), 0.22),
+            btn_fill: rgb(28, 28, 31),
+            btn_hover: blend_colorref(rgb(34, 34, 38), acc, 0.10),
+            btn_pressed: blend_colorref(rgb(24, 24, 27), acc, 0.16),
+            card_alpha: 236,
+            success_text: rgb(110, 198, 140),
+            warning_bg: rgb(42, 34, 20),
+            warning_text: rgb(230, 198, 120),
+            hairline: rgb(32, 32, 36),
         }
     }
 
     pub fn light() -> Self {
+        let bg = rgb(244, 244, 246);
         let surface = rgb(255, 255, 255);
-        let surface_alt = rgb(241, 244, 249);
-        let acc = sky_blue_for_theme(false);
+        let surface_alt = rgb(240, 240, 242);
+        let border = rgb(214, 214, 218);
+        let acc = accent_for_theme(false);
         Self {
             dark: false,
-            bg: rgb(243, 245, 248),
+            bg,
             surface,
             surface_alt,
             input_bg: rgb(255, 255, 255),
-            border: rgb(208, 215, 226),
-            text: rgb(20, 24, 33),
-            muted: rgb(96, 106, 124),
+            border,
+            border_strong: rgb(180, 180, 186),
+            text: rgb(18, 18, 20),
+            muted: rgb(102, 102, 112),
             accent: acc,
-            accent_soft: blend_colorref(surface, acc, 0.13),
-            accent_hover: rgb(56, 146, 245),
-            accent_pressed: rgb(26, 108, 208),
-            btn_fill: rgb(246, 248, 251),
-            btn_hover: blend_colorref(surface, acc, 0.14),
-            btn_pressed: blend_colorref(surface, acc, 0.24),
-            card_alpha: 214,
-            success_text: rgb(21, 128, 61),
-            warning_bg: rgb(254, 243, 199),
-            warning_text: rgb(146, 64, 14),
+            accent_soft: blend_colorref(surface, acc, 0.08),
+            accent_hover: blend_colorref(acc, rgb(255, 255, 255), 0.12),
+            accent_pressed: blend_colorref(acc, rgb(0, 0, 0), 0.18),
+            btn_fill: rgb(248, 248, 250),
+            btn_hover: blend_colorref(surface, acc, 0.06),
+            btn_pressed: blend_colorref(surface, acc, 0.12),
+            card_alpha: 242,
+            success_text: rgb(22, 120, 64),
+            warning_bg: rgb(252, 246, 230),
+            warning_text: rgb(120, 72, 20),
+            hairline: rgb(228, 228, 232),
         }
     }
 
@@ -246,6 +291,13 @@ pub fn apply_combobox_theme(combo: HWND, dark: bool) {
 pub fn apply_titlebar_theme(hwnd: HWND, dark: bool, accent: u32) {
     apply_app_dark_mode(dark);
     let flag: i32 = if dark { 1 } else { 0 };
+    // Quiet window border: use hairline charcoal/silver instead of loud accent chrome.
+    let border = if dark {
+        rgb(42, 42, 46)
+    } else {
+        rgb(214, 214, 218)
+    };
+    let _ = accent; // retained in signature for call-site compatibility
     unsafe {
         DwmSetWindowAttribute(
             hwnd,
@@ -256,7 +308,7 @@ pub fn apply_titlebar_theme(hwnd: HWND, dark: bool, accent: u32) {
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
-            &accent as *const u32 as *const c_void,
+            &border as *const u32 as *const c_void,
             size_of::<u32>() as u32,
         );
     }
@@ -264,10 +316,10 @@ pub fn apply_titlebar_theme(hwnd: HWND, dark: bool, accent: u32) {
 
 // ============================================================================
 // Pure-Rust Minimal Architectural Topographic Backdrop (Zero DLLs, Zero Assets)
+// Quiet charcoal/alabaster depth — no loud color blooms or decorative glow.
 // ============================================================================
 
-/// Fill a 32-bit BGRA buffer with a sleek minimalist monochrome slate + cool steel-blue
-/// architectural contour backdrop (visible through frosted cards in both Dark & Light modes).
+/// Fill a 32-bit BGRA buffer with a restrained monochrome studio backdrop.
 pub fn render_minimal_backdrop_bgra(bgra: &mut [u8], width: i32, height: i32, dark: bool) {
     let w = width.max(1) as f32;
     let h = height.max(1) as f32;
@@ -280,71 +332,52 @@ pub fn render_minimal_backdrop_bgra(bgra: &mut [u8], width: i32, height: i32, da
         for x in 0..w_usize {
             let nx = x as f32 / (w - 1.0).max(1.0);
 
-            // Smooth diagonal atmospheric studio sheen (cool slate-blue focal depth, zero rainbow)
-            let d1x = nx - 0.16;
-            let d1y = ny - 0.14;
-            let bloom_tl = (1.0 - (d1x * d1x * 1.45 + d1y * d1y * 1.95)).clamp(0.0, 1.0);
-            let bloom_tl = bloom_tl * bloom_tl;
+            // Soft diagonal shade steps (studio depth, not color bloom)
+            let d1x = nx - 0.18;
+            let d1y = ny - 0.12;
+            let shade_tl = (1.0 - (d1x * d1x * 1.6 + d1y * d1y * 2.1)).clamp(0.0, 1.0);
+            let shade_tl = shade_tl * shade_tl;
 
-            let d2x = nx - 0.86;
-            let d2y = ny - 0.84;
-            let bloom_br = (1.0 - (d2x * d2x * 1.55 + d2y * d2y * 1.75)).clamp(0.0, 1.0);
-            let bloom_br = bloom_br * bloom_br;
+            let d2x = nx - 0.84;
+            let d2y = ny - 0.86;
+            let shade_br = (1.0 - (d2x * d2x * 1.7 + d2y * d2y * 1.9)).clamp(0.0, 1.0);
+            let shade_br = shade_br * shade_br;
 
-            // Smooth architectural topographic elevation field -> crisp anti-aliased contour lines
-            let field = (nx * 2.15 + ny * 1.35)
-                + 0.34 * (nx * 4.4 - ny * 2.3 + 0.6).sin()
-                + 0.22 * (ny * 5.2 + nx * 1.8 - 0.4).cos()
-                + 0.11 * ((nx - ny) * 7.0).sin();
-
-            // Repeating thin anti-aliased contour ridges (every 0.30 elevation step)
-            let phase = (field * 3.35).rem_euclid(1.0);
+            // Very faint topographic hairlines (neutral, low contrast)
+            let field = (nx * 1.85 + ny * 1.15)
+                + 0.28 * (nx * 3.8 - ny * 2.0 + 0.5).sin()
+                + 0.16 * (ny * 4.6 + nx * 1.5 - 0.3).cos();
+            let phase = (field * 2.85).rem_euclid(1.0);
             let dist_line = phase.min(1.0 - phase);
-            let contour = (1.0 - dist_line / 0.042).clamp(0.0, 1.0);
-            let contour = contour * contour;
+            let contour = (1.0 - dist_line / 0.038).clamp(0.0, 1.0);
+            let contour = contour * contour * 0.55;
 
-            // Subtle crisp micro-dot architectural grid (every 28px)
-            let gx = (x % 28) as f32;
-            let gy = (y % 28) as f32;
-            let dot = if gx <= 1.0 && gy <= 1.0 { 1.0_f32 } else { 0.0_f32 };
+            // Micro grid dots — barely perceptible structure
+            let gx = (x % 32) as f32;
+            let gy = (y % 32) as f32;
+            let dot = if gx <= 0.9 && gy <= 0.9 {
+                0.55_f32
+            } else {
+                0.0_f32
+            };
 
-            // Edge vignette so center feels spacious and edges feel grounded
             let vx = (nx - 0.5) * 2.0;
             let vy = (ny - 0.5) * 2.0;
-            let vig = (1.0 - 0.22 * (vx * vx + vy * vy)).clamp(0.76, 1.0);
+            let vig = (1.0 - 0.16 * (vx * vx + vy * vy)).clamp(0.82, 1.0);
 
             let (r, g, b) = if dark {
-                // Deep obsidian-graphite base + cool steel-blue studio depth + crisp slate contour lines
-                let base_r = (11.0 + 7.0 * (1.0 - ny)) * vig;
-                let base_g = (14.0 + 9.0 * (1.0 - ny)) * vig;
-                let base_b = (21.0 + 14.0 * (1.0 - ny)) * vig;
-
-                let r = base_r
-                    + 18.0 * bloom_tl
-                    + 12.0 * bloom_br
-                    + 26.0 * contour
-                    + 12.0 * dot;
-                let g = base_g
-                    + 36.0 * bloom_tl
-                    + 26.0 * bloom_br
-                    + 42.0 * contour
-                    + 16.0 * dot;
-                let b = base_b
-                    + 64.0 * bloom_tl
-                    + 48.0 * bloom_br
-                    + 68.0 * contour
-                    + 24.0 * dot;
-                (r, g, b)
+                // Near-black charcoal with quiet graphite lift — no blue glow
+                let base = (10.0 + 5.0 * (1.0 - ny)) * vig;
+                let lift = 7.0 * shade_tl + 5.0 * shade_br + 10.0 * contour + 5.0 * dot;
+                let v = base + lift;
+                (v, v + 0.4, v + 0.8)
             } else {
-                // Crisp minimal silver-alabaster base + soft cool sky-steel mist + fine slate contours
-                let base_r = 242.0 - 11.0 * ny;
-                let base_g = 245.0 - 9.0 * ny;
-                let base_b = 250.0 - 6.0 * ny;
-
-                let r = base_r - 20.0 * bloom_tl - 14.0 * bloom_br - 30.0 * contour - 12.0 * dot;
-                let g = base_g - 11.0 * bloom_tl - 8.0 * bloom_br - 22.0 * contour - 10.0 * dot;
-                let b = base_b + 4.0 * bloom_tl + 2.0 * bloom_br - 10.0 * contour - 6.0 * dot;
-                (r, g, b)
+                // Refined cool alabaster — soft shade, no sky tint bloom
+                let base_r = 246.0 - 8.0 * ny;
+                let base_g = 246.0 - 7.0 * ny;
+                let base_b = 247.0 - 6.0 * ny;
+                let sink = 10.0 * shade_tl + 7.0 * shade_br + 14.0 * contour + 6.0 * dot;
+                (base_r - sink, base_g - sink * 0.92, base_b - sink * 0.82)
             };
 
             let i = row_off + x * 4;
@@ -392,12 +425,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn radii_are_concentric() {
+        assert_eq!(radii::LG, radii::concentric(radii::MD, 6));
+        assert_eq!(radii::XL, radii::concentric(radii::LG, 4));
+        assert!(radii::XS < radii::SM);
+        assert!(radii::SM < radii::MD);
+        assert!(radii::MD < radii::LG);
+        assert!(radii::LG < radii::XL);
+    }
+
+    #[test]
+    fn spacing_scale_is_monotonic() {
+        assert!(space::XS < space::SM);
+        assert!(space::SM < space::MD);
+        assert!(space::MD < space::LG);
+        assert!(space::LG < space::XL);
+        assert_eq!(space::XL, 22);
+    }
+
+    #[test]
     fn minimal_backdrop_dark_stays_neutral_matte_obsidian() {
         let mut px = vec![0u8; 64 * 64 * 4];
         render_minimal_backdrop_bgra(&mut px, 64, 64, true);
         for c in px.chunks_exact(4) {
-            assert!(c[2] <= 75 && c[1] <= 115 && c[0] <= 165);
-            assert!(c[0] >= c[2]); // cool slate/steel-blue harmony, never warm/pink
+            // Quiet charcoal — channels stay close and dark
+            assert!(c[2] <= 55 && c[1] <= 55 && c[0] <= 58);
+            let max = c[0].max(c[1]).max(c[2]);
+            let min = c[0].min(c[1]).min(c[2]);
+            assert!(max - min <= 8, "dark backdrop must stay near-neutral");
             assert_eq!(c[3], 255);
         }
     }
@@ -407,9 +462,24 @@ mod tests {
         let mut px = vec![0u8; 64 * 64 * 4];
         render_minimal_backdrop_bgra(&mut px, 64, 64, false);
         for c in px.chunks_exact(4) {
-            assert!(c[0] >= 210 && c[1] >= 195 && c[2] >= 175);
-            assert!(c[0] >= c[2]); // cool minimal silver-blue harmony
+            assert!(c[0] >= 200 && c[1] >= 200 && c[2] >= 200);
+            let max = c[0].max(c[1]).max(c[2]);
+            let min = c[0].min(c[1]).min(c[2]);
+            assert!(max - min <= 12, "light backdrop must stay near-neutral");
             assert_eq!(c[3], 255);
         }
+    }
+
+    #[test]
+    fn dark_and_light_themes_use_restrained_neutrals() {
+        let d = Theme::dark();
+        let l = Theme::light();
+        assert!(d.dark && !l.dark);
+        // Dark surfaces should be near-black charcoal family
+        assert!((d.bg & 0xFF) < 20);
+        assert!((d.surface & 0xFF) < 30);
+        // Light surfaces should stay high-key neutrals
+        assert!((l.bg & 0xFF) > 230);
+        assert!((l.surface & 0xFF) > 250);
     }
 }

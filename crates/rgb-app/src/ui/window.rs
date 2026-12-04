@@ -1,7 +1,7 @@
 use crate::ui::color_picker::PickerBitmaps;
 use crate::ui::theme::{
     apply_combobox_theme, apply_control_theme, apply_titlebar_theme, blend_colorref,
-    create_minimal_backdrop_dib, Theme,
+    create_minimal_backdrop_dib, radii, space, Theme,
 };
 use core::mem::{size_of, zeroed};
 use core::ptr::{null, null_mut};
@@ -102,7 +102,7 @@ const TRAY_ICON_UID: u32 = 1;
 
 const BASE_WIDTH: i32 = 740;
 const BASE_HEIGHT: i32 = 780;
-const BASE_PAD: i32 = 22;
+const BASE_PAD: i32 = crate::ui::theme::space::XL;
 const ROW_HEIGHT_HEADER: i32 = 36;
 
 const TIMER_DEBOUNCE_PREVIEW: usize = 1;
@@ -917,7 +917,7 @@ impl AppState {
             self.surface_brush = CreateSolidBrush(self.theme.surface);
             self.input_brush = CreateSolidBrush(self.theme.input_bg);
             self.font_title = make_font(self.s(20), FW_BOLD);
-            self.font_splash_title = make_font(self.s(36), FW_BOLD);
+            self.font_splash_title = make_font(self.s(34), FW_SEMIBOLD);
             self.font_regular = make_font(self.s(15), FW_NORMAL);
             self.font_bold = make_font(self.s(15), FW_SEMIBOLD);
             self.font_small = make_font(self.s(12), FW_NORMAL);
@@ -1463,7 +1463,7 @@ impl AppState {
 
     fn layout_resize_corner_handle_rect(&self, rc: &RECT) -> RECT {
         let pad_in = self.s(10);
-        let pad_out = self.s(4);
+        let pad_out = self.s(space::XS);
         RECT {
             left: rc.right - pad_in,
             top: rc.bottom - pad_in,
@@ -1926,7 +1926,7 @@ impl AppState {
         // Tab bar: y = 60..94
         let tab_top = self.s(60);
         let tab_h = self.s(34);
-        let tab_gap = self.s(8);
+        let tab_gap = self.s(space::SM);
         let tab_w = (inner_w - tab_gap * 2) / 3;
         for i in 0..3 {
             let left = pad + i as i32 * (tab_w + tab_gap);
@@ -1946,7 +1946,7 @@ impl AppState {
                 right: pad + inner_w,
                 bottom: content_y + self.s(26),
             };
-            content_y += self.s(32);
+            content_y += self.s(space::LG + space::LG);
         } else {
             self.conflict_rect = zero_rect();
         }
@@ -1999,7 +1999,7 @@ impl AppState {
             right: pad + inner_w,
             bottom: y + hue_h,
         };
-        y += hue_h + self.s(16);
+        y += hue_h + self.s(space::LG);
 
         // Color Inspector Row: [Preview Swatch] [#HEX]  R [___] G [___] B [___]
         let light_panel_top = y - self.s(8);
@@ -2289,7 +2289,7 @@ impl AppState {
         let hdr_row_step = self.s(ROW_HEIGHT_HEADER);
         let hdr_box_h = self.s(ROW_HEIGHT_HEADER - 4);
         let hdr_cy_off = self.s(4);
-        let hdr_pad_in = self.s(12);
+        let hdr_pad_in = self.s(space::MD);
         let hdr_chk_w = self.s(22);
         let hdr_name_gap = self.s(6);
         let hdr_name_w = self.s(280);
@@ -2871,8 +2871,8 @@ impl AppState {
                             self.conflict_rect.top,
                             self.conflict_rect.right,
                             self.conflict_rect.bottom,
-                            self.s(6),
-                            self.s(6),
+                            self.s(radii::MD),
+                            self.s(radii::MD),
                         );
                         SelectObject(mem_dc, old_br);
                         SelectObject(mem_dc, old_pen);
@@ -2920,9 +2920,9 @@ impl AppState {
         let end_cx = pad as f32 + end_sz * 0.5;
         let end_cy = self.s(12) as f32 + end_sz * 0.5;
 
-        // Phase 1 (0.00..0.44s): spring logo entrance + expanding RGB/accent orbital rings
-        // Phase 2 (0.44..0.88s): Minimal RGB title + accent light bar + rotating RGB halo hold
-        // Phase 3 (0.88..1.24s): title & rings dissolve while logo glides smoothly into header slot
+        // Phase 1: understated spring logo entrance + hairline concentric rings
+        // Phase 2: wordmark + thin hairline rule + hardware subtitle
+        // Phase 3: chrome dissolves while logo glides into the header slot
         let p1 = (elapsed / 0.44).clamp(0.0, 1.0);
         let u1 = p1 - 1.0;
         let c1 = 1.70158_f32;
@@ -2936,97 +2936,57 @@ impl AppState {
             1.0 - (-2.0 * p3 + 2.0).powi(3) * 0.5
         };
 
-        let base_logo_sz = self.s(136) as f32;
-        let start_sz = self.s(36) as f32;
+        let base_logo_sz = self.s(128) as f32;
+        let start_sz = self.s(34) as f32;
         let hero_sz = start_sz + (base_logo_sz - start_sz) * spring;
         let logo_sz = (hero_sz + (end_sz - hero_sz) * ease3).round().max(16.0) as i32;
         let logo_cx = (center_x + (end_cx - center_x) * ease3).round() as i32;
         let logo_cy = (center_y + (end_cy - center_y) * ease3).round() as i32;
 
-        // Overall ring / title visibility (fades cleanly out as logo launches to header)
-        let ring_in = (elapsed / 0.30).clamp(0.0, 1.0);
+        let ring_in = (elapsed / 0.28).clamp(0.0, 1.0);
         let ring_out = (1.0 - p3 * 1.65).clamp(0.0, 1.0);
         let ring_alpha = ring_in * ring_out;
 
         if ring_alpha > 0.01 {
             let icx = center_x.round() as i32;
             let icy = center_y.round() as i32;
-            let hollow = windows_sys::Win32::Graphics::Gdi::GetStockObject(
-                windows_sys::Win32::Graphics::Gdi::HOLLOW_BRUSH,
-            );
+            let hollow = GetStockObject(HOLLOW_BRUSH);
             let old_br = SelectObject(hdc, hollow);
 
-            // Soft concentric glow backdrop halo behind the logo
-            for (scale_mul, strength) in [(1.34_f32, 0.14_f32), (1.16_f32, 0.24_f32)] {
-                let gr = (base_logo_sz * 0.5 * scale_mul * spring.min(1.04)).round() as i32;
-                let gcol = blend_colorref(self.theme.bg, self.theme.accent, ring_alpha * strength);
-                let gbr = CreateSolidBrush(gcol);
-                let gpen = CreatePen(PS_SOLID, 1, gcol);
-                let ob = SelectObject(hdc, gbr as _);
+            // Two quiet concentric hairline rings (no glow fills, no rainbow orbit)
+            let pen_w = self.s(1).max(1);
+            for (scale_mul, strength) in [(1.22_f32, 0.42_f32), (1.08_f32, 0.62_f32)] {
+                let gr = (base_logo_sz * 0.5 * scale_mul * spring.min(1.02)).round() as i32;
+                let gcol = blend_colorref(
+                    self.theme.bg,
+                    self.theme.border_strong,
+                    ring_alpha * strength,
+                );
+                let gpen = CreatePen(PS_SOLID, pen_w, gcol);
                 let op = SelectObject(hdc, gpen as _);
                 Ellipse(hdc, icx - gr, icy - gr, icx + gr, icy + gr);
-                SelectObject(hdc, ob);
                 SelectObject(hdc, op);
-                DeleteObject(gbr as _);
                 DeleteObject(gpen as _);
             }
 
-            // Expanding subtle outer shockwave pulse ring
-            let pulse_t = (elapsed / 0.85).clamp(0.0, 1.0);
+            // Single expanding hairline pulse — understated motion only
+            let pulse_t = (elapsed / 0.90).clamp(0.0, 1.0);
             let pulse_ease = 1.0 - (1.0 - pulse_t).powi(3);
             let pulse_fade = ((1.0 - pulse_t) * ring_out).clamp(0.0, 1.0);
-            if pulse_fade > 0.01 {
-                let pr = (self.s(76) as f32 + pulse_ease * self.s(72) as f32).round() as i32;
-                let pcol = blend_colorref(self.theme.bg, self.theme.accent, pulse_fade * 0.72);
-                let ppen = CreatePen(PS_SOLID, self.s(2).max(1), pcol);
+            if pulse_fade > 0.02 {
+                let pr = (self.s(70) as f32 + pulse_ease * self.s(64) as f32).round() as i32;
+                let pcol = blend_colorref(self.theme.bg, self.theme.muted, pulse_fade * 0.55);
+                let ppen = CreatePen(PS_SOLID, pen_w, pcol);
                 let op = SelectObject(hdc, ppen as _);
                 Ellipse(hdc, icx - pr, icy - pr, icx + pr, icy + pr);
                 SelectObject(hdc, op);
                 DeleteObject(ppen as _);
             }
 
-            // Rotating 24-segment RGB + Accent orbital ring framing the logo
-            let segs = 24usize;
-            let ring_r = self.s(92) as f32 * (0.65 + 0.35 * spring.min(1.04));
-            let spin = elapsed * 2.35;
-            let seg_w = self.s(4).max(2);
-            for i in 0..segs {
-                let a0 = spin + (i as f32) * (core::f32::consts::TAU / segs as f32);
-                let a1 = a0 + (core::f32::consts::TAU / segs as f32) * 0.72;
-                let hue = ((i as f32 / segs as f32) * 360.0 + elapsed * 140.0).rem_euclid(360.0);
-                let spec_rgb = Hsv { h: hue, s: 0.85, v: 1.0 }.to_rgb();
-                // Blend spectrum smoothly with the user's chosen accent color
-                let seg_col = blend_colorref(
-                    rgb_to_colorref(spec_rgb),
-                    self.theme.accent,
-                    0.45,
-                );
-                let draw_col = blend_colorref(self.theme.bg, seg_col, ring_alpha * 0.92);
-                let spen = CreatePen(PS_SOLID, seg_w, draw_col);
-                let op = SelectObject(hdc, spen as _);
-                let x0 = icx + (a0.cos() * ring_r).round() as i32;
-                let y0 = icy + (a0.sin() * ring_r).round() as i32;
-                let x1 = icx + (a1.cos() * ring_r).round() as i32;
-                let y1 = icy + (a1.sin() * ring_r).round() as i32;
-                MoveToEx(hdc, x0, y0, null_mut());
-                LineTo(hdc, x1, y1);
-                SelectObject(hdc, op);
-                DeleteObject(spen as _);
-            }
-
-            // Crisp inner border circle
-            let inner_r = (self.s(78) as f32 * spring.min(1.04)).round() as i32;
-            let inner_col = blend_colorref(self.theme.bg, self.theme.accent, ring_alpha * 0.55);
-            let ipen = CreatePen(PS_SOLID, self.s(1).max(1), inner_col);
-            let op = SelectObject(hdc, ipen as _);
-            Ellipse(hdc, icx - inner_r, icy - inner_r, icx + inner_r, icy + inner_r);
-            SelectObject(hdc, op);
-            DeleteObject(ipen as _);
-
             SelectObject(hdc, old_br);
         }
 
-        // Crisp high-res Minimal RGB Logo (256x256 source scaled cleanly via DrawIconEx)
+        // Crisp high-res Minimal RGB mark (256×256 source via DrawIconEx)
         let icon_handle = if !self.app_icon_splash.is_null() {
             self.app_icon_splash
         } else {
@@ -3046,18 +3006,18 @@ impl AppState {
             );
         }
 
-        // Brand title + animated accent light bar + hardware subtitle
+        // Wordmark + hairline rule + hardware subtitle
         let t_txt = ((elapsed - 0.22) / 0.32).clamp(0.0, 1.0);
         let ease_txt = 1.0 - (1.0 - t_txt).powi(3);
         let txt_alpha = ease_txt * ring_out;
         if txt_alpha > 0.01 {
-            let lift = ((1.0 - ease_txt) * self.s(18) as f32).round() as i32;
-            let title_top = center_y.round() as i32 + self.s(104) + lift;
+            let lift = ((1.0 - ease_txt) * self.s(14) as f32).round() as i32;
+            let title_top = center_y.round() as i32 + self.s(100) + lift;
             let title_rc = RECT {
                 left: pad,
                 top: title_top,
                 right: width - pad,
-                bottom: title_top + self.s(44),
+                bottom: title_top + self.s(42),
             };
             let title_col = blend_colorref(self.theme.bg, self.theme.text, txt_alpha);
             draw_text(
@@ -3069,22 +3029,21 @@ impl AppState {
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
 
-            // Animated center-expanding accent underline bar
-            let bar_half = (self.s(96) as f32 * ease_txt).round() as i32;
-            let bar_y = title_rc.bottom + self.s(6);
-            let bar_col = blend_colorref(self.theme.bg, self.theme.accent, txt_alpha);
+            // Thin hairline rule under the wordmark (neutral, not loud accent)
+            let bar_half = (self.s(56) as f32 * ease_txt).round() as i32;
+            let bar_y = title_rc.bottom + self.s(8);
+            let bar_col = blend_colorref(self.theme.bg, self.theme.border_strong, txt_alpha * 0.85);
             let bar_rc = RECT {
                 left: width / 2 - bar_half,
                 top: bar_y,
                 right: width / 2 + bar_half,
-                bottom: bar_y + self.s(3).max(2),
+                bottom: bar_y + self.s(1).max(1),
             };
             let bar_br = CreateSolidBrush(bar_col);
             FillRect(hdc, &bar_rc, bar_br);
             DeleteObject(bar_br as _);
 
-            // Subtle board / tagline subtitle
-            let sub_top = bar_rc.bottom + self.s(12);
+            let sub_top = bar_rc.bottom + self.s(14);
             let sub_rc = RECT {
                 left: pad,
                 top: sub_top,
@@ -3108,7 +3067,7 @@ impl AppState {
                 right: width - pad,
                 bottom: skip_top + self.s(20),
             };
-            let skip_col = blend_colorref(self.theme.bg, self.theme.muted, txt_alpha * 0.72);
+            let skip_col = blend_colorref(self.theme.bg, self.theme.muted, txt_alpha * 0.62);
             draw_text(
                 hdc,
                 self.font_small,
@@ -3181,22 +3140,27 @@ impl AppState {
         for (i, label) in labels.iter().enumerate() {
             let r = self.tab_rects[i];
             let selected = self.active_tab as usize == i;
+            // Premium tabs: quiet surface steps + hairline border; accent only on the under-bar
             let fill = if selected {
-                self.theme.accent_soft
+                self.theme.surface_alt
             } else {
                 self.theme.surface
             };
             let border = if selected {
-                self.theme.accent
+                self.theme.border_strong
             } else {
                 self.theme.border
             };
             draw_frosted_box(
                 hdc,
                 &r,
-                self.s(8),
+                self.s(radii::MD),
                 fill,
-                if selected { 228 } else { self.theme.card_alpha },
+                if selected {
+                    240
+                } else {
+                    self.theme.card_alpha
+                },
                 border,
             );
 
@@ -3219,12 +3183,12 @@ impl AppState {
 
             if selected {
                 let bar = RECT {
-                    left: r.left + self.s(26),
-                    top: r.bottom - self.s(3),
-                    right: r.right - self.s(26),
+                    left: r.left + self.s(28),
+                    top: r.bottom - self.s(2),
+                    right: r.right - self.s(28),
                     bottom: r.bottom - self.s(1),
                 };
-                let acc_br = CreateSolidBrush(self.theme.accent);
+                let acc_br = CreateSolidBrush(self.theme.text);
                 FillRect(hdc, &bar, acc_br);
                 DeleteObject(acc_br as _);
             }
@@ -3253,10 +3217,12 @@ impl AppState {
                 } else {
                     self.theme.border
                 };
+                // Pill radius = nested color-dot radius + horizontal inset (concentric)
+                let pill_gap = self.s(8);
                 draw_frosted_box(
                     hdc,
                     rect,
-                    self.s(7),
+                    self.s(radii::concentric(radii::XS, 8)),
                     fill,
                     self.theme.card_alpha,
                     border,
@@ -3264,12 +3230,18 @@ impl AppState {
 
                 let dot_sz = self.s(14);
                 let dot_rc = RECT {
-                    left: rect.left + self.s(8),
+                    left: rect.left + pill_gap,
                     top: rect.top + (rect.bottom - rect.top - dot_sz) / 2,
-                    right: rect.left + self.s(8) + dot_sz,
+                    right: rect.left + pill_gap + dot_sz,
                     bottom: rect.top + (rect.bottom - rect.top - dot_sz) / 2 + dot_sz,
                 };
-                draw_rounded_box(hdc, &dot_rc, self.s(4), rgb_to_colorref(col), self.theme.border);
+                draw_rounded_box(
+                    hdc,
+                    &dot_rc,
+                    self.s(radii::XS),
+                    rgb_to_colorref(col),
+                    self.theme.border,
+                );
 
                 let txt_rc = RECT {
                     left: dot_rc.right + self.s(7),
@@ -3342,18 +3314,18 @@ impl AppState {
             right: hx + self.s(4),
             bottom: self.hue_rect.bottom - 1,
         };
-        draw_rounded_box(hdc, &thumb_rc, self.s(3), 0x00FFFFFF, 0x00101014);
+        draw_rounded_box(hdc, &thumb_rc, self.s(radii::XS), 0x00FFFFFF, 0x00101014);
         RestoreDC(hdc, saved_hue);
         draw_frame(hdc, &self.hue_rect, self.theme.border);
 
-        // Frosted glass card behind the Lighting color inputs, swatches, sliders, and mode pill
+        // Frosted card behind Lighting controls — XL nests MD swatches/inputs concentrically
         draw_frosted_box(
             hdc,
             &self.light_panel_rect,
-            self.s(10),
+            self.s(radii::XL),
             self.theme.surface,
             self.theme.card_alpha,
-            self.theme.border,
+            self.theme.hairline,
         );
 
         // Preview swatch
@@ -3365,7 +3337,7 @@ impl AppState {
         draw_rounded_box(
             hdc,
             &self.preview_swatch_rect,
-            self.s(6),
+            self.s(radii::MD),
             preview_col,
             self.theme.border,
         );
@@ -3429,7 +3401,7 @@ impl AppState {
             } else {
                 self.theme.border
             };
-            draw_rounded_box(hdc, &r, self.s(6), rgb_to_colorref(c), border);
+            draw_rounded_box(hdc, &r, self.s(radii::MD), rgb_to_colorref(c), border);
             if active {
                 let inner = RECT {
                     left: r.left + 2,
@@ -3465,7 +3437,7 @@ impl AppState {
                 } else {
                     self.theme.border
                 };
-                draw_rounded_box(hdc, &r, self.s(6), rgb_to_colorref(c), border);
+                draw_rounded_box(hdc, &r, self.s(radii::MD), rgb_to_colorref(c), border);
                 if active {
                     let inner = RECT {
                         left: r.left + 2,
@@ -3476,7 +3448,7 @@ impl AppState {
                     draw_frame(hdc, &inner, 0x00FFFFFF);
                 }
             } else {
-                draw_rounded_box(hdc, &r, self.s(6), self.theme.surface, self.theme.border);
+                draw_rounded_box(hdc, &r, self.s(radii::MD), self.theme.surface, self.theme.border);
                 draw_text(
                     hdc,
                     self.font_small,
@@ -3555,7 +3527,7 @@ impl AppState {
         draw_rounded_box(
             hdc,
             &self.mode_pill_rect,
-            self.s(7),
+            self.s(radii::MD),
             self.theme.surface,
             if is_music {
                 self.theme.accent
@@ -3576,7 +3548,7 @@ impl AppState {
                 right: bar_x + bar_w,
                 bottom: bar_y + bar_h,
             };
-            draw_rounded_box(hdc, &track, self.s(4), self.theme.surface_alt, self.theme.border);
+            draw_rounded_box(hdc, &track, self.s(radii::XS), self.theme.surface_alt, self.theme.border);
             let fill_w = (bar_w * lvl / 100).clamp(0, bar_w);
             if fill_w > 2 {
                 let fill_rc = RECT {
@@ -3588,7 +3560,7 @@ impl AppState {
                 draw_rounded_box(
                     hdc,
                     &fill_rc,
-                    self.s(4),
+                    self.s(radii::XS),
                     rgb_to_colorref(self.config.active_slot_color(0)),
                     self.theme.accent,
                 );
@@ -3628,7 +3600,7 @@ impl AppState {
                     right: dx + dot_sz,
                     bottom: dy + dot_sz,
                 };
-                draw_rounded_box(hdc, &drc, self.s(3), rgb_to_colorref(mc), self.theme.border);
+                draw_rounded_box(hdc, &drc, self.s(radii::XS), rgb_to_colorref(mc), self.theme.border);
             }
             let txt_rc = RECT {
                 left: self.mode_pill_rect.left + self.s(10),
@@ -3653,10 +3625,10 @@ impl AppState {
         draw_frosted_box(
             hdc,
             &self.status_bar_rect,
-            self.s(7),
+            self.s(radii::MD),
             self.theme.surface,
             self.theme.card_alpha,
-            self.theme.border,
+            self.theme.hairline,
         );
         let status_col = if self.status_is_error {
             self.theme.warning_text
@@ -3723,7 +3695,7 @@ impl AppState {
         draw_frosted_box(
             hdc,
             &cr,
-            self.s(10),
+            self.s(radii::XL),
             self.theme.surface,
             self.theme.card_alpha.saturating_add(10),
             self.theme.border,
@@ -3938,19 +3910,26 @@ impl AppState {
             draw_frosted_box(
                 hdc,
                 &rc,
-                self.s(7),
+                self.s(radii::MD),
                 node_fill,
-                if selected { 232 } else { 208 },
+                if selected { 236 } else { 214 },
                 node_border,
             );
             if selected {
+                let gap = 2;
                 let inner = RECT {
-                    left: rc.left + 1,
-                    top: rc.top + 1,
-                    right: rc.right - 1,
-                    bottom: rc.bottom - 1,
+                    left: rc.left + gap,
+                    top: rc.top + gap,
+                    right: rc.right - gap,
+                    bottom: rc.bottom - gap,
                 };
-                draw_rounded_outline(hdc, &inner, self.s(6), self.theme.accent);
+                // Concentric: outer MD, inner = MD - gap
+                draw_rounded_outline(
+                    hdc,
+                    &inner,
+                    self.s(radii::concentric(radii::MD, -gap)),
+                    self.theme.border_strong,
+                );
             }
 
             let sample_node_color = |led_idx: usize, count: usize| -> COLORREF {
@@ -4767,7 +4746,7 @@ impl AppState {
         draw_frosted_box(
             hdc,
             &tr,
-            self.s(8),
+            self.s(radii::LG),
             self.theme.surface,
             self.theme.card_alpha,
             self.theme.border,
@@ -5005,15 +4984,19 @@ impl AppState {
             draw_frosted_box(
                 hdc,
                 &row.row_rect,
-                self.s(8),
+                self.s(radii::LG),
                 if is_selected {
-                    self.theme.accent_soft
+                    self.theme.surface_alt
                 } else {
                     self.theme.surface
                 },
-                if is_selected { 230 } else { self.theme.card_alpha },
                 if is_selected {
-                    self.theme.accent
+                    240
+                } else {
+                    self.theme.card_alpha
+                },
+                if is_selected {
+                    self.theme.border_strong
                 } else {
                     self.theme.border
                 },
@@ -5026,10 +5009,10 @@ impl AppState {
             draw_rounded_box(
                 hdc,
                 &row.swatch_rect,
-                self.s(5),
+                self.s(radii::SM),
                 rgb_to_colorref(c),
                 if is_custom {
-                    self.theme.accent
+                    self.theme.border_strong
                 } else {
                     self.theme.border
                 },
@@ -5064,7 +5047,7 @@ impl AppState {
             "Lighting Mode & Appearance",
             self.font_bold,
             &self.theme,
-            self.s(10),
+            self.s(radii::LG),
         );
         let lbl_x = self.set_card_appear_rect.left + self.s(16);
         let lbl_r = self.set_card_appear_rect.left + self.s(122);
@@ -5104,9 +5087,9 @@ impl AppState {
             let r = self.set_mode_swatch_rects[i];
             if let Some(&c) = active_palette.get(i) {
                 // Neutral border so every filled swatch doesn't look "selected".
-                draw_rounded_box(hdc, &r, self.s(6), rgb_to_colorref(c), self.theme.border);
+                draw_rounded_box(hdc, &r, self.s(radii::MD), rgb_to_colorref(c), self.theme.border);
             } else {
-                draw_rounded_box(hdc, &r, self.s(6), self.theme.surface_alt, self.theme.border);
+                draw_rounded_box(hdc, &r, self.s(radii::MD), self.theme.surface_alt, self.theme.border);
                 draw_text(
                     hdc,
                     self.font_small,
@@ -5226,7 +5209,7 @@ impl AppState {
             "System Tray & Startup",
             self.font_bold,
             &self.theme,
-            self.s(10),
+            self.s(radii::LG),
         );
 
         // Card 3: GPU RGB Sync
@@ -5236,7 +5219,7 @@ impl AppState {
             "GPU RGB Sync",
             self.font_bold,
             &self.theme,
-            self.s(10),
+            self.s(radii::LG),
         );
         let gpu_text = match &self.gpu {
             Some(g) => format!("Detected: {}", g.short_label()),
@@ -5268,7 +5251,7 @@ impl AppState {
             "Windows App & Hardware",
             self.font_bold,
             &self.theme,
-            self.s(10),
+            self.s(radii::LG),
         );
         let inst_rc = RECT {
             left: self.set_card_app_rect.left + self.s(14),
@@ -7651,16 +7634,8 @@ unsafe fn handle_custom_draw(
             track_l + ((track_r - track_l) as f32 * frac).round() as i32
         };
 
-        let bg_track_col = if st.theme.dark {
-            0x004E_3D_35 // subtle cool slate #353D4E in BBGGRR
-        } else {
-            0x00E1_D5_CB // crisp #CBD5E1 in BBGGRR
-        };
-        let track_border = if st.theme.dark {
-            st.theme.border
-        } else {
-            blend_colorref(st.theme.border, st.theme.muted, 0.25)
-        };
+        let bg_track_col = st.theme.surface_alt;
+        let track_border = st.theme.border;
         let track_rc = RECT {
             left: track_l,
             top: track_t,
@@ -7755,7 +7730,7 @@ unsafe fn handle_custom_draw(
             };
             (st.theme.input_bg, bdr)
         };
-        draw_rounded_box(hdc, &box_rc, st.s(4), fill, border);
+        draw_rounded_box(hdc, &box_rc, st.s(radii::SM), fill, border);
 
         if checked {
             let chk_pen = CreatePen(PS_SOLID, st.s(2).max(2), 0x00FFFFFF);
@@ -7840,7 +7815,7 @@ unsafe fn handle_custom_draw(
             (bg, bdr, st.theme.text)
         };
 
-        draw_rounded_box(hdc, &rc, st.s(7), fill, border);
+        draw_rounded_box(hdc, &rc, st.s(radii::MD), fill, border);
         let label = read_window_text(ctrl);
         let font = if is_primary {
             st.font_bold
