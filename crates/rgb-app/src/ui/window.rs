@@ -28,25 +28,27 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
     CreateEllipticRgn, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, Ellipse, EndPaint, ExtSelectClipRgn, FillRect,
-    FrameRect, GdiAlphaBlend, GetStockObject, IntersectClipRect, InvalidateRect, LineTo, MoveToEx,
+    FrameRect, GdiAlphaBlend, GetStockObject, GetTextExtentPoint32W, GetTextMetricsW,
+    IntersectClipRect, InvalidateRect, LineTo, MoveToEx,
     RedrawWindow, RestoreDC, RoundRect, SaveDC, ScreenToClient, SelectObject, SetBkColor,
     SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
     FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HBRUSH, HDC, HFONT, HOLLOW_BRUSH,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
-    RGN_AND, SRCCOPY, TRANSPARENT,
+    RGN_AND, SRCCOPY, TEXTMETRICW, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     InitCommonControlsEx, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
-    CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
+    CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, EM_SETMARGINS, ICC_BAR_CLASSES, ICC_STANDARD_CLASSES,
+    INITCOMMONCONTROLSEX,
     MEASUREITEMSTRUCT, NMCUSTOMDRAW, NMHDR, NM_CUSTOMDRAW, ODS_COMBOBOXEDIT, ODS_DISABLED,
     ODS_SELECTED, ODT_COMBOBOX, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_GETTHUMBRECT,
     TBM_SETPOS,
@@ -57,8 +59,8 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, VK_1, VK_2,
-    VK_3, VK_CONTROL, VK_LEFT, VK_RIGHT,
+    EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus,
+    VK_1, VK_2, VK_3, VK_CONTROL, VK_LEFT, VK_RIGHT,
 };
 use windows_sys::Win32::UI::Shell::{
     SetCurrentProcessExplicitAppUserModelID, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE,
@@ -75,9 +77,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
     BS_TYPEMASK, CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
     CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
-    CBS_OWNERDRAWFIXED, CW_USEDEFAULT, DI_NORMAL, EN_CHANGE, EN_SETFOCUS, ES_AUTOHSCROLL,
+    CBS_OWNERDRAWFIXED, CW_USEDEFAULT, DI_NORMAL, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
+    EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL,
     ES_NUMBER, GWLP_USERDATA, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE, HICON, HTCLIENT, ICON_BIG,
-    ICON_SMALL, IDC_ARROW, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON,
+    ICON_SMALL, IDC_ARROW, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON,
     LR_DEFAULTCOLOR, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON,
     SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SW_HIDE, SW_RESTORE, SW_SHOW, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE,
@@ -106,6 +109,19 @@ const BASE_WIDTH: i32 = 880;
 const BASE_HEIGHT: i32 = 920;
 const BASE_PAD: i32 = crate::ui::theme::space::XL;
 const ROW_HEIGHT_HEADER: i32 = 42;
+/// One height per row context, so a row's fields, dropdowns and labels share top and bottom edges.
+const FIELD_H: i32 = 28;
+const FIELD_H_COMPACT: i32 = 26;
+/// Left text inset shared by edit fields, dropdown fields and dropdown list rows.
+const FIELD_TEXT_INSET: i32 = space::SM;
+/// Gap between an inline label and the control it names.
+const LABEL_GAP: i32 = 8;
+/// Opacity of a selected header-table row; controls on that row paint the same plate.
+const SELECTED_ROW_ALPHA: u8 = 240;
+/// Settings card header: title, hairline rule, then this far down to the first content row.
+const CARD_HEAD_H: i32 = 50;
+/// Gap between a slider control's edge and its painted track.
+const TRACK_INSET: i32 = 10;
 
 const TIMER_DEBOUNCE_PREVIEW: usize = 1;
 const TIMER_AUDIO_METER: usize = 2;
@@ -457,6 +473,8 @@ struct HeaderRowControls {
     order_combo_hwnd: HWND,
     swatch_rect: RECT,
     row_rect: RECT,
+    name_field_rect: RECT,
+    led_field_rect: RECT,
 }
 
 struct AppState {
@@ -467,6 +485,8 @@ struct AppState {
     font_regular: HFONT,
     font_bold: HFONT,
     font_small: HFONT,
+    /// Line height of `font_regular` in px; borderless edits are exactly this tall.
+    text_cell_h: i32,
     bg_brush: HBRUSH,
     surface_brush: HBRUSH,
     input_brush: HBRUSH,
@@ -528,6 +548,16 @@ struct AppState {
     set_mode_swatch_rects: [RECT; MAX_MODE_COLORS],
     set_music_gain_row_rect: RECT,
     light_panel_rect: RECT,
+
+    // Painted frames that host the borderless edit controls
+    hex_field_rect: RECT,
+    rgb_field_rects: [RECT; 3],
+    set_fan_leds_field_rect: RECT,
+    /// Left edges of the header table columns: name, color override, LEDs / order.
+    hdr_col_x: [i32; 3],
+    pos_insp_rows: [RECT; 2],
+    /// Left edge of the Quit button when it has to share the footer row on Settings.
+    quit_footer_x: Option<i32>,
 
     // Open logo splash animation & initial window positioning
     open_anim_start: Option<Instant>,
@@ -799,6 +829,7 @@ impl AppState {
             font_regular: null_mut(),
             font_bold: null_mut(),
             font_small: null_mut(),
+            text_cell_h: 0,
             bg_brush: null_mut(),
             surface_brush: null_mut(),
             input_brush: null_mut(),
@@ -852,6 +883,12 @@ impl AppState {
             set_mode_swatch_rects: [zero_rect(); MAX_MODE_COLORS],
             set_music_gain_row_rect: zero_rect(),
             light_panel_rect: zero_rect(),
+            hex_field_rect: zero_rect(),
+            rgb_field_rects: [zero_rect(); 3],
+            set_fan_leds_field_rect: zero_rect(),
+            hdr_col_x: [0; 3],
+            pos_insp_rows: [zero_rect(); 2],
+            quit_footer_x: None,
             open_anim_start: None,
             open_anim_layered: false,
             has_positioned_window: false,
@@ -923,6 +960,126 @@ impl AppState {
             self.font_regular = make_font(self.s(16), FW_NORMAL);
             self.font_bold = make_font(self.s(16), FW_SEMIBOLD);
             self.font_small = make_font(self.s(13), FW_NORMAL);
+            self.text_cell_h = font_cell_height(self.font_regular);
+        }
+    }
+
+    /// Every edit control paired with the painted field frame that hosts it.
+    fn edit_fields(&self) -> Vec<(HWND, RECT)> {
+        let mut fields = vec![
+            (self.hex_edit, self.hex_field_rect),
+            (self.r_edit, self.rgb_field_rects[0]),
+            (self.g_edit, self.rgb_field_rects[1]),
+            (self.b_edit, self.rgb_field_rects[2]),
+            (self.set_fan_leds_edit, self.set_fan_leds_field_rect),
+        ];
+        for row in &self.header_rows {
+            fields.push((row.name_edit_hwnd, row.name_field_rect));
+            if !row.led_edit_hwnd.is_null() {
+                fields.push((row.led_edit_hwnd, row.led_field_rect));
+            }
+        }
+        fields
+    }
+
+    /// The visible edit whose field frame contains the point, so a click on the frame's
+    /// padding focuses the edit just like a click on its text.
+    fn edit_field_at(&self, x: i32, y: i32) -> Option<HWND> {
+        self.edit_fields().into_iter().find_map(|(edit, rc)| {
+            let hit = !edit.is_null()
+                && pt_in_rect(x, y, &rc)
+                && unsafe { IsWindowVisible(edit) } != 0;
+            hit.then_some(edit)
+        })
+    }
+
+    /// Settings section: a frosted panel in dark, a top rule on the open backdrop in light.
+    /// The title and its rule sit on the same left and right edges as the card's content.
+    unsafe fn paint_card(&self, hdc: HDC, rect: &RECT, title: &str) {
+        let inset_x = self.s(space::LG);
+        if self.theme.dark {
+            draw_frosted_box(
+                hdc,
+                rect,
+                self.s(radii::LG),
+                self.theme.surface,
+                self.theme.card_alpha,
+                self.theme.hairline,
+            );
+        } else {
+            // Light: no stacked white cards, so Settings doesn't read as a Windows form stack.
+            let top_rule = RECT {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.top + 1,
+            };
+            let rule_br = CreateSolidBrush(self.theme.hairline);
+            FillRect(hdc, &top_rule, rule_br);
+            DeleteObject(rule_br as _);
+        }
+
+        let title_rc = RECT {
+            left: rect.left + inset_x,
+            top: rect.top + self.s(10),
+            right: rect.right - inset_x,
+            bottom: rect.top + self.s(36),
+        };
+        draw_text(
+            hdc,
+            self.font_bold,
+            self.theme.text,
+            title,
+            &title_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let rule_y = rect.top + self.s(CARD_HEAD_H - 10);
+        let rule = RECT {
+            left: rect.left + inset_x,
+            top: rule_y,
+            right: rect.right - inset_x,
+            bottom: rule_y + 1,
+        };
+        let under_br = CreateSolidBrush(self.theme.hairline);
+        FillRect(hdc, &rule, under_br);
+        DeleteObject(under_br as _);
+    }
+
+    unsafe fn paint_edit_field(&self, hdc: HDC, edit: HWND, field: &RECT) {
+        if edit.is_null() || field.right <= field.left || field.bottom <= field.top {
+            return;
+        }
+        let border = if GetFocus() == edit {
+            self.theme.border
+        } else {
+            self.theme.hairline
+        };
+        draw_rounded_box(hdc, field, self.s(radii::MD), self.theme.input_bg, border);
+    }
+
+    /// Closed-field height for every dropdown, by the row context it sits in.
+    fn sync_combo_metrics(&self) {
+        let compact = self.s(FIELD_H_COMPACT);
+        let standard = self.s(FIELD_H);
+        let list_row_h = self.s(30).max(24) as LPARAM;
+        let mut combos = vec![
+            (self.pos_sweep_combo, compact),
+            (self.pos_kind_combo, compact),
+            (self.pos_fans_combo, compact),
+            (self.pos_hub_hdr_combo, compact),
+            (self.mode_combo, standard),
+            (self.theme_combo, standard),
+        ];
+        for row in &self.header_rows {
+            combos.push((row.order_combo_hwnd, compact));
+        }
+        unsafe {
+            for (combo, closed_h) in combos {
+                if !combo.is_null() {
+                    set_combo_closed_height(combo, closed_h);
+                    SendMessageW(combo, CB_SETITEMHEIGHT, 0, list_row_h);
+                }
+            }
         }
     }
 
@@ -1581,6 +1738,19 @@ impl AppState {
                         if show_hub { SW_SHOW } else { SW_HIDE },
                     );
                 }
+                let show_resize = self.open_anim_start.is_none()
+                    && self.active_tab == ActiveTab::Position
+                    && !is_hub;
+                for h in [
+                    self.pos_w_dec_btn,
+                    self.pos_w_inc_btn,
+                    self.pos_h_dec_btn,
+                    self.pos_h_inc_btn,
+                ] {
+                    if !h.is_null() {
+                        ShowWindow(h, if show_resize { SW_SHOW } else { SW_HIDE });
+                    }
+                }
             }
         }
     }
@@ -2011,7 +2181,9 @@ impl AppState {
 
         // Color Inspector Row: [Preview Swatch] [#HEX]  R [___] G [___] B [___]
         let light_panel_top = y - self.s(8);
-        let row_h = self.s(28);
+        let row_h = self.s(FIELD_H);
+        let field_inset = self.s(FIELD_TEXT_INSET);
+        let cell_h = self.text_cell_h;
         let preview_w = self.s(42);
         self.preview_swatch_rect = RECT {
             left: pad,
@@ -2032,11 +2204,23 @@ impl AppState {
         let g_x = r_x + rgb_box_w + rgb_gap + rgb_lbl_w;
         let b_x = g_x + rgb_box_w + rgb_gap + rgb_lbl_w;
 
+        let field_at = |x: i32, w: i32| RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + row_h,
+        };
+        self.hex_field_rect = field_at(hex_x, hex_w);
+        self.rgb_field_rects = [
+            field_at(r_x, rgb_box_w),
+            field_at(g_x, rgb_box_w),
+            field_at(b_x, rgb_box_w),
+        ];
         unsafe {
-            MoveWindow(self.hex_edit, hex_x, y, hex_w, row_h, 1);
-            MoveWindow(self.r_edit, r_x, y, rgb_box_w, row_h, 1);
-            MoveWindow(self.g_edit, g_x, y, rgb_box_w, row_h, 1);
-            MoveWindow(self.b_edit, b_x, y, rgb_box_w, row_h, 1);
+            place_field_edit(self.hex_edit, &self.hex_field_rect, field_inset, cell_h);
+            place_field_edit(self.r_edit, &self.rgb_field_rects[0], field_inset, cell_h);
+            place_field_edit(self.g_edit, &self.rgb_field_rects[1], field_inset, cell_h);
+            place_field_edit(self.b_edit, &self.rgb_field_rects[2], field_inset, cell_h);
         }
         y += row_h + self.s(16);
 
@@ -2156,6 +2340,7 @@ impl AppState {
         let add_fan_x = pad + inner_w - reset_layout_w - self.s(8) - add_fan_w;
         let sweep_combo_x = pad + self.s(62);
         let sweep_combo_w = self.s(164);
+        let pos_ctrl_h = self.s(FIELD_H_COMPACT);
         unsafe {
             MoveWindow(
                 self.pos_sweep_combo,
@@ -2170,7 +2355,7 @@ impl AppState {
                 add_fan_x,
                 pos_top_y,
                 add_fan_w,
-                self.s(26),
+                pos_ctrl_h,
                 1,
             );
             MoveWindow(
@@ -2178,12 +2363,12 @@ impl AppState {
                 pad + inner_w - reset_layout_w,
                 pos_top_y,
                 reset_layout_w,
-                self.s(26),
+                pos_ctrl_h,
                 1,
             );
         }
 
-        let canvas_top = pos_top_y + self.s(32);
+        let canvas_top = pos_top_y + pos_ctrl_h + self.s(6);
         let canvas_h = self.s(284);
         self.pos_canvas_rect = RECT {
             left: pad,
@@ -2192,74 +2377,64 @@ impl AppState {
             bottom: canvas_top + canvas_h,
         };
 
+        // Inspector: two rows of equal-height controls, inset to line up with the header table.
         let insp_top = self.pos_canvas_rect.bottom + self.s(10);
-        let insp_h = self.s(64);
+        let insp_pad_y = self.s(6);
+        let insp_row_gap = self.s(4);
+        let insp_inset = self.s(space::MD);
+        let insp_h = insp_pad_y * 2 + pos_ctrl_h * 2 + insp_row_gap;
         self.pos_toolbar_rect = RECT {
             left: pad,
             top: insp_top,
             right: pad + inner_w,
             bottom: insp_top + insp_h,
         };
-        let insp_row1_y = insp_top + self.s(6);
+        let insp_row1_y = insp_top + insp_pad_y;
+        let insp_row2_y = insp_row1_y + pos_ctrl_h + insp_row_gap;
+        self.pos_insp_rows = [insp_row1_y, insp_row2_y].map(|top| RECT {
+            left: pad + insp_inset,
+            top,
+            right: pad + inner_w - insp_inset,
+            bottom: top + pos_ctrl_h,
+        });
         let flip_w = self.s(74);
         let rot_w = self.s(86);
         let kind_w = self.s(92);
-        let flip_x = pad + inner_w - self.s(10) - flip_w;
+        let flip_x = pad + inner_w - insp_inset - flip_w;
         let rot_x = flip_x - self.s(8) - rot_w;
         let kind_x = rot_x - self.s(8) - kind_w;
 
-        let insp_row2_y = insp_top + self.s(35);
-        let fans_combo_x = pad + self.s(56);
-        let fans_combo_w = self.s(92);
+        let fans_combo_x = pad + insp_inset + self.s(36);
+        let fans_combo_w = self.s(88);
         let btn_w = self.s(26);
         let val_w = self.s(46);
-        let hub_selected = self
-            .config
-            .layout
-            .item(&self.selected_layout_id)
-            .map(|it| it.is_hub_fan())
-            .unwrap_or(false);
-        // Hub tools replace Width/Height on row 2 so the inspector never overflows.
-        let (w_dec_x, w_inc_x, h_dec_x, h_inc_x, hub_combo_x, rm_btn_x, rm_btn_w, hub_combo_w) =
-            if hub_selected {
-                let rm_btn_w = self.s(72);
-                let rm_btn_x = pad + inner_w - self.s(10) - rm_btn_w;
-                let hub_combo_w = self.s(120);
-                let hub_combo_x = rm_btn_x - self.s(8) - hub_combo_w;
-                (
-                    -1000, -1000, -1000, -1000, hub_combo_x, rm_btn_x, rm_btn_w, hub_combo_w,
-                )
-            } else {
-                let w_dec_x = pad + self.s(192);
-                let w_inc_x = w_dec_x + btn_w + val_w;
-                let h_dec_x = pad + self.s(354);
-                let h_inc_x = h_dec_x + btn_w + val_w;
-                (w_dec_x, w_inc_x, h_dec_x, h_inc_x, -1000, -1000, self.s(64), self.s(98))
-            };
-        self.pos_w_val_rect = if hub_selected {
-            zero_rect()
-        } else {
-            RECT {
-                left: w_dec_x + btn_w,
-                top: insp_row2_y,
-                right: w_inc_x,
-                bottom: insp_row2_y + self.s(24),
-            }
+        // Hub tools replace Width/Height on row 2 so the inspector never overflows. Both sets
+        // keep fixed slots; the selection only decides which set is visible, because selecting
+        // an item does not run a layout pass.
+        let rm_btn_w = self.s(72);
+        let rm_btn_x = pad + inner_w - insp_inset - rm_btn_w;
+        let hub_combo_w = self.s(120);
+        let hub_combo_x = rm_btn_x - self.s(8) - hub_combo_w;
+        let w_dec_x = pad + self.s(200);
+        let w_inc_x = w_dec_x + btn_w + val_w;
+        let h_dec_x = pad + self.s(360);
+        let h_inc_x = h_dec_x + btn_w + val_w;
+        self.pos_w_val_rect = RECT {
+            left: w_dec_x + btn_w,
+            top: insp_row2_y,
+            right: w_inc_x,
+            bottom: insp_row2_y + pos_ctrl_h,
         };
-        self.pos_h_val_rect = if hub_selected {
-            zero_rect()
-        } else {
-            RECT {
-                left: h_dec_x + btn_w,
-                top: insp_row2_y,
-                right: h_inc_x,
-                bottom: insp_row2_y + self.s(24),
-            }
+        self.pos_h_val_rect = RECT {
+            left: h_dec_x + btn_w,
+            top: insp_row2_y,
+            right: h_inc_x,
+            bottom: insp_row2_y + pos_ctrl_h,
         };
         unsafe {
             MoveWindow(self.pos_kind_combo, kind_x, insp_row1_y, kind_w, self.s(160), 1);
-            MoveWindow(self.pos_rotate_btn, rot_x, insp_row1_y, rot_w, self.s(24), 1);
-            MoveWindow(self.pos_flip_btn, flip_x, insp_row1_y, flip_w, self.s(24), 1);
+            MoveWindow(self.pos_rotate_btn, rot_x, insp_row1_y, rot_w, pos_ctrl_h, 1);
+            MoveWindow(self.pos_flip_btn, flip_x, insp_row1_y, flip_w, pos_ctrl_h, 1);
             MoveWindow(
                 self.pos_fans_combo,
                 fans_combo_x,
@@ -2268,44 +2443,50 @@ impl AppState {
                 self.s(180),
                 1,
             );
-            if hub_selected {
-                MoveWindow(
-                    self.pos_hub_hdr_combo,
-                    hub_combo_x,
-                    insp_row2_y,
-                    hub_combo_w,
-                    self.s(180),
-                    1,
-                );
-                MoveWindow(
-                    self.pos_remove_fan_btn,
-                    rm_btn_x,
-                    insp_row2_y,
-                    rm_btn_w,
-                    self.s(24),
-                    1,
-                );
-            } else {
-                MoveWindow(self.pos_w_dec_btn, w_dec_x, insp_row2_y, btn_w, self.s(24), 1);
-                MoveWindow(self.pos_w_inc_btn, w_inc_x, insp_row2_y, btn_w, self.s(24), 1);
-                MoveWindow(self.pos_h_dec_btn, h_dec_x, insp_row2_y, btn_w, self.s(24), 1);
-                MoveWindow(self.pos_h_inc_btn, h_inc_x, insp_row2_y, btn_w, self.s(24), 1);
-            }
+            MoveWindow(
+                self.pos_hub_hdr_combo,
+                hub_combo_x,
+                insp_row2_y,
+                hub_combo_w,
+                self.s(180),
+                1,
+            );
+            MoveWindow(
+                self.pos_remove_fan_btn,
+                rm_btn_x,
+                insp_row2_y,
+                rm_btn_w,
+                pos_ctrl_h,
+                1,
+            );
+            MoveWindow(self.pos_w_dec_btn, w_dec_x, insp_row2_y, btn_w, pos_ctrl_h, 1);
+            MoveWindow(self.pos_w_inc_btn, w_inc_x, insp_row2_y, btn_w, pos_ctrl_h, 1);
+            MoveWindow(self.pos_h_dec_btn, h_dec_x, insp_row2_y, btn_w, pos_ctrl_h, 1);
+            MoveWindow(self.pos_h_inc_btn, h_inc_x, insp_row2_y, btn_w, pos_ctrl_h, 1);
         }
 
         let mut hy = self.pos_toolbar_rect.bottom + self.s(28);
         let hdr_row_step = self.s(ROW_HEIGHT_HEADER);
         let hdr_box_h = self.s(ROW_HEIGHT_HEADER - 4);
-        let hdr_cy_off = self.s(4);
+        let hdr_ctrl_h = pos_ctrl_h;
+        // Every control is centred on the row, on the same axis as the color swatch.
+        let hdr_cy_off = (hdr_box_h - hdr_ctrl_h) / 2;
         let hdr_pad_in = self.s(space::MD);
         let hdr_chk_w = self.s(22);
         let hdr_name_gap = self.s(6);
         let hdr_name_w = self.s(280);
         let hdr_sw_gap = self.s(14);
-        let hdr_ctrl_h = self.s(24);
         let hdr_sw_sz = self.s(22);
         let hdr_right_w = self.s(94);
         let hdr_combo_h = self.s(160);
+        let hdr_name_x = pad + hdr_pad_in + hdr_chk_w + hdr_name_gap;
+        let hdr_sw_x = hdr_name_x + hdr_name_w + hdr_sw_gap;
+        let hdr_right_x = pad + inner_w - hdr_right_w - hdr_pad_in;
+        self.hdr_col_x = [
+            pad + hdr_pad_in + (hdr_chk_w - self.s(16).max(13)) / 2,
+            hdr_sw_x,
+            hdr_right_x,
+        ];
 
         for row in &mut self.header_rows {
             row.row_rect = RECT {
@@ -2315,12 +2496,18 @@ impl AppState {
                 bottom: hy + hdr_box_h,
             };
             let cy = hy + hdr_cy_off;
-            let name_x = pad + hdr_pad_in + hdr_chk_w + hdr_name_gap;
+            let name_x = hdr_name_x;
+            row.name_field_rect = RECT {
+                left: name_x,
+                top: cy,
+                right: name_x + hdr_name_w,
+                bottom: cy + hdr_ctrl_h,
+            };
             unsafe {
                 MoveWindow(row.check_hwnd, pad + hdr_pad_in, cy, hdr_chk_w, hdr_ctrl_h, 1);
-                MoveWindow(row.name_edit_hwnd, name_x, cy, hdr_name_w, hdr_ctrl_h, 1);
+                place_field_edit(row.name_edit_hwnd, &row.name_field_rect, field_inset, cell_h);
             }
-            let sw_x = name_x + hdr_name_w + hdr_sw_gap;
+            let sw_x = hdr_sw_x;
             let sw_y = hy + (hdr_box_h - hdr_sw_sz) / 2;
             row.swatch_rect = RECT {
                 left: sw_x,
@@ -2328,10 +2515,20 @@ impl AppState {
                 right: sw_x + hdr_sw_sz,
                 bottom: sw_y + hdr_sw_sz,
             };
-            let right_x = pad + inner_w - hdr_right_w - hdr_pad_in;
+            let right_x = hdr_right_x;
+            row.led_field_rect = if row.led_edit_hwnd.is_null() {
+                zero_rect()
+            } else {
+                RECT {
+                    left: right_x,
+                    top: cy,
+                    right: right_x + hdr_right_w,
+                    bottom: cy + hdr_ctrl_h,
+                }
+            };
             unsafe {
                 if !row.led_edit_hwnd.is_null() {
-                    MoveWindow(row.led_edit_hwnd, right_x, cy, hdr_right_w, hdr_ctrl_h, 1);
+                    place_field_edit(row.led_edit_hwnd, &row.led_field_rect, field_inset, cell_h);
                 }
                 if !row.order_combo_hwnd.is_null() {
                     MoveWindow(
@@ -2369,11 +2566,23 @@ impl AppState {
         let mut sy = content_y;
         let show_settings_amp = self.config.mode == HardwareMode::MusicSync;
 
+        // Every card shares one grid: content between `card_l` and `card_r`, controls from
+        // `ctl_x`, and the first row `card_head` below the card top (title + rule + gap).
+        let card_l = pad + self.s(space::LG);
+        let card_r = pad + inner_w - self.s(space::LG);
+        let ctl_x = pad + self.s(140);
+        let card_head = self.s(CARD_HEAD_H);
+        let field_h = self.s(FIELD_H);
+        let btn_h = self.s(32);
+        // Buttons are taller than the row they share, so centre them on the row's axis.
+        let btn_dy = (btn_h - field_h) / 2;
+        let card_gap = self.s(12);
+
         // Card 1: Lighting Mode & Appearance (Mode + 2-color + Mode Colors + LEDs/fan + optional Music Amp + Theme)
         let card0_h = if show_settings_amp {
-            self.s(268)
+            self.s(260)
         } else {
-            self.s(236)
+            self.s(224)
         };
         self.set_card_appear_rect = RECT {
             left: pad,
@@ -2381,24 +2590,28 @@ impl AppState {
             right: pad + inner_w,
             bottom: sy + card0_h,
         };
-        let combo_x = pad + self.s(140);
-        let combo_w = inner_w - self.s(156);
-        let two_w = self.s(140);
-        let two_x = pad + inner_w - self.s(space::LG) - two_w;
+        let combo_x = ctl_x;
+        let combo_w = card_r - combo_x;
+        // Size the checkbox to its label so its text ends on the card's right content edge.
+        let two_w = self.s(1)
+            + self.s(16).max(13)
+            + self.s(8)
+            + unsafe { measure_text_width(self.font_regular, "Use 2 colors") }
+            + self.s(2);
+        let two_x = card_r - two_w;
         let mode_combo_w = (two_x - combo_x - self.s(space::MD)).max(self.s(200));
-        // Leave room under section title + hairline rule
-        let row1_y = sy + self.s(48);
+        let row1_y = sy + card_head;
         unsafe {
             // Row 1: Lighting Mode [ dropdown ]  [x] Use 2 colors
             MoveWindow(self.mode_combo, combo_x, row1_y, mode_combo_w, self.s(220), 1);
-            MoveWindow(self.set_two_color_chk, two_x, row1_y, two_w, self.s(28), 1);
+            MoveWindow(self.set_two_color_chk, two_x, row1_y, two_w, field_h, 1);
         }
 
         // Row 2: Mode Colors (max 5) — larger swatches + Add/Reset
-        let pal_y = sy + self.s(88);
-        let pal_sw_sz = self.s(32);
+        let pal_y = row1_y + field_h + self.s(10);
+        let pal_sw_sz = btn_h;
         let pal_sw_gap = self.s(space::SM);
-        let pal_start_x = pad + self.s(140);
+        let pal_start_x = ctl_x;
         for i in 0..MAX_MODE_COLORS {
             let left = pal_start_x + i as i32 * (pal_sw_sz + pal_sw_gap);
             self.set_mode_swatch_rects[i] = RECT {
@@ -2410,7 +2623,7 @@ impl AppState {
         }
         let reset_w = self.s(72);
         let add_w = self.s(72);
-        let reset_x = pad + inner_w - self.s(space::LG) - reset_w;
+        let reset_x = card_r - reset_w;
         let add_x = reset_x - self.s(space::SM) - add_w;
         let at_color_limit = self.config.active_mode_colors().len() >= MAX_MODE_COLORS;
         unsafe {
@@ -2424,36 +2637,44 @@ impl AppState {
             EnableWindow(self.set_mode_add_btn, if at_color_limit { 0 } else { 1 });
         }
 
-        // Row 3: LEDs / Fan [ 12 ]
-        let fan_y = sy + self.s(152);
+        // Row 3: LEDs / Fan [ 12 ] — sits below the palette hint line
+        let fan_y = pal_y + pal_sw_sz + self.s(26);
+        self.set_fan_leds_field_rect = RECT {
+            left: ctl_x,
+            top: fan_y,
+            right: ctl_x + self.s(56),
+            bottom: fan_y + field_h,
+        };
         unsafe {
-            MoveWindow(
+            place_field_edit(
                 self.set_fan_leds_edit,
-                pad + self.s(140),
-                fan_y,
-                self.s(56),
-                self.s(28),
-                1,
+                &self.set_fan_leds_field_rect,
+                field_inset,
+                cell_h,
             );
         }
 
         // Row 4: Music Sync Amplifier slider (only when Music Sync is the active mode)
         let amp_val_w = self.s(50);
+        let row_step = field_h + self.s(8);
+        let amp_y = fan_y + row_step;
         if show_settings_amp {
-            let amp_y = sy + self.s(188);
             self.set_music_gain_row_rect = RECT {
-                left: pad + self.s(space::LG),
+                left: card_l,
                 top: amp_y,
-                right: pad + inner_w - self.s(space::LG),
-                bottom: amp_y + self.s(28),
+                right: card_r,
+                bottom: amp_y + field_h,
             };
             unsafe {
+                // The track is drawn TRACK_INSET inside the control; start the control that far
+                // left so the track itself begins on the field column.
+                let track_inset = self.s(TRACK_INSET);
                 MoveWindow(
                     self.set_music_gain_slider,
-                    pad + self.s(140),
+                    ctl_x - track_inset,
                     amp_y,
-                    (inner_w - self.s(156) - amp_val_w).max(self.s(180)),
-                    self.s(28),
+                    (card_r - ctl_x - amp_val_w + track_inset).max(self.s(180)),
+                    field_h,
                     1,
                 );
             }
@@ -2463,17 +2684,17 @@ impl AppState {
 
         // App Theme dropdown sits under Music Amp when shown, otherwise under LEDs / Fan.
         let theme_y = if show_settings_amp {
-            sy + self.s(224)
+            amp_y + row_step
         } else {
-            sy + self.s(192)
+            amp_y
         };
         unsafe {
             MoveWindow(self.theme_combo, combo_x, theme_y, combo_w, self.s(160), 1);
         }
-        sy += card0_h + self.s(space::MD);
+        sy += card0_h + card_gap;
 
         // Card 2: System Tray & Startup
-        let card1_h = self.s(112);
+        let card1_h = self.s(116);
         self.set_card_bg_rect = RECT {
             left: pad,
             top: sy,
@@ -2483,22 +2704,22 @@ impl AppState {
         unsafe {
             MoveWindow(
                 self.set_bg_chk,
-                pad + self.s(space::LG),
-                sy + self.s(48),
-                inner_w - self.s(space::LG * 2),
-                self.s(28),
+                card_l,
+                sy + card_head,
+                card_r - card_l,
+                field_h,
                 1,
             );
             MoveWindow(
                 self.set_startup_chk,
-                pad + self.s(space::LG),
-                sy + self.s(78),
-                inner_w - self.s(space::LG * 2),
-                self.s(28),
+                card_l,
+                sy + card_head + field_h + self.s(2),
+                card_r - card_l,
+                field_h,
                 1,
             );
         }
-        sy += card1_h + self.s(space::MD);
+        sy += card1_h + card_gap;
 
         // Card 3: GPU RGB Sync
         let card2_h = self.s(108);
@@ -2512,25 +2733,25 @@ impl AppState {
         unsafe {
             MoveWindow(
                 self.set_gpu_chk,
-                pad + self.s(space::LG),
-                sy + self.s(48),
-                inner_w - rescan_w - self.s(48),
-                self.s(28),
+                card_l,
+                sy + card_head,
+                card_r - card_l - rescan_w - self.s(space::MD),
+                field_h,
                 1,
             );
             MoveWindow(
                 self.set_rescan_btn,
-                pad + inner_w - rescan_w - self.s(space::LG),
-                sy + self.s(46),
+                card_r - rescan_w,
+                sy + card_head - btn_dy,
                 rescan_w,
-                self.s(32),
+                btn_h,
                 1,
             );
         }
-        sy += card2_h + self.s(space::MD);
+        sy += card2_h + card_gap;
 
         // Card 4: App Integration & Hardware Info
-        let card3_h = self.s(168);
+        let card3_h = self.s(156);
         self.set_card_app_rect = RECT {
             left: pad,
             top: sy,
@@ -2541,37 +2762,40 @@ impl AppState {
         unsafe {
             MoveWindow(
                 self.set_install_btn,
-                pad + inner_w - inst_w - self.s(space::LG),
-                sy + self.s(46),
+                card_r - inst_w,
+                sy + card_head - btn_dy,
                 inst_w,
-                self.s(32),
+                btn_h,
                 1,
             );
         }
         sy += card3_h + self.s(space::MD);
 
-        // Quit button sits above the shared footer so Apply & Save stays visible on Settings.
-        let quit_w = self.s(180);
-        let footer_reserve = self.s(64);
-        unsafe {
-            MoveWindow(
-                self.set_quit_btn,
-                pad + inner_w - quit_w,
-                sy.min(self.s(BASE_HEIGHT) - footer_reserve - self.s(40)),
-                quit_w,
-                self.s(36),
-                1,
-            );
-        }
-
         // Shared footer on every tab: status on left, Apply & Save primary button on right.
         let apply_w = self.s(160);
         let apply_h = self.s(40);
         let bottom_y = self.s(BASE_HEIGHT) - self.s(58);
+        let apply_x = pad + inner_w - apply_w;
+
+        // Quit sits under the last card. When the cards run too close to the footer (conflict
+        // banner plus the Music Amp row), it joins the footer row rather than overlap a card.
+        let quit_w = self.s(180);
+        let quit_fits = sy + self.s(36) + self.s(space::SM) <= bottom_y;
+        // In the footer row it takes the row's height so status, Quit and Apply share edges.
+        let (quit_x, quit_y, quit_h) = if quit_fits {
+            (pad + inner_w - quit_w, sy, self.s(36))
+        } else {
+            (apply_x - self.s(12) - quit_w, bottom_y, apply_h)
+        };
+        self.quit_footer_x = if quit_fits { None } else { Some(quit_x) };
+        unsafe {
+            MoveWindow(self.set_quit_btn, quit_x, quit_y, quit_w, quit_h, 1);
+        }
+
         self.status_bar_rect = RECT {
             left: pad,
             top: bottom_y,
-            right: pad + inner_w - apply_w - self.s(12),
+            right: apply_x - self.s(12),
             bottom: bottom_y + apply_h,
         };
         unsafe {
@@ -2644,6 +2868,7 @@ impl AppState {
             }
         }
 
+        self.sync_combo_metrics();
         self.sync_tab_visibility();
         unsafe {
             InvalidateRect(hwnd, null(), 0);
@@ -2720,30 +2945,19 @@ impl AppState {
                     );
                 }
             }
-            // Premium dropdown proportions — taller edit field + list rows
-            let edit_h = self.s(26).max(22) as LPARAM;
-            let row_h = self.s(30).max(24) as LPARAM;
-            let combos = [
-                self.pos_sweep_combo,
-                self.pos_kind_combo,
-                self.pos_fans_combo,
-                self.pos_hub_hdr_combo,
-                self.mode_combo,
-                self.theme_combo,
-            ];
-            for cb in combos {
-                if !cb.is_null() {
-                    SendMessageW(cb, CB_SETITEMHEIGHT, usize::MAX, edit_h);
-                    SendMessageW(cb, CB_SETITEMHEIGHT, 0, row_h);
-                }
-            }
-            for row in &self.header_rows {
-                if !row.order_combo_hwnd.is_null() {
-                    SendMessageW(row.order_combo_hwnd, CB_SETITEMHEIGHT, usize::MAX, edit_h);
-                    SendMessageW(row.order_combo_hwnd, CB_SETITEMHEIGHT, 0, row_h);
+            // WM_SETFONT restores an edit's default margins; the field frame owns the inset.
+            for (edit, _) in self.edit_fields() {
+                if !edit.is_null() {
+                    SendMessageW(
+                        edit,
+                        EM_SETMARGINS,
+                        (EC_LEFTMARGIN | EC_RIGHTMARGIN) as WPARAM,
+                        0,
+                    );
                 }
             }
         }
+        self.sync_combo_metrics();
     }
 
     fn update_from_sv_point(&mut self, hwnd: HWND, x: i32, y: i32) {
@@ -3365,6 +3579,14 @@ impl AppState {
             self.theme.border,
         );
 
+        self.paint_edit_field(hdc, self.hex_edit, &self.hex_field_rect);
+        for (edit, field) in [self.r_edit, self.g_edit, self.b_edit]
+            .into_iter()
+            .zip(self.rgb_field_rects)
+        {
+            self.paint_edit_field(hdc, edit, &field);
+        }
+
         // R / G / B labels
         let rgb_lbl_w = self.s(18);
         let rgb_box_w = self.s(62);
@@ -3410,8 +3632,8 @@ impl AppState {
         };
         draw_text(
             hdc,
-            self.font_small,
-            self.theme.muted,
+            self.font_regular,
+            self.theme.text,
             "Presets",
             &preset_lbl_rc,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -3445,8 +3667,8 @@ impl AppState {
         };
         draw_text(
             hdc,
-            self.font_small,
-            self.theme.muted,
+            self.font_regular,
+            self.theme.text,
             "Custom",
             &custom_lbl_rc,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -3607,12 +3829,14 @@ impl AppState {
             let mode_cols = self.config.active_mode_colors();
             let dot_sz = self.s(11);
             let dot_gap = self.s(4);
+            // Same inset on the right as the text has on the left.
+            let pill_inset = self.s(FIELD_TEXT_INSET);
             let dots_w = if mode_cols.is_empty() {
                 0
             } else {
-                mode_cols.len() as i32 * (dot_sz + dot_gap) + self.s(6)
+                mode_cols.len() as i32 * (dot_sz + dot_gap) - dot_gap
             };
-            let dots_start = self.mode_pill_rect.right - dots_w - self.s(6);
+            let dots_start = self.mode_pill_rect.right - pill_inset - dots_w;
             for (idx, &mc) in mode_cols.iter().enumerate() {
                 let dx = dots_start + idx as i32 * (dot_sz + dot_gap);
                 let dy = self.mode_pill_rect.top
@@ -3635,7 +3859,7 @@ impl AppState {
                 hdc,
                 self.font_small,
                 self.theme.muted,
-                &format!("Mode: {}  ·  Edit in Settings", self.config.mode.display_name()),
+                &format!("Mode: {} · Edit in Settings", self.config.mode.display_name()),
                 &txt_rc,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
@@ -3644,10 +3868,16 @@ impl AppState {
     }
 
     unsafe fn paint_status_footer(&self, hdc: HDC) {
+        let mut bar = self.status_bar_rect;
+        if self.active_tab == ActiveTab::Settings {
+            if let Some(quit_x) = self.quit_footer_x {
+                bar.right = quit_x - self.s(12);
+            }
+        }
         // Frosted status pill on the shared footer for crisp legibility over the backdrop.
         draw_frosted_box(
             hdc,
-            &self.status_bar_rect,
+            &bar,
             self.s(radii::MD),
             self.theme.surface,
             self.theme.card_alpha,
@@ -3659,10 +3889,10 @@ impl AppState {
             self.theme.text
         };
         let status_txt_rc = RECT {
-            left: self.status_bar_rect.left + self.s(10),
-            top: self.status_bar_rect.top,
-            right: self.status_bar_rect.right - self.s(10),
-            bottom: self.status_bar_rect.bottom,
+            left: bar.left + self.s(FIELD_TEXT_INSET),
+            top: bar.top,
+            right: bar.right - self.s(FIELD_TEXT_INSET),
+            bottom: bar.bottom,
         };
         draw_text(
             hdc,
@@ -3684,25 +3914,28 @@ impl AppState {
         };
 
         // Top toolbar label ("Sweep") + concise usage tip aligned with pos_sweep_combo
+        let toolbar_bot = top + self.s(FIELD_H_COMPACT);
+        let sweep_rc = ctrl_client_rect(self.pos_sweep_combo);
+        let add_fan_rc = ctrl_client_rect(self.pos_add_fan_btn);
         let dir_lbl = RECT {
             left: pad,
             top,
-            right: pad + self.s(58),
-            bottom: top + self.s(26),
+            right: sweep_rc.left - self.s(LABEL_GAP),
+            bottom: toolbar_bot,
         };
         draw_text(
             hdc,
-            self.font_bold,
+            self.font_regular,
             self.theme.text,
             "Sweep",
             &dir_lbl,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         let tip_rc = RECT {
-            left: pad + self.s(236),
+            left: sweep_rc.right + self.s(space::SM),
             top,
-            right: pad + inner_w - self.s(216),
-            bottom: top + self.s(26),
+            right: add_fan_rc.left - self.s(space::SM),
+            bottom: toolbar_bot,
         };
         draw_text(
             hdc,
@@ -3845,11 +4078,11 @@ impl AppState {
             DeleteObject(br as _);
         }
         let arrow_txt = match dir {
-            SweepDirection::LeftToRight => "->",
-            SweepDirection::RightToLeft => "<-",
-            SweepDirection::TopToBottom => "v",
-            SweepDirection::BottomToTop => "^",
-            SweepDirection::Radial => "()",
+            SweepDirection::LeftToRight => "\u{2192}",
+            SweepDirection::RightToLeft => "\u{2190}",
+            SweepDirection::TopToBottom => "\u{2193}",
+            SweepDirection::BottomToTop => "\u{2191}",
+            SweepDirection::Radial => "\u{25CB}",
         };
         let arrow_rc = RECT {
             left: bar_x - self.s(22),
@@ -4784,11 +5017,13 @@ impl AppState {
         } else {
             self.layout_item_display_name(&self.selected_layout_id)
         };
-        let row1_top = tr.top + self.s(6);
-        let row1_bot = row1_top + self.s(24);
+        let [row1, row2] = self.pos_insp_rows;
+        let (row1_top, row1_bot) = (row1.top, row1.bottom);
+        let lbl_gap = self.s(LABEL_GAP);
+        let kind_rc = ctrl_client_rect(self.pos_kind_combo);
         // Active Sky Blue indicator dot next to selected device name
         let dot_r = self.s(4).max(3);
-        let dot_cx = tr.left + self.s(15);
+        let dot_cx = row1.left + dot_r;
         let dot_cy = (row1_top + row1_bot) / 2;
         let dot_br = CreateSolidBrush(self.theme.accent);
         let dot_pen = CreatePen(PS_SOLID, 1, self.theme.accent);
@@ -4800,10 +5035,11 @@ impl AppState {
         DeleteObject(dot_br as _);
         DeleteObject(dot_pen as _);
 
+        let type_lbl_w = self.s(40);
         let sel_lbl_rc = RECT {
-            left: tr.left + self.s(26),
+            left: dot_cx + dot_r + lbl_gap,
             top: row1_top,
-            right: tr.right - self.s(328),
+            right: kind_rc.left - lbl_gap - type_lbl_w - lbl_gap,
             bottom: row1_bot,
         };
         draw_text(
@@ -4816,9 +5052,9 @@ impl AppState {
         );
 
         let type_lbl_rc = RECT {
-            left: tr.right - self.s(340),
+            left: kind_rc.left - lbl_gap - type_lbl_w,
             top: row1_top,
-            right: tr.right - self.s(292),
+            right: kind_rc.left - lbl_gap,
             bottom: row1_bot,
         };
         draw_text(
@@ -4830,16 +5066,16 @@ impl AppState {
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
 
-        let row2_top = tr.top + self.s(35);
-        let row2_bot = row2_top + self.s(24);
+        let (row2_top, row2_bot) = (row2.top, row2.bottom);
         let supports_fans = sel_item
             .map(|it| it.kind.supports_fan_count())
             .unwrap_or(false);
         if supports_fans {
+            let fans_rc = ctrl_client_rect(self.pos_fans_combo);
             let fans_lbl_rc = RECT {
-                left: tr.left + self.s(10),
+                left: row2.left,
                 top: row2_top,
-                right: tr.left + self.s(52),
+                right: fans_rc.left - lbl_gap,
                 bottom: row2_bot,
             };
             draw_text(
@@ -4852,9 +5088,9 @@ impl AppState {
             );
         } else {
             let no_fans_rc = RECT {
-                left: tr.left + self.s(12),
+                left: row2.left,
                 top: row2_top,
-                right: tr.left + self.s(142),
+                right: row2.left + self.s(132),
                 bottom: row2_bot,
             };
             let kind_tag = sel_item
@@ -4872,10 +5108,11 @@ impl AppState {
 
         let is_hub_selected = sel_item.map(|it| it.is_hub_fan()).unwrap_or(false);
         if is_hub_selected {
+            let hub_rc = ctrl_client_rect(self.pos_hub_hdr_combo);
             let hub_lbl_rc = RECT {
-                left: tr.left + self.s(150),
+                left: row2.left + self.s(140),
                 top: row2_top,
-                right: tr.right - self.s(196),
+                right: hub_rc.left - lbl_gap,
                 bottom: row2_bot,
             };
             draw_text(
@@ -4887,10 +5124,14 @@ impl AppState {
                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
             );
         } else {
+            let size_lbl_w = self.s(46);
+            let w_dec_rc = ctrl_client_rect(self.pos_w_dec_btn);
+            let h_dec_rc = ctrl_client_rect(self.pos_h_dec_btn);
+            let h_inc_rc = ctrl_client_rect(self.pos_h_inc_btn);
             let w_lbl_rc = RECT {
-                left: tr.left + self.s(142),
+                left: w_dec_rc.left - lbl_gap - size_lbl_w,
                 top: row2_top,
-                right: tr.left + self.s(186),
+                right: w_dec_rc.left - lbl_gap,
                 bottom: row2_bot,
             };
             draw_text(
@@ -4914,9 +5155,9 @@ impl AppState {
             );
 
             let h_lbl_rc = RECT {
-                left: tr.left + self.s(302),
+                left: h_dec_rc.left - lbl_gap - size_lbl_w,
                 top: row2_top,
-                right: tr.left + self.s(348),
+                right: h_dec_rc.left - lbl_gap,
                 bottom: row2_bot,
             };
             draw_text(
@@ -4940,9 +5181,9 @@ impl AppState {
             );
 
             let resize_hint_rc = RECT {
-                left: self.pos_h_val_rect.right + self.s(32),
+                left: h_inc_rc.right + self.s(space::MD),
                 top: row2_top,
-                right: tr.right - self.s(12),
+                right: row2.right,
                 bottom: row2_bot,
             };
             draw_text(
@@ -4958,24 +5199,26 @@ impl AppState {
         // ==================== Linked Header / Device Table ====================
         let col_top = self.pos_toolbar_rect.bottom + self.s(8);
         let col_bot = col_top + self.s(18);
+        // Each column label starts on the left edge of the controls beneath it.
+        let [col_name_x, col_color_x, col_leds_x] = self.hdr_col_x;
         let col_hdr = RECT {
-            left: pad + self.s(12),
+            left: col_name_x,
             top: col_top,
-            right: pad + self.s(320),
+            right: col_color_x - self.s(LABEL_GAP),
             bottom: col_bot,
         };
         draw_text(
             hdc,
             self.font_small,
             self.theme.muted,
-            "Header / Name  ·  click row to select",
+            "Header / Name · click row to select",
             &col_hdr,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         let col_ov = RECT {
-            left: pad + self.s(332),
+            left: col_color_x,
             top: col_top,
-            right: pad + inner_w - self.s(110),
+            right: col_leds_x - self.s(LABEL_GAP),
             bottom: col_bot,
         };
         draw_text(
@@ -4987,9 +5230,9 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         let col_leds = RECT {
-            left: pad + inner_w - self.s(108),
+            left: col_leds_x,
             top: col_top,
-            right: pad + inner_w - self.s(12),
+            right: pad + inner_w,
             bottom: col_bot,
         };
         draw_text(
@@ -4998,7 +5241,7 @@ impl AppState {
             self.theme.muted,
             "LEDs / Order",
             &col_leds,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
         let selected_source_hdr = self.layout_item_source_header_id(&self.selected_layout_id);
@@ -5014,7 +5257,7 @@ impl AppState {
                     self.theme.surface
                 },
                 if is_selected {
-                    240
+                    SELECTED_ROW_ALPHA
                 } else {
                     self.theme.card_alpha
                 },
@@ -5041,10 +5284,13 @@ impl AppState {
                 },
             );
 
+            self.paint_edit_field(hdc, row.name_edit_hwnd, &row.name_field_rect);
+            self.paint_edit_field(hdc, row.led_edit_hwnd, &row.led_field_rect);
+
             let badge_rc = RECT {
-                left: row.swatch_rect.right + self.s(8),
+                left: row.swatch_rect.right + self.s(LABEL_GAP),
                 top: row.row_rect.top,
-                right: row.row_rect.right - self.s(98),
+                right: col_leds_x - self.s(LABEL_GAP),
                 bottom: row.row_rect.bottom,
             };
             draw_text(
@@ -5064,22 +5310,19 @@ impl AppState {
 
     unsafe fn paint_settings_tab(&self, hdc: HDC) {
         // Card 1: Lighting Mode & Appearance
-        draw_card(
-            hdc,
-            &self.set_card_appear_rect,
-            "Lighting Mode & Appearance",
-            self.font_bold,
-            &self.theme,
-            self.s(radii::LG),
-        );
-        let lbl_x = self.set_card_appear_rect.left + self.s(space::LG);
-        let lbl_r = self.set_card_appear_rect.left + self.s(136);
-        let mode_lbl = RECT {
+        self.paint_card(hdc, &self.set_card_appear_rect, "Lighting Mode & Appearance");
+        let card_l = self.set_card_appear_rect.left + self.s(space::LG);
+        let card_r = self.set_card_appear_rect.right - self.s(space::LG);
+        let lbl_x = card_l;
+        // A row label spans exactly the height of the control it names, so both share a baseline.
+        let row_label = |ctrl_rc: &RECT| RECT {
             left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(48),
-            right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(76),
+            top: ctrl_rc.top,
+            right: ctrl_rc.left - self.s(LABEL_GAP),
+            bottom: ctrl_rc.bottom,
         };
+        let mode_rc = ctrl_client_rect(self.mode_combo);
+        let mode_lbl = row_label(&mode_rc);
         draw_text(
             hdc,
             self.font_regular,
@@ -5091,12 +5334,8 @@ impl AppState {
 
         // Row 2: Mode Colors palette swatches for the currently selected Lighting Mode
         let active_palette = self.config.active_mode_colors();
-        let pal_lbl = RECT {
-            left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(88),
-            right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(120),
-        };
+        let pal_rc = self.set_mode_swatch_rects[0];
+        let pal_lbl = row_label(&pal_rc);
         draw_text(
             hdc,
             self.font_regular,
@@ -5146,10 +5385,10 @@ impl AppState {
         }
 
         let pal_hint_rc = RECT {
-            left: self.set_card_appear_rect.left + self.s(140),
-            top: self.set_card_appear_rect.top + self.s(124),
-            right: self.set_card_appear_rect.right - self.s(space::LG),
-            bottom: self.set_card_appear_rect.top + self.s(144),
+            left: pal_rc.left,
+            top: pal_rc.bottom + self.s(2),
+            right: card_r,
+            bottom: pal_rc.bottom + self.s(20),
         };
         let hint = if at_limit {
             format!(
@@ -5177,12 +5416,9 @@ impl AppState {
         );
 
         // Row 3: LEDs per fan + helper
-        let fan_lbl = RECT {
-            left: lbl_x,
-            top: self.set_card_appear_rect.top + self.s(152),
-            right: lbl_r,
-            bottom: self.set_card_appear_rect.top + self.s(180),
-        };
+        let fan_rc = self.set_fan_leds_field_rect;
+        self.paint_edit_field(hdc, self.set_fan_leds_edit, &fan_rc);
+        let fan_lbl = row_label(&fan_rc);
         draw_text(
             hdc,
             self.font_regular,
@@ -5192,10 +5428,10 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         let fan_hint = RECT {
-            left: self.set_card_appear_rect.left + self.s(204),
-            top: self.set_card_appear_rect.top + self.s(152),
-            right: self.set_card_appear_rect.right - self.s(space::LG),
-            bottom: self.set_card_appear_rect.top + self.s(180),
+            left: fan_rc.right + self.s(space::SM),
+            top: fan_rc.top,
+            right: card_r,
+            bottom: fan_rc.bottom,
         };
         draw_text(
             hdc,
@@ -5211,7 +5447,7 @@ impl AppState {
             let amp_lbl = RECT {
                 left: lbl_x,
                 top: self.set_music_gain_row_rect.top,
-                right: lbl_r,
+                right: mode_rc.left - self.s(LABEL_GAP),
                 bottom: self.set_music_gain_row_rect.bottom,
             };
             draw_text(
@@ -5238,18 +5474,7 @@ impl AppState {
             );
         }
 
-        // App Theme label tracks the theme combo row (with or without Music Amp above it).
-        let theme_top = if self.set_music_gain_row_rect.bottom > self.set_music_gain_row_rect.top {
-            self.set_card_appear_rect.top + self.s(224)
-        } else {
-            self.set_card_appear_rect.top + self.s(192)
-        };
-        let theme_lbl = RECT {
-            left: lbl_x,
-            top: theme_top,
-            right: lbl_r,
-            bottom: theme_top + self.s(24),
-        };
+        let theme_lbl = row_label(&ctrl_client_rect(self.theme_combo));
         draw_text(
             hdc,
             self.font_regular,
@@ -5260,33 +5485,20 @@ impl AppState {
         );
 
         // Card 2: System Tray & Startup
-        draw_card(
-            hdc,
-            &self.set_card_bg_rect,
-            "System Tray & Startup",
-            self.font_bold,
-            &self.theme,
-            self.s(radii::LG),
-        );
+        self.paint_card(hdc, &self.set_card_bg_rect, "System Tray & Startup");
 
         // Card 3: GPU RGB Sync
-        draw_card(
-            hdc,
-            &self.set_card_gpu_rect,
-            "GPU RGB Sync",
-            self.font_bold,
-            &self.theme,
-            self.s(radii::LG),
-        );
+        self.paint_card(hdc, &self.set_card_gpu_rect, "GPU RGB Sync");
         let gpu_text = match &self.gpu {
             Some(g) => format!("Detected: {}", g.short_label()),
             None => "No supported GPU RGB controller detected via user-mode I2C".into(),
         };
+        let gpu_chk_rc = ctrl_client_rect(self.set_gpu_chk);
         let gpu_rc = RECT {
-            left: self.set_card_gpu_rect.left + self.s(space::LG),
-            top: self.set_card_gpu_rect.top + self.s(78),
-            right: self.set_card_gpu_rect.right - self.s(space::LG),
-            bottom: self.set_card_gpu_rect.bottom - self.s(space::SM),
+            left: card_l,
+            top: gpu_chk_rc.bottom + self.s(2),
+            right: card_r,
+            bottom: gpu_chk_rc.bottom + self.s(20),
         };
         draw_text(
             hdc,
@@ -5302,19 +5514,14 @@ impl AppState {
         );
 
         // Card 4: App & Hardware Info
-        draw_card(
-            hdc,
-            &self.set_card_app_rect,
-            "Windows App & Hardware",
-            self.font_bold,
-            &self.theme,
-            self.s(radii::LG),
-        );
+        self.paint_card(hdc, &self.set_card_app_rect, "Windows App & Hardware");
+        // The install note shares the Install button's row, centred on the same axis.
+        let install_rc = ctrl_client_rect(self.set_install_btn);
         let inst_rc = RECT {
-            left: self.set_card_app_rect.left + self.s(space::LG),
-            top: self.set_card_app_rect.top + self.s(48),
-            right: self.set_card_app_rect.right - self.s(200),
-            bottom: self.set_card_app_rect.top + self.s(76),
+            left: card_l,
+            top: install_rc.top,
+            right: install_rc.left - self.s(space::MD),
+            bottom: install_rc.bottom,
         };
         draw_text(
             hdc,
@@ -5347,12 +5554,12 @@ impl AppState {
             .unwrap_or_else(|| "Conflicts: None detected".into());
 
         for (i, line) in [board_line, ctrl_line, conflict_line].iter().enumerate() {
-            let y = self.set_card_app_rect.top + self.s(84) + i as i32 * self.s(24);
+            let y = install_rc.bottom + self.s(4) + i as i32 * self.s(20);
             let lrc = RECT {
-                left: self.set_card_app_rect.left + self.s(space::LG),
+                left: card_l,
                 top: y,
-                right: self.set_card_app_rect.right - self.s(space::LG),
-                bottom: y + self.s(22),
+                right: card_r,
+                bottom: y + self.s(20),
             };
             draw_text(
                 hdc,
@@ -5772,6 +5979,12 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
 
+            // A click on a field's padding lands on this window, not on the edit inside it.
+            if let Some(edit) = st.edit_field_at(x, y) {
+                SetFocus(edit);
+                return 0;
+            }
+
             if st.active_tab == ActiveTab::Lighting {
                 if st.config.two_color_mode {
                     if pt_in_rect(x, y, &st.slot1_pill_rect) {
@@ -5875,7 +6088,14 @@ unsafe extern "system" fn wnd_proc(
                         return 0;
                     }
                 }
-                if pt_in_rect(x, y, &st.pos_w_val_rect) {
+                // Hub fans show Header/Remove in place of the Width/Height readouts.
+                let resizable = st
+                    .config
+                    .layout
+                    .item(&st.selected_layout_id)
+                    .map(|it| !it.is_hub_fan())
+                    .unwrap_or(false);
+                if resizable && pt_in_rect(x, y, &st.pos_w_val_rect) {
                     let sel_id = st.selected_layout_id.clone();
                     if let Some(item) = st.config.layout.item_mut(&sel_id) {
                         item.set_scale_x(DEFAULT_LAYOUT_SCALE);
@@ -5883,7 +6103,7 @@ unsafe extern "system" fn wnd_proc(
                     st.commit_layout_change(hwnd, true);
                     return 0;
                 }
-                if pt_in_rect(x, y, &st.pos_h_val_rect) {
+                if resizable && pt_in_rect(x, y, &st.pos_h_val_rect) {
                     let sel_id = st.selected_layout_id.clone();
                     if let Some(item) = st.config.layout.item_mut(&sel_id) {
                         item.set_scale_y(DEFAULT_LAYOUT_SCALE);
@@ -6005,6 +6225,17 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_SETCURSOR => {
+            // Over a field's padding (this window, not the edit child) keep the text cursor.
+            if (lparam & 0xFFFF) as u32 == HTCLIENT && wparam as HWND == hwnd {
+                let mut pt: POINT = zeroed();
+                if GetCursorPos(&mut pt) != 0
+                    && ScreenToClient(hwnd, &mut pt) != 0
+                    && st.edit_field_at(pt.x, pt.y).is_some()
+                {
+                    SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
+                    return 1;
+                }
+            }
             if (lparam & 0xFFFF) as u32 == HTCLIENT && st.active_tab == ActiveTab::Position {
                 let mut pt: POINT = zeroed();
                 if GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd, &mut pt) != 0 {
@@ -6214,6 +6445,17 @@ unsafe extern "system" fn wnd_proc(
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
             let code = ((wparam >> 16) & 0xFFFF) as u32;
+            // An edit's field frame is painted by this window, so repaint it on focus change.
+            if code == EN_SETFOCUS || code == EN_KILLFOCUS {
+                let source = lparam as HWND;
+                if let Some((_, field)) = st
+                    .edit_fields()
+                    .into_iter()
+                    .find(|(edit, _)| !edit.is_null() && *edit == source)
+                {
+                    InvalidateRect(hwnd, &field, 0);
+                }
+            }
             handle_command(hwnd, st, id, code);
             0
         }
@@ -6251,7 +6493,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         to_wide("EDIT").as_ptr(),
         to_wide(&init_col.to_hex()).as_ptr(),
-        WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
         0,
         0,
         80,
@@ -6267,7 +6509,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
             0,
             to_wide("EDIT").as_ptr(),
             to_wide(&val.to_string()).as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_NUMBER as u32,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER as u32,
             0,
             0,
             50,
@@ -6398,7 +6640,8 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         null(),
     );
     for dir in SweepDirection::ALL {
-        let w = to_wide(dir.display_name());
+        // The core name stays ASCII for the CLI; the UI shows a real arrow.
+        let w = to_wide(&dir.display_name().replace("->", "\u{2192}"));
         SendMessageW(st.pos_sweep_combo, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
     }
 
@@ -6538,7 +6781,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
     st.pos_w_dec_btn = CreateWindowExW(
         0,
         to_wide("BUTTON").as_ptr(),
-        to_wide("-").as_ptr(),
+        to_wide("\u{2212}").as_ptr(),
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
         0,
@@ -6568,7 +6811,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
     st.pos_h_dec_btn = CreateWindowExW(
         0,
         to_wide("BUTTON").as_ptr(),
-        to_wide("-").as_ptr(),
+        to_wide("\u{2212}").as_ptr(),
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
         0,
@@ -6661,7 +6904,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
             0,
             to_wide("EDIT").as_ptr(),
             to_wide(initial_name).as_ptr(),
-            WS_CHILD | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL as u32,
             0,
             0,
             182,
@@ -6678,7 +6921,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
                     0,
                     to_wide("EDIT").as_ptr(),
                     to_wide(&hcfg.led_count.to_string()).as_ptr(),
-                    WS_CHILD | WS_BORDER | WS_TABSTOP | ES_NUMBER as u32,
+                    WS_CHILD | WS_TABSTOP | ES_NUMBER as u32,
                     0,
                     0,
                     80,
@@ -6726,6 +6969,8 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
             order_combo_hwnd: order_combo,
             swatch_rect: zero_rect(),
             row_rect: zero_rect(),
+            name_field_rect: zero_rect(),
+            led_field_rect: zero_rect(),
         });
     }
     st.updating_header_names = false;
@@ -6781,7 +7026,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         to_wide("EDIT").as_ptr(),
         to_wide(&st.config.leds_per_fan.to_string()).as_ptr(),
-        WS_CHILD | WS_BORDER | WS_TABSTOP | ES_NUMBER as u32,
+        WS_CHILD | WS_TABSTOP | ES_NUMBER as u32,
         0,
         0,
         54,
@@ -7474,30 +7719,73 @@ fn preferred_startup_exe() -> std::io::Result<std::path::PathBuf> {
     }
 }
 
-fn control_on_card(st: &AppState, ctrl: HWND) -> bool {
-    ctrl == st.set_two_color_chk
-        || ctrl == st.set_mode_add_btn
-        || ctrl == st.set_mode_reset_btn
-        || ctrl == st.set_music_gain_slider
-        || ctrl == st.set_bg_chk
-        || ctrl == st.set_startup_chk
-        || ctrl == st.set_gpu_chk
-        || ctrl == st.set_rescan_btn
-        || ctrl == st.set_install_btn
-        || ctrl == st.save_custom_btn
-        || ctrl == st.bright_slider
-        || ctrl == st.light_music_gain_slider
-        || ctrl == st.power_btn
-        || ctrl == st.pos_rotate_btn
-        || ctrl == st.pos_flip_btn
-        || ctrl == st.pos_remove_fan_btn
-        || ctrl == st.pos_w_dec_btn
-        || ctrl == st.pos_w_inc_btn
-        || ctrl == st.pos_h_dec_btn
-        || ctrl == st.pos_h_inc_btn
-        || is_header_checkbox(st, ctrl)
+/// The frosted panel a child control sits on, as `(fill, alpha)`. A control repaints its own
+/// rectangle, so it must lay down the same plate as the panel behind it or the pixels outside
+/// its rounded corners show up as a mismatched box.
+fn control_plate(st: &AppState, ctrl: HWND) -> Option<(COLORREF, u8)> {
+    let card = (st.theme.surface, st.theme.card_alpha);
+
+    // Header table rows: a selected row is lifted, and its controls must match it.
+    if let Some(row) = st
+        .header_rows
+        .iter()
+        .find(|row| row.check_hwnd == ctrl || row.order_combo_hwnd == ctrl)
+    {
+        let selected =
+            row.header_id == st.layout_item_source_header_id(&st.selected_layout_id);
+        return Some(if selected {
+            (st.theme.surface_alt, SELECTED_ROW_ALPHA)
+        } else {
+            card
+        });
+    }
+
+    // Lighting panel and Position inspector are frosted in both themes.
+    let on_panel = [
+        st.save_custom_btn,
+        st.bright_slider,
+        st.light_music_gain_slider,
+        st.power_btn,
+        st.pos_kind_combo,
+        st.pos_rotate_btn,
+        st.pos_flip_btn,
+        st.pos_fans_combo,
+        st.pos_hub_hdr_combo,
+        st.pos_remove_fan_btn,
+        st.pos_w_dec_btn,
+        st.pos_w_inc_btn,
+        st.pos_h_dec_btn,
+        st.pos_h_inc_btn,
+    ]
+    .contains(&ctrl);
+    if on_panel {
+        return Some(card);
+    }
+
+    // Settings cards are only panels in dark; light Settings sits on the open backdrop.
+    let on_settings_card = [
+        st.mode_combo,
+        st.theme_combo,
+        st.set_two_color_chk,
+        st.set_mode_add_btn,
+        st.set_mode_reset_btn,
+        st.set_music_gain_slider,
+        st.set_bg_chk,
+        st.set_startup_chk,
+        st.set_gpu_chk,
+        st.set_rescan_btn,
+        st.set_install_btn,
+    ]
+    .contains(&ctrl);
+    if on_settings_card && st.theme.dark {
+        return Some(card);
+    }
+    None
 }
 
+fn control_on_card(st: &AppState, ctrl: HWND) -> bool {
+    control_plate(st, ctrl).is_some()
+}
 fn is_trackbar_ctrl(st: &AppState, ctrl: HWND) -> bool {
     ctrl == st.bright_slider
         || ctrl == st.light_music_gain_slider
@@ -7549,25 +7837,8 @@ unsafe fn paint_control_backdrop(
         FillRect(hdc, rc, br);
         return;
     }
-    if control_on_card(st, ctrl) {
-        let is_selected_hdr_chk = st
-            .header_rows
-            .iter()
-            .any(|row| row.check_hwnd == ctrl && row.header_id == st.selected_layout_id);
-        if st.theme.dark || is_selected_hdr_chk {
-            let fill = if is_selected_hdr_chk {
-                st.theme.accent_soft
-            } else {
-                st.theme.surface
-            };
-            let alpha = if is_selected_hdr_chk {
-                220
-            } else {
-                st.theme.card_alpha
-            };
-            alpha_fill_rect(hdc, rc, fill, alpha);
-        }
-        // Light Settings: leave backdrop only — no white plate behind controls
+    if let Some((fill, alpha)) = control_plate(st, ctrl) {
+        alpha_fill_rect(hdc, rc, fill, alpha);
     }
 }
 
@@ -7673,10 +7944,15 @@ unsafe fn paint_premium_combo_closed(hwnd: HWND, hdc: HDC) {
     let disabled = IsWindowEnabled(hwnd) == 0;
     let focused = GetFocus() == hwnd;
 
-    // Quiet plate under the control — no light system frame, no loud focus ring.
-    let erase = CreateSolidBrush(st.theme.surface);
-    FillRect(hdc, &rc, erase);
-    DeleteObject(erase as _);
+    // Paint off-screen, then blit once, so the field never flashes while it repaints.
+    let screen_dc = hdc;
+    let hdc = CreateCompatibleDC(screen_dc);
+    let mem_bmp = CreateCompatibleBitmap(screen_dc, rc.right, rc.bottom);
+    let old_bmp = SelectObject(hdc, mem_bmp as _);
+
+    // Whatever is behind the field (backdrop, card, selected row) shows around its rounded
+    // corners, so no corner pixel reads as a box in either theme.
+    paint_control_backdrop(st, GetParent(hwnd), hwnd, hdc, &rc);
 
     let fill = if disabled {
         st.theme.surface
@@ -7702,12 +7978,12 @@ unsafe fn paint_premium_combo_closed(hwnd: HWND, hdc: HDC) {
             );
             if got > 0 {
                 let text = String::from_utf16_lossy(&buf[..(got as usize)]);
-                // Optical vertical center + room for the chevron.
+                // Full-height rect: the text centres on the same axis as the row's label.
                 let txt_rc = RECT {
-                    left: rc.left + st.s(space::SM + 2),
-                    top: rc.top + st.s(1),
+                    left: rc.left + st.s(FIELD_TEXT_INSET),
+                    top: rc.top,
                     right: (rc.right - st.s(26)).max(rc.left + st.s(space::MD)),
-                    bottom: rc.bottom - st.s(1),
+                    bottom: rc.bottom,
                 };
                 draw_text(
                     hdc,
@@ -7733,9 +8009,15 @@ unsafe fn paint_premium_combo_closed(hwnd: HWND, hdc: HDC) {
     let old_pen = SelectObject(hdc, pen as _);
     MoveToEx(hdc, cx - arm, cy - arm / 2, null_mut());
     LineTo(hdc, cx, cy + arm / 2);
-    LineTo(hdc, cx + arm, cy - arm / 2);
+    // LineTo excludes its end point; run one pixel past so both arms are the same length.
+    LineTo(hdc, cx + arm + 1, cy - arm / 2 - 1);
     SelectObject(hdc, old_pen);
     DeleteObject(pen as _);
+
+    BitBlt(screen_dc, 0, 0, rc.right, rc.bottom, hdc, 0, 0, SRCCOPY);
+    SelectObject(hdc, old_bmp);
+    DeleteObject(mem_bmp as _);
+    DeleteDC(hdc);
 }
 
 unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
@@ -7797,9 +8079,9 @@ unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
         st.theme.text
     };
     let txt_rc = RECT {
-        left: rc.left + st.s(space::SM),
+        left: rc.left + st.s(FIELD_TEXT_INSET),
         top: rc.top,
-        right: (rc.right - st.s(space::SM)).max(rc.left + st.s(space::MD)),
+        right: (rc.right - st.s(FIELD_TEXT_INSET)).max(rc.left + st.s(space::MD)),
         bottom: rc.bottom,
     };
     draw_text(
@@ -7871,7 +8153,7 @@ unsafe fn handle_custom_draw(
             0,
             &mut thumb_native as *mut RECT as LPARAM,
         );
-        let pad_x = st.s(10);
+        let pad_x = st.s(TRACK_INSET);
         let track_l = pad_x;
         let track_r = (cw - pad_x).max(track_l + 4);
         let mid_y = ch / 2;
@@ -8139,10 +8421,6 @@ unsafe fn pick_native_color(hwnd: HWND, initial: Rgb, cfg: &AppConfig) -> Option
     } else {
         None
     }
-}
-
-fn is_header_checkbox(st: &AppState, ctrl: HWND) -> bool {
-    st.header_rows.iter().any(|r| r.check_hwnd == ctrl)
 }
 
 unsafe fn draw_clipped_picker_dot(hdc: HDC, cx: i32, cy: i32, r: i32, fill: Rgb) {
@@ -8702,69 +8980,91 @@ unsafe fn draw_pc_case_backdrop(hdc: HDC, cr: &RECT, theme: &Theme, dpi: u32) {
     DeleteObject(tiny_font as _);
 }
 
-unsafe fn draw_card(
-    hdc: HDC,
-    rect: &RECT,
-    title: &str,
-    font_bold: HFONT,
-    theme: &Theme,
-    radius: i32,
-) {
-    let inset_x = (radius + radius / 2).max(12);
-    let inset_y = (radius / 2 + 4).max(8);
-    let title_h = (radius * 2 + 10).max(28);
-
-    if theme.dark {
-        // Dark: quiet frosted section panel
-        draw_frosted_box(
-            hdc,
-            rect,
-            radius,
-            theme.surface,
-            theme.card_alpha,
-            theme.hairline,
-        );
-    } else {
-        // Light: NO stacked white cards — editorial section on the live backdrop
-        // Top hairline only, so Settings doesn't read as a Windows form stack.
-        let top_rule = RECT {
-            left: rect.left,
-            top: rect.top,
-            right: rect.right,
-            bottom: rect.top + 1,
-        };
-        let rule_br = CreateSolidBrush(theme.hairline);
-        FillRect(hdc, &top_rule, rule_br);
-        DeleteObject(rule_br as _);
-    }
-
-    let title_rc = RECT {
-        left: rect.left + inset_x,
-        top: rect.top + inset_y,
-        right: rect.right - inset_x,
-        bottom: rect.top + title_h,
-    };
-    draw_text(
-        hdc,
-        font_bold,
-        theme.text,
-        title,
-        &title_rc,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-    // Thin rule under section title
-    let rule_y = title_rc.bottom + 2;
-    let rule = RECT {
-        left: rect.left + inset_x,
-        top: rule_y,
-        right: rect.right - inset_x,
-        bottom: rule_y + 1,
-    };
-    let under_br = CreateSolidBrush(theme.hairline);
-    FillRect(hdc, &rule, under_br);
-    DeleteObject(under_br as _);
+/// Line height of a font in px (ascent + descent), the unit `DT_VCENTER` centres on.
+unsafe fn font_cell_height(font: HFONT) -> i32 {
+    let hdc = CreateCompatibleDC(null_mut());
+    let old = SelectObject(hdc, font as _);
+    let mut tm: TEXTMETRICW = zeroed();
+    GetTextMetricsW(hdc, &mut tm);
+    SelectObject(hdc, old);
+    DeleteDC(hdc);
+    tm.tmHeight.max(1)
 }
 
+unsafe fn measure_text_width(font: HFONT, text: &str) -> i32 {
+    let hdc = CreateCompatibleDC(null_mut());
+    let old = SelectObject(hdc, font as _);
+    let w = to_wide(text);
+    let mut size = SIZE { cx: 0, cy: 0 };
+    GetTextExtentPoint32W(hdc, w.as_ptr(), (w.len() - 1) as i32, &mut size);
+    SelectObject(hdc, old);
+    DeleteDC(hdc);
+    size.cx
+}
+
+/// A child control's rect in its parent's client coordinates. For a dropdown this is the
+/// closed field, so labels derived from it line up with what is actually on screen.
+unsafe fn ctrl_client_rect(ctrl: HWND) -> RECT {
+    let mut wr: RECT = zeroed();
+    if ctrl.is_null() || GetWindowRect(ctrl, &mut wr) == 0 {
+        return zero_rect();
+    }
+    let parent = GetParent(ctrl);
+    let mut tl = POINT {
+        x: wr.left,
+        y: wr.top,
+    };
+    let mut br = POINT {
+        x: wr.right,
+        y: wr.bottom,
+    };
+    ScreenToClient(parent, &mut tl);
+    ScreenToClient(parent, &mut br);
+    RECT {
+        left: tl.x,
+        top: tl.y,
+        right: br.x,
+        bottom: br.y,
+    }
+}
+
+/// Position a borderless single-line EDIT inside its painted field frame. A single-line edit
+/// always draws its text at the top of its client area, so the control is made exactly one
+/// text line tall and centred; that puts its text on the same baseline as a `DT_VCENTER`
+/// label drawn across the field's height.
+unsafe fn place_field_edit(edit: HWND, field: &RECT, inset_x: i32, cell_h: i32) {
+    if edit.is_null() {
+        return;
+    }
+    let field_h = field.bottom - field.top;
+    let h = cell_h.min(field_h - 2).max(1);
+    MoveWindow(
+        edit,
+        field.left + inset_x,
+        field.top + (field_h - h) / 2,
+        (field.right - field.left - inset_x * 2).max(1),
+        h,
+        1,
+    );
+}
+
+/// Make a dropdown's closed field exactly `target_h` px tall. The control adds its own frame
+/// allowance to the item height, so measure what it produced and correct for the difference.
+unsafe fn set_combo_closed_height(combo: HWND, target_h: i32) {
+    let mut item_h = (target_h - 6).max(8);
+    for _ in 0..3 {
+        SendMessageW(combo, CB_SETITEMHEIGHT, usize::MAX, item_h as LPARAM);
+        let mut wr: RECT = zeroed();
+        if GetWindowRect(combo, &mut wr) == 0 {
+            return;
+        }
+        let actual = wr.bottom - wr.top;
+        if actual == target_h {
+            return;
+        }
+        item_h = (item_h + target_h - actual).max(8);
+    }
+}
 unsafe fn draw_frame(hdc: HDC, rect: &RECT, color: COLORREF) {
     let br = CreateSolidBrush(color);
     FrameRect(hdc, rect, br);
