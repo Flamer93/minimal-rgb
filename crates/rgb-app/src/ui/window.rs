@@ -3325,7 +3325,7 @@ impl AppState {
         let end_cx = pad as f32 + end_sz * 0.5;
         let end_cy = self.s(12) as f32 + end_sz * 0.5;
 
-        // Phase 1: understated spring logo entrance + hairline concentric rings
+        // Phase 1: understated spring logo entrance, with nothing drawn around the mark
         // Phase 2: wordmark + thin hairline rule + hardware subtitle
         // Phase 3: chrome dissolves while logo glides into the header slot
         let p1 = (elapsed / 0.44).clamp(0.0, 1.0);
@@ -3348,49 +3348,22 @@ impl AppState {
         let logo_cx = (center_x + (end_cx - center_x) * ease3).round() as i32;
         let logo_cy = (center_y + (end_cy - center_y) * ease3).round() as i32;
 
-        let ring_in = (elapsed / 0.28).clamp(0.0, 1.0);
-        let ring_out = (1.0 - p3 * 1.65).clamp(0.0, 1.0);
-        let ring_alpha = ring_in * ring_out;
+        // The mark is averaged down from the 256 px frame to the exact size of each step, in the
+        // theme's ink, on the bare backdrop.
+        aa::draw_logo(
+            hdc,
+            self.app_icon_master(),
+            logo_cx - logo_sz / 2,
+            logo_cy - logo_sz / 2,
+            logo_sz,
+            self.theme.text,
+        );
 
-        if ring_alpha > 0.01 {
-            let icx = center_x.round() as i32;
-            let icy = center_y.round() as i32;
-            let pen_w = self.s(1).max(1);
-            let pulse_t = (elapsed / 0.90).clamp(0.0, 1.0);
-            let pulse_ease = 1.0 - (1.0 - pulse_t).powi(3);
-            let pulse_fade = ((1.0 - pulse_t) * ring_out).clamp(0.0, 1.0);
-            let pulse_r = (self.s(70) as f32 + pulse_ease * self.s(64) as f32).round() as i32;
-            let ring_r = |scale_mul: f32| (base_logo_sz * 0.5 * scale_mul * spring.min(1.02)).round() as i32;
-
-            // All three circles share one surface: read back once, written back once.
-            let reach = ring_r(1.22).max(pulse_r) + pen_w + 2;
-            if let Some(mut s) = aa::Surface::open(hdc, icx - reach, icy - reach, icx + reach, icy + reach) {
-                let (fx, fy) = (icx as f32, icy as f32);
-                // Two quiet concentric hairline rings (no glow fills, no rainbow orbit)
-                for (scale_mul, strength) in [(1.22_f32, 0.42_f32), (1.08_f32, 0.62_f32)] {
-                    let gcol = blend_colorref(
-                        self.theme.bg,
-                        self.theme.border_strong,
-                        ring_alpha * strength,
-                    );
-                    s.ring(fx, fy, ring_r(scale_mul) as f32 - 0.5, pen_w as f32, gcol);
-                }
-                // Single expanding hairline pulse — understated motion only
-                if pulse_fade > 0.02 {
-                    let pcol = blend_colorref(self.theme.bg, self.theme.muted, pulse_fade * 0.55);
-                    s.ring(fx, fy, pulse_r as f32 - 0.5, pen_w as f32, pcol);
-                }
-                s.close();
-            }
-        }
-
-        // The mark is averaged down from the 256 px frame to the exact size of each step.
-        aa::draw_icon(hdc, self.app_icon_master(), logo_cx - logo_sz / 2, logo_cy - logo_sz / 2, logo_sz);
-
-        // Wordmark + hairline rule + hardware subtitle
+        // Wordmark + hairline rule + hardware subtitle, gone before the mark settles in the header
+        let chrome_out = (1.0 - p3 * 1.65).clamp(0.0, 1.0);
         let t_txt = ((elapsed - 0.22) / 0.32).clamp(0.0, 1.0);
         let ease_txt = 1.0 - (1.0 - t_txt).powi(3);
-        let txt_alpha = ease_txt * ring_out;
+        let txt_alpha = ease_txt * chrome_out;
         if txt_alpha > 0.01 {
             let lift = ((1.0 - ease_txt) * self.s(14) as f32).round() as i32;
             let title_top = center_y.round() as i32 + self.s(100) + lift;
@@ -3464,7 +3437,7 @@ impl AppState {
         let pad = self.s(BASE_PAD);
 
         let icon_sz = self.s(40);
-        aa::draw_icon(hdc, self.app_icon_master(), pad, self.s(14), icon_sz);
+        aa::draw_logo(hdc, self.app_icon_master(), pad, self.s(14), icon_sz, self.theme.text);
         // The brand block stops short of the tab words on the same row.
         let brand_r = (self.tab_rects[0].left - self.s(space::LG)).min(width - pad);
         let title_rc = RECT {
