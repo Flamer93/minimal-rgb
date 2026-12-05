@@ -160,18 +160,13 @@ struct IconCache {
     source: Option<(Vec<u32>, i32, i32)>,
 }
 
-/// The logo is a photo of a light metal fan with swooshes orbiting it, stored once as the
-/// largest frame of the app icon with its black background made transparent. These radii mark
-/// the fan alone, as shares of the picture's side measured from its centre (the hub): all of it
-/// is kept inside the first and nothing beyond the second, which sits in the gap between the
-/// blade tips and the nearest swoosh. The third is how far the cut-out frame reaches.
-/// `scripts/gen_logo_icon.ps1` cuts the small frames of the icon file with the same figures.
-const FAN_INNER: f32 = 66.0 / 256.0;
-const FAN_OUTER: f32 = 69.5 / 256.0;
-const FAN_CROP: f32 = 70.0 / 256.0;
-/// Icons up to this many pixels show the fan alone: the swooshes are a pixel wide or less in
-/// the 256 px picture and average away to a haze below this.
-const FAN_ONLY_UP_TO: i32 = 64;
+/// The logo is a photo of a light metal fan with swooshes orbiting it. The app icon is that
+/// photo as a square on its own black background, which is what Windows shows in the title bar,
+/// taskbar and tray. Inside the window the logo is drawn from the largest frame without the
+/// black: this is the square of that frame which holds the picture with nothing to spare, as
+/// left, top and side in 256ths of the frame. `scripts/gen_logo_icon.ps1` places the picture
+/// there.
+const PICTURE_IN_FRAME: (i32, i32, i32) = (13, 6, 238);
 
 thread_local! {
     static SCRATCH: RefCell<Option<Dib>> = const { RefCell::new(None) };
@@ -1139,30 +1134,23 @@ pub fn resample(src: &[u32], sw: i32, sh: i32, dw: i32, dh: i32) -> Vec<u32> {
 }
 
 /// How bright the logo is at each pixel, from the premultiplied pixels of its icon frame. The
-/// frame is the photo with black made transparent, so a pixel's premultiplied grey is what the
-/// photo showed there. The value fills all four channels, which lets `resample` average it.
+/// frame is the photo on black, so a pixel's grey is what the photo showed there and the black
+/// around the picture counts for nothing. The value fills all four channels, which lets
+/// `resample` average it.
 fn logo_brightness(px: &[u32]) -> Vec<u32> {
     px.iter().map(|&p| ((p >> 8) & 0xFF) * 0x0101_0101).collect()
 }
 
-/// The fan in the middle of the logo on its own, with the swooshes around it faded out. Takes
-/// and returns premultiplied pixels; the result is a smaller square of the side returned.
-fn fan_only(src: &[u32], sw: i32, sh: i32) -> (Vec<u32>, i32) {
+/// The part of the icon frame that holds the picture, without the margin of the icon's square.
+/// Returns the pixels and the side of the smaller square.
+fn picture_only(src: &[u32], sw: i32, sh: i32) -> (Vec<u32>, i32) {
     let full = sw.min(sh);
-    let (inner, outer) = (FAN_INNER * full as f32, FAN_OUTER * full as f32);
-    let side = (((FAN_CROP * full as f32).ceil() as i32) * 2).clamp(1, full);
-    let (x0, y0) = ((sw - side) / 2, (sh - side) / 2);
-    let (cx, cy) = (sw as f32 / 2.0, sh as f32 / 2.0);
+    let part = |n: i32| (n * full + 128) / 256;
+    let (x0, y0, side) = (part(PICTURE_IN_FRAME.0), part(PICTURE_IN_FRAME.1), part(PICTURE_IN_FRAME.2).max(1));
     let mut out = Vec::with_capacity((side * side) as usize);
     for y in y0..y0 + side {
-        for x in x0..x0 + side {
-            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-            let t = (((dx * dx + dy * dy).sqrt() - inner) / (outer - inner)).clamp(0.0, 1.0);
-            let keep = 1.0 - t * t * (3.0 - 2.0 * t);
-            let p = src[(y * sw + x) as usize];
-            let ch = |shift: u32| (((p >> shift) & 0xFF) as f32 * keep + 0.5) as u32;
-            out.push((ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0));
-        }
+        let row = (y * sw + x0) as usize;
+        out.extend_from_slice(&src[row..row + side as usize]);
     }
     (out, side)
 }
@@ -1189,10 +1177,11 @@ fn inked(brightness: &[u32], ink: COLORREF, lift: f32) -> Vec<u32> {
 }
 
 /// Draw the logo at `size` pixels in one colour. `master` is the largest frame of the app icon;
-/// its brightness decides how much of `ink` each pixel gets, so the mark has no background of
-/// its own and reads on any surface: light ink on the dark theme reproduces the photo, dark ink
-/// on the light theme gives the same mark in the colour of the text. It is averaged down rather
-/// than decimated, and the scaled bitmap is kept until a different size or colour is asked for.
+/// the brightness of its picture decides how much of `ink` each pixel gets, so the mark has no
+/// background here and reads on any surface: light ink on the dark theme reproduces the photo,
+/// dark ink on the light theme gives the same mark in the colour of the text. It is averaged
+/// down rather than decimated, and the scaled bitmap is kept until a different size or colour
+/// is asked for.
 pub unsafe fn draw_logo(hdc: HDC, master: HICON, x: i32, y: i32, size: i32, ink: COLORREF) {
     if master.is_null() || size <= 0 {
         return;
@@ -1216,7 +1205,12 @@ pub unsafe fn draw_logo(hdc: HDC, master: HICON, x: i32, y: i32, size: i32, ink:
         if let Some(d) = old_dib {
             d.free();
         }
-        let source = kept.or_else(|| icon_pixels(master).map(|(px, w, h)| (logo_brightness(&px), w, h)));
+        let source = kept.or_else(|| {
+            icon_pixels(master).map(|(px, w, h)| {
+                let (picture, side) = picture_only(&logo_brightness(&px), w, h);
+                (picture, side, side)
+            })
+        });
         match source {
             Some((src, sw, sh)) => Dib::new(size, size).map(|mut dib| {
                 let scaled = resample(&src, sw, sh, size, size);
@@ -1248,20 +1242,14 @@ pub unsafe fn draw_logo(hdc: HDC, master: HICON, x: i32, y: i32, size: i32, ink:
 
 /// A new icon of exactly `size` pixels, averaged down from `master`. Windows otherwise picks the
 /// nearest frame in the file and stretches it, which is what blurs a 20 or 40 pixel icon on a
-/// 125% display. Small icons hold the fan alone, as the small frames of the icon file do. The
-/// caller owns the result and frees it with `DestroyIcon`.
+/// 125% display. Every size is the whole square of the master. The caller owns the result and
+/// frees it with `DestroyIcon`.
 pub unsafe fn make_icon(master: HICON, size: i32) -> HICON {
     if size <= 0 {
         return null_mut();
     }
     let Some((src, sw, sh)) = icon_pixels(master) else {
         return null_mut();
-    };
-    let (src, sw, sh) = if size <= FAN_ONLY_UP_TO && sw.min(sh) > FAN_ONLY_UP_TO {
-        let (fan, side) = fan_only(&src, sw, sh);
-        (fan, side, side)
-    } else {
-        (src, sw, sh)
     };
     let Some(mut dib) = Dib::new(size, size) else {
         return null_mut();
@@ -1346,23 +1334,18 @@ mod tests {
     }
 
     #[test]
-    fn fan_only_keeps_the_middle_and_fades_out_everything_past_the_blades() {
-        let src = vec![0xFFFF_FFFFu32; 256 * 256];
-        let (fan, side) = fan_only(&src, 256, 256);
-        assert_eq!(side, 140);
-        assert_eq!(fan.len(), 140 * 140);
-        let at = |x: i32, y: i32| fan[(y * side + x) as usize];
-        // The hub and a point 64 px out are untouched.
-        assert_eq!(at(70, 70), 0xFFFF_FFFF);
-        assert_eq!(at(70, 5), 0xFFFF_FFFF);
-        // 67.5 px out is part way through the fade, with all four channels scaled alike.
-        let mid = at(2, 70);
-        assert!((100..200).contains(&(mid >> 24)), "{mid:08X}");
-        assert_eq!(mid, (mid >> 24) * 0x0101_0101);
-        // The edge of the frame and its corners are clear.
-        for (x, y) in [(0, 70), (139, 70), (70, 0), (70, 139), (0, 0), (139, 0), (0, 139), (139, 139)] {
-            assert_eq!(at(x, y), 0, "({x},{y})");
-        }
+    fn picture_only_cuts_the_margin_of_the_icon_square_away() {
+        // Each pixel holds its own column and row, to see which ones come back.
+        let src: Vec<u32> = (0..256 * 256).map(|i| ((i / 256) << 8 | (i % 256)) as u32).collect();
+        let (picture, side) = picture_only(&src, 256, 256);
+        assert_eq!(side, 238);
+        assert_eq!(picture.len(), 238 * 238);
+        assert_eq!(picture[0], (6 << 8) | 13);
+        assert_eq!(picture[237], (6 << 8) | 250);
+        assert_eq!(picture[237 * 238 + 237], (243 << 8) | 250);
+        // A frame of another size is cut in the same proportion.
+        let (half, side) = picture_only(&vec![7u32; 128 * 128], 128, 128);
+        assert_eq!((half.len(), side), (119 * 119, 119));
     }
 
     #[test]
@@ -1404,52 +1387,57 @@ mod tests {
         icon
     }
 
-    /// Strongest opacity along the outermost ring of pixels.
-    fn edge_alpha(px: &[u32], size: usize) -> u32 {
-        (0..size)
-            .flat_map(|i| [i, (size - 1) * size + i, i * size, i * size + size - 1])
-            .map(|i| px[i] >> 24)
-            .max()
-            .unwrap_or(0)
+    /// The four corner pixels and the middle of each side of a square image.
+    fn corners_and_sides(n: usize) -> ([usize; 4], [usize; 4]) {
+        let (last, mid) = (n - 1, n / 2);
+        ([0, last, last * n, last * n + last], [mid, last * n + mid, mid * n, mid * n + last])
     }
 
     #[test]
-    fn embedded_logo_is_the_generated_picture_with_nothing_behind_it() {
+    fn embedded_icon_is_the_generated_square_with_the_picture_on_black() {
         use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
         unsafe {
             let master = embedded_master();
             let (px, w, h) = icon_pixels(master).expect("icon pixels");
             DestroyIcon(master);
             assert_eq!((w, h), (256, 256));
-            // No square, tile or border: the rim of the frame is empty and most of it is clear.
-            assert_eq!(edge_alpha(&px, 256), 0);
-            let clear = px.iter().filter(|&&p| p >> 24 == 0).count();
-            assert!(clear > 256 * 256 / 2, "only {clear} clear pixels");
-            // The hub in the middle is solid metal.
-            let hub = px[128 * 256 + 128];
-            assert_eq!(hub >> 24, 255);
-            assert!(hub & 0xFF > 60, "{hub:08X}");
+            // A solid black square with rounded corners and no border: the sides are opaque
+            // black, the very corners are cut away, and nearly all of the frame is opaque.
+            let (corners, sides) = corners_and_sides(256);
+            for i in sides {
+                assert_eq!(px[i], 0xFF00_0000, "side pixel {i}");
+            }
+            for i in corners {
+                assert_eq!(px[i] >> 24, 0, "corner pixel {i}");
+            }
+            let opaque = px.iter().filter(|&&p| p >> 24 == 255).count();
+            assert!(opaque > 256 * 256 * 95 / 100, "only {opaque} opaque pixels");
+            // The hub of the fan is bright metal.
+            let hub = px[125 * 256 + 132];
+            assert!(hub >> 24 == 255 && hub & 0xFF > 60, "{hub:08X}");
 
             // The brightness the app draws from must be what `scripts/gen_logo_icon.ps1` wrote;
-            // it prints these three figures. The soft-edge total would roughly halve if Windows
-            // handed the frame back with its alpha already multiplied in.
+            // it prints these two figures.
             let brightness = logo_brightness(&px);
             let total: u64 = brightness.iter().map(|&v| (v & 0xFF) as u64).sum();
             let lit = brightness.iter().filter(|&&v| v != 0).count() as u64;
-            let soft: u64 = px
-                .iter()
-                .zip(&brightness)
-                .filter(|(&p, _)| p >> 24 > 0 && p >> 24 < 255)
-                .map(|(_, &v)| (v & 0xFF) as u64)
-                .sum();
-            for (name, got, want) in [("total", total, 1_920_262u64), ("lit", lit, 19_967), ("soft", soft, 377_087)] {
+            for (name, got, want) in [("total", total, 1_659_651u64), ("lit", lit, 17_344)] {
                 assert!(got.abs_diff(want) * 100 <= want, "{name}: {got}, generator wrote {want}");
             }
+
+            // Inside the window only the picture is used, and all of it: nothing bright is
+            // left behind in the margin, and nothing touches the rim of what is kept.
+            let (picture, side) = picture_only(&brightness, 256, 256);
+            let kept: u64 = picture.iter().map(|&v| (v & 0xFF) as u64).sum();
+            assert_eq!(kept, total);
+            let n = side as usize;
+            let rim = (0..n).flat_map(|i| [i, (n - 1) * n + i, i * n, i * n + n - 1]).map(|i| picture[i] & 0xFF).max();
+            assert_eq!(rim, Some(0));
         }
     }
 
     #[test]
-    fn small_icons_hold_the_fan_alone_and_large_ones_the_whole_picture() {
+    fn icons_of_every_size_are_the_whole_square_picture() {
         use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
         unsafe {
             let master = embedded_master();
@@ -1460,19 +1448,25 @@ mod tests {
                 DestroyIcon(icon);
                 assert_eq!((w, h), (size, size));
                 let n = size as usize;
-                // Never a tile: the corners are clear and the hub is solid at every size.
-                for corner in [0, n - 1, (n - 1) * n, n * n - 1] {
-                    assert_eq!(px[corner] >> 24, 0, "{size} px corner");
+                // A black square to its edges, with only the corners rounded off.
+                let (corners, sides) = corners_and_sides(n);
+                for i in sides {
+                    assert_eq!(px[i], 0xFF00_0000, "{size} px side");
                 }
-                assert_eq!(px[n / 2 * n + n / 2] >> 24, 255, "{size} px hub");
-                if size <= FAN_ONLY_UP_TO {
-                    // The fan fills the frame: its solid part spans nearly the full width.
-                    let solid = (0..n).filter(|&x| (0..n).any(|y| px[y * n + x] >> 24 >= 128)).count();
-                    assert!(solid * 10 >= n * 8, "{size} px fan is only {solid} px wide");
-                } else {
-                    // The whole picture keeps its clear rim.
-                    assert!(edge_alpha(&px, n) < 16, "{size} px picture touches the frame");
+                for i in corners {
+                    assert!(px[i] >> 24 < 160, "{size} px corner is not rounded: {:08X}", px[i]);
                 }
+                // The fan is in it, with its hub where the picture puts it.
+                let hub = px[(125 * n / 256) * n + 132 * n / 256];
+                assert!(hub >> 24 == 255 && hub & 0xFF > 60, "{size} px hub {hub:08X}");
+                // And so are the swooshes: something is lit well outside the fan, both to its
+                // upper right and to its lower left.
+                let lit = |x0: usize, y0: usize| {
+                    let span = (n / 8).max(2);
+                    (0..span * span).any(|i| px[(y0 * n / 256 + i / span) * n + x0 * n / 256 + i % span] & 0xFF > 24)
+                };
+                assert!(lit(196, 48), "{size} px: no swoosh at the upper right");
+                assert!(lit(40, 150), "{size} px: no swoosh at the lower left");
             }
             DestroyIcon(master);
         }

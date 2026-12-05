@@ -2,10 +2,11 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gen_logo_icon.ps1
 #
-# The black background is removed by using each pixel's brightness as its opacity, so the art
-# keeps its own soft edges and there is no square behind it. Every frame is averaged straight
-# down from the 1024 px photo. Frames up to 64 px hold the fan alone, because the thin swooshes
-# around it do not survive at those sizes; the 128 and 256 px frames hold the whole picture.
+# Every frame is the whole picture as a square on the photo's own black background, with
+# gently rounded corners, averaged straight down from the 1024 px original. That is the icon
+# Windows shows in the title bar, taskbar, tray and on the EXE. The app draws its header and
+# splash logo from the 256 px frame, reading brightness as opacity, so the black never shows
+# inside the window.
 # The numbers in the "Geometry" block are mirrored in crates/rgb-app/src/ui/aa.rs.
 param(
     [string]$Source = (Join-Path $PSScriptRoot '..\crates\rgb-app\assets\logo-source.jpg'),
@@ -26,22 +27,24 @@ using System.Runtime.InteropServices;
 
 public static class LogoIcon {
     // ---- Geometry (source pixels of the 1024 px photo) ------------------------------------
-    // Centre of the fan hub, and half the side of the square that holds the whole picture.
-    const float HubX = 512f, HubY = 485f, Half = 428f;
-    // The fan alone, as shares of the square's side measured from the hub: fully kept inside
-    // FanInner, gone outside FanOuter (the gap between the blade tips and the nearest swoosh),
-    // in a frame that reaches FanCrop.
-    const float FanInner = 66f / 256f, FanOuter = 69.5f / 256f, FanCrop = 70f / 256f;
-    // Brightness at or below this is background.
+    // The square that holds the whole picture with nothing to spare: left, top, side. This is
+    // what the app shows in its header and splash.
+    const float PictureLeft = 84f, PictureTop = 57f, PictureSide = 856f;
+    // Where that square sits in a 256 px frame: left, top, side. Around it is the black margin
+    // that centres the art in the icon's square.
+    const float InFrameLeft = 13f, InFrameTop = 6f, InFrameSide = 238f;
+    // The square of the photo that every frame shows, which follows from the two above.
+    const float TileSide = PictureSide * 256f / InFrameSide;
+    const float TileLeft = PictureLeft - InFrameLeft * TileSide / 256f;
+    const float TileTop = PictureTop - InFrameTop * TileSide / 256f;
+    // Corner radius of the icon's square as a share of its side.
+    const float TileRadius = 0.125f;
+    // Brightness at or below this is the photo's background and becomes pure black.
     const float Black = 4f / 255f;
-    // A pixel is fully opaque once it is brighter than 1/Solid; darker ones fade out. Over black
-    // the result is the photo itself; over white the darker metal still shows.
-    const float Solid = 16f;
     // Two small glints float well away from the rest and would only read as specks: x, y, radius.
     static readonly float[][] Glints = { new float[] { 330f, 90f, 58f }, new float[] { 67f, 424f, 48f } };
     const float GlintFeather = 8f;
-    static readonly int[] FanSizes = { 16, 20, 24, 30, 32, 40, 48, 64 };
-    static readonly int[] FullSizes = { 128, 256 };
+    static readonly int[] Sizes = { 16, 20, 24, 30, 32, 40, 48, 64, 128, 256 };
 
     static float Smooth(float e0, float e1, float x) {
         float t = Math.Max(0f, Math.Min(1f, (x - e0) / (e1 - e0)));
@@ -70,14 +73,14 @@ public static class LogoIcon {
         }
     }
 
-    // Average the square of half-side `half` around the hub down to n x n.
-    static float[] Shrink(float[] src, int w, int h, float half, int n) {
+    // Average the square down to n x n.
+    static float[] Shrink(float[] src, int w, int h, int n) {
         var dst = new float[n * n];
-        double step = 2.0 * half / n;
+        double step = (double)TileSide / n;
         for (int y = 0; y < n; y++) {
-            double y0 = HubY - half + y * step, y1 = y0 + step;
+            double y0 = TileTop + y * step, y1 = y0 + step;
             for (int x = 0; x < n; x++) {
-                double x0 = HubX - half + x * step, x1 = x0 + step;
+                double x0 = TileLeft + x * step, x1 = x0 + step;
                 double sum = 0, area = 0;
                 for (int sy = (int)Math.Floor(y0); sy < Math.Ceiling(y1); sy++) {
                     double wy = Math.Min(y1, sy + 1) - Math.Max(y0, sy);
@@ -95,26 +98,18 @@ public static class LogoIcon {
         return dst;
     }
 
-    // One frame as straight-alpha RGBA: grey level and opacity per pixel.
-    static byte[] Frame(float[] lum, int w, int h, int n, bool fanOnly) {
-        var alpha = new float[lum.Length];
-        var light = new float[lum.Length];
-        float side = 2f * Half;
-        for (int i = 0; i < lum.Length; i++) {
-            float keep = 1f;
-            if (fanOnly) {
-                float dx = (i % w) + 0.5f - HubX, dy = (i / w) + 0.5f - HubY;
-                keep = 1f - Smooth(FanInner * side, FanOuter * side, (float)Math.Sqrt(dx * dx + dy * dy));
-            }
-            alpha[i] = Math.Min(1f, Solid * lum[i]) * keep;
-            light[i] = lum[i] * keep;
-        }
-        float half = fanOnly ? FanCrop * side : Half;
-        float[] a = Shrink(alpha, w, h, half, n), l = Shrink(light, w, h, half, n);
+    // One frame as straight-alpha RGBA: the photo's grey level, opaque except where the
+    // corners are rounded off.
+    static byte[] Frame(float[] lum, int w, int h, int n) {
+        float[] l = Shrink(lum, w, h, n);
+        float r = TileRadius * n, mid = n / 2f;
         var rgba = new byte[n * n * 4];
         for (int i = 0; i < n * n; i++) {
-            byte av = (byte)Math.Round(255f * Math.Min(1f, a[i]));
-            byte gv = av == 0 ? (byte)0 : (byte)Math.Round(255f * Math.Min(1f, l[i] / a[i]));
+            float qx = Math.Abs((i % n) + 0.5f - mid) - (mid - r), qy = Math.Abs((i / n) + 0.5f - mid) - (mid - r);
+            float ox = Math.Max(qx, 0f), oy = Math.Max(qy, 0f);
+            float d = (float)Math.Sqrt(ox * ox + oy * oy) + Math.Min(Math.Max(qx, qy), 0f) - r;
+            byte av = (byte)Math.Round(255f * Math.Max(0f, Math.Min(1f, 0.5f - d)));
+            byte gv = av == 0 ? (byte)0 : (byte)Math.Round(255f * Math.Min(1f, l[i]));
             rgba[i * 4] = gv; rgba[i * 4 + 1] = gv; rgba[i * 4 + 2] = gv; rgba[i * 4 + 3] = av;
         }
         return rgba;
@@ -189,24 +184,23 @@ public static class LogoIcon {
         int w, h;
         float[] lum = LoadBrightness(source, out w, out h);
         if (w != 1024 || h != 1024) throw new Exception("expected a 1024 x 1024 photo, got " + w + " x " + h);
-        var sizes = new List<int>(); sizes.AddRange(FanSizes); sizes.AddRange(FullSizes);
+        var sizes = new List<int>(Sizes);
         var pngs = new List<byte[]>();
         var log = new System.Text.StringBuilder();
         foreach (int n in sizes) {
-            bool fanOnly = Array.IndexOf(FanSizes, n) >= 0;
-            byte[] rgba = Frame(lum, w, h, n, fanOnly);
+            byte[] rgba = Frame(lum, w, h, n);
             byte[] png = Png(rgba, n);
             pngs.Add(png);
-            log.AppendFormat("{0,3} px  {1}  {2,6} bytes\r\n", n, fanOnly ? "fan  " : "whole", png.Length);
+            log.AppendFormat("{0,3} px  {1,6} bytes\r\n", n, png.Length);
             if (!String.IsNullOrEmpty(framesDir)) File.WriteAllBytes(Path.Combine(framesDir, "frame-" + n + ".png"), png);
             if (n == 256) {
                 // What the app reads back as the logo's brightness; a test checks these figures.
-                long total = 0, soft = 0; int lit = 0;
+                long total = 0; int lit = 0;
                 for (int i = 0; i < n * n; i++) {
                     int a = rgba[i * 4 + 3], v = (rgba[i * 4] * a + 127) / 255;
-                    total += v; if (v > 0) lit++; if (a > 0 && a < 255) soft += v;
+                    total += v; if (v > 0) lit++;
                 }
-                log.AppendFormat("256 px brightness: total {0}, lit pixels {1}, soft-edge total {2}\r\n", total, lit, soft);
+                log.AppendFormat("256 px brightness: total {0}, lit pixels {1}\r\n", total, lit);
             }
         }
         using (var fs = new FileStream(outPath, FileMode.Create, FileAccess.Write))
