@@ -1,6 +1,6 @@
 # Minimal RGB
 
-Ultra-lightweight native Windows motherboard & GPU RGB controller built in Rust + Win32 (~740 KB single `.exe`, ~3 MB RAM in the tray, zero kernel drivers, zero runtime dependencies).
+Ultra-lightweight native Windows motherboard & GPU RGB controller built in Rust + Win32 (single `.exe` under 1 MB, ~3 MB RAM in the tray, zero kernel drivers, zero runtime dependencies).
 
 ## Download & Run (Windows 10/11 64-bit)
 
