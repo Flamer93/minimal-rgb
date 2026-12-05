@@ -15,6 +15,8 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::UI::Controls::{GetComboBoxInfo, COMBOBOXINFO};
 
 const DWMWA_BORDER_COLOR: u32 = 34;
+const DWMWA_CAPTION_COLOR: u32 = 35;
+const DWMWA_TEXT_COLOR: u32 = 36;
 
 /// Concentric border-radius tokens (logical px before DPI scale).
 /// Rule: outer_radius = inner_radius + gap/padding between the nested edges.
@@ -316,6 +318,14 @@ pub fn apply_titlebar_theme(hwnd: HWND, dark: bool, accent: u32) {
         rgb(214, 214, 218)
     };
     let _ = accent; // retained in signature for call-site compatibility
+    // Without these the title bar takes the Windows accent colour (when "Show accent colour on
+    // title bars" is on) or the stock dark/light caption, and reads as a band across the top.
+    let caption = backdrop_top_edge_color(dark);
+    let caption_text = if dark {
+        Theme::dark().muted
+    } else {
+        Theme::light().muted
+    };
     unsafe {
         DwmSetWindowAttribute(
             hwnd,
@@ -329,7 +339,41 @@ pub fn apply_titlebar_theme(hwnd: HWND, dark: bool, accent: u32) {
             &border as *const u32 as *const c_void,
             size_of::<u32>() as u32,
         );
+        // Windows 11 only; older builds reject the attributes and keep the stock caption.
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &caption as *const u32 as *const c_void,
+            size_of::<u32>() as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            &caption_text as *const u32 as *const c_void,
+            size_of::<u32>() as u32,
+        );
     }
+}
+
+/// Flat colour that continues the backdrop's top row, so the system title bar sits on the same
+/// surface as the window instead of forming its own band. The backdrop shades left to right, so
+/// this is the middle of that row's range, which keeps the step at either end as small as a
+/// single colour allows. The outer tenths are skipped so contour lines and grid dots don't pull it.
+pub fn backdrop_top_edge_color(dark: bool) -> u32 {
+    const SAMPLES: usize = 512;
+    let mut px = vec![0u8; SAMPLES * 2 * 4];
+    render_minimal_backdrop_bgra(&mut px, SAMPLES as i32, 2, dark);
+    let mid = |channel: usize| {
+        let mut row: Vec<u8> = px[..SAMPLES * 4]
+            .chunks_exact(4)
+            .map(|c| c[channel])
+            .collect();
+        row.sort_unstable();
+        let lo = row[SAMPLES / 10] as u16;
+        let hi = row[SAMPLES - 1 - SAMPLES / 10] as u16;
+        ((lo + hi + 1) / 2) as u8
+    };
+    rgb(mid(2), mid(1), mid(0))
 }
 
 // ============================================================================
@@ -485,6 +529,23 @@ mod tests {
             let min = c[0].min(c[1]).min(c[2]);
             assert!(max - min <= 12, "light backdrop must stay near-neutral");
             assert_eq!(c[3], 255);
+        }
+    }
+
+    #[test]
+    fn title_bar_colour_stays_within_the_backdrop_top_row() {
+        for dark in [true, false] {
+            const W: usize = 1450;
+            let mut px = vec![0u8; W * 2 * 4];
+            render_minimal_backdrop_bgra(&mut px, W as i32, 2, dark);
+            let edge = backdrop_top_edge_color(dark);
+            let channels = [edge & 0xFF, (edge >> 8) & 0xFF, (edge >> 16) & 0xFF];
+            // BGRA buffer against an RGB colour: channel 0 of the colour is byte 2 of the pixel.
+            for (i, value) in channels.iter().enumerate() {
+                let row = px[..W * 4].chunks_exact(4).map(|c| c[2 - i] as u32);
+                let (min, max) = row.fold((255, 0), |(lo, hi), v| (lo.min(v), hi.max(v)));
+                assert!(*value >= min && *value <= max);
+            }
         }
     }
 
