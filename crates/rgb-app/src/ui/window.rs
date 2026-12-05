@@ -591,8 +591,8 @@ struct AppState {
 
     // Layout rects (physical px)
     tab_rects: [RECT; 3],
-    slot1_pill_rect: RECT,
-    slot2_pill_rect: RECT,
+    /// One pill per active mode colour on the Lighting tab (up to `MAX_MODE_COLORS`).
+    mode_slot_rects: [RECT; MAX_MODE_COLORS],
     wheel_rect: RECT,
     value_rect: RECT,
     preview_swatch_rect: RECT,
@@ -931,8 +931,7 @@ impl AppState {
             audio_level_pct: Arc::new(AtomicU8::new(0)),
             effect_engine: None,
             tab_rects: [zero_rect(); 3],
-            slot1_pill_rect: zero_rect(),
-            slot2_pill_rect: zero_rect(),
+            mode_slot_rects: [zero_rect(); MAX_MODE_COLORS],
             wheel_rect: zero_rect(),
             value_rect: zero_rect(),
             preview_swatch_rect: zero_rect(),
@@ -1483,32 +1482,39 @@ impl AppState {
         self.tray_installed = false;
     }
 
+    /// Index of the mode colour currently driven by the circular picker.
+    fn editing_slot(&self) -> usize {
+        let n = self.config.active_mode_colors().len().max(1);
+        (self.active_color_slot as usize).min(n - 1)
+    }
+
     fn editing_color(&self) -> Rgb {
-        let slot = if self.config.two_color_mode && self.active_color_slot == 1 {
-            1
-        } else {
-            0
-        };
-        self.config.active_slot_color(slot)
+        self.config.active_slot_color(self.editing_slot())
     }
 
     fn set_editing_color(&mut self, c: Rgb) {
-        let slot = if self.config.two_color_mode && self.active_color_slot == 1 {
-            1
-        } else {
-            0
-        };
-        self.config.set_active_slot_color(slot, c);
+        self.config.set_active_slot_color(self.editing_slot(), c);
     }
 
     fn select_color_slot(&mut self, hwnd: HWND, slot: u8) {
-        self.active_color_slot = if self.config.two_color_mode && slot == 1 {
-            1
-        } else {
-            0
-        };
+        let n = self.config.active_mode_colors().len().max(1);
+        self.active_color_slot = (slot as usize).min(n - 1) as u8;
         self.hsv = self.editing_color().to_hsv();
         self.sync_color_inputs(null_mut());
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    /// Jump to the Lighting tab so a mode colour is edited with the circular picker.
+    fn edit_mode_colour_on_lighting(&mut self, hwnd: HWND, slot: usize) {
+        let n = self.config.active_mode_colors().len().max(1);
+        self.active_color_slot = slot.min(n - 1) as u8;
+        self.hsv = self.editing_color().to_hsv();
+        self.sync_color_inputs(null_mut());
+        self.active_tab = ActiveTab::Lighting;
+        self.sync_tab_visibility();
+        self.layout_controls(hwnd);
         unsafe {
             InvalidateRect(hwnd, null(), 0);
         }
@@ -1517,12 +1523,17 @@ impl AppState {
     fn tray_tooltip_text(&self) -> String {
         if self.config.power_on {
             let c1 = self.config.active_slot_color(0);
-            if self.config.two_color_mode {
-                let c2 = self.config.active_slot_color(1);
+            let pal = self.config.active_mode_colors();
+            if pal.len() >= 2 {
+                let list = pal
+                    .iter()
+                    .take(MAX_MODE_COLORS)
+                    .map(|c| c.to_hex())
+                    .collect::<Vec<_>>()
+                    .join(" + ");
                 format!(
-                    "Minimal RGB — {} + {} ({}% · {})",
-                    c1.to_hex(),
-                    c2.to_hex(),
+                    "Minimal RGB — {} ({}% · {})",
+                    list,
                     self.config.brightness,
                     self.config.mode.display_name()
                 )
@@ -2274,26 +2285,31 @@ impl AppState {
         // Left column: the picker. Right column: color controls, then the device readout.
         let mut y = content_y;
 
-        if self.config.two_color_mode {
+        // One pill per colour in the active mode palette (2 to 5). A single-colour mode needs
+        // no selector: the wheel alone edits that colour.
+        let mode_pal = self.config.active_mode_colors();
+        let slot_count = mode_pal.len().clamp(0, MAX_MODE_COLORS);
+        if slot_count >= 2 {
             let pill_h = self.s(30);
             let pill_gap = self.s(10);
-            let pill_w = (left_w - pill_gap) / 2;
-            self.slot1_pill_rect = RECT {
-                left: left_x,
-                top: y,
-                right: left_x + pill_w,
-                bottom: y + pill_h,
-            };
-            self.slot2_pill_rect = RECT {
-                left: left_x + pill_w + pill_gap,
-                top: y,
-                right: left_r,
-                bottom: y + pill_h,
-            };
+            let n = slot_count as i32;
+            let pill_w = ((left_w - pill_gap * (n - 1)) / n).max(self.s(72));
+            for i in 0..MAX_MODE_COLORS {
+                if i < slot_count {
+                    let left = left_x + i as i32 * (pill_w + pill_gap);
+                    self.mode_slot_rects[i] = RECT {
+                        left,
+                        top: y,
+                        right: left + pill_w,
+                        bottom: y + pill_h,
+                    };
+                } else {
+                    self.mode_slot_rects[i] = zero_rect();
+                }
+            }
             y += pill_h + self.s(10);
         } else {
-            self.slot1_pill_rect = zero_rect();
-            self.slot2_pill_rect = zero_rect();
+            self.mode_slot_rects = [zero_rect(); MAX_MODE_COLORS];
         }
 
         let is_music_mode = self.config.mode == HardwareMode::MusicSync;
@@ -3515,15 +3531,16 @@ impl AppState {
     unsafe fn paint_lighting_tab(&mut self, hdc: HDC) {
         let active_col = self.editing_color();
 
-        // Optional 2-color slot selector bar when Use 2 Colors is enabled in Settings
-        if self.config.two_color_mode {
-            let c1 = self.config.active_slot_color(0);
-            let c2 = self.config.active_slot_color(1);
-            for (slot_idx, rect, label, col) in [
-                (0u8, &self.slot1_pill_rect, "Color 1", c1),
-                (1u8, &self.slot2_pill_rect, "Color 2", c2),
-            ] {
-                let selected = self.active_color_slot == slot_idx;
+        // Mode colour slots: every colour in the active palette, up to the 5-colour cap.
+        {
+            let mode_pal = self.config.active_mode_colors();
+            for (slot_idx, rect) in self.mode_slot_rects.iter().enumerate() {
+                if rect.right <= rect.left || slot_idx >= mode_pal.len() {
+                    continue;
+                }
+                let col = mode_pal[slot_idx];
+                let label = format!("Color {}", slot_idx + 1);
+                let selected = self.editing_slot() == slot_idx;
                 let fill = if selected {
                     self.theme.surface_alt
                 } else {
@@ -3574,7 +3591,7 @@ impl AppState {
                     } else {
                         self.theme.muted
                     },
-                    label,
+                    &label,
                     &txt_rc,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
@@ -5800,7 +5817,7 @@ impl AppState {
             )
         } else {
             format!(
-                "{}/{} colors · Click swatch to pick · Right-click to remove",
+                "{}/{} colors · Click a swatch (or Add) to edit on Lighting · Right-click to remove",
                 active_palette.len(),
                 MAX_MODE_COLORS
             )
@@ -6447,13 +6464,9 @@ unsafe extern "system" fn wnd_proc(
             }
 
             if st.active_tab == ActiveTab::Lighting {
-                if st.config.two_color_mode {
-                    if pt_in_rect(x, y, &st.slot1_pill_rect) {
-                        st.select_color_slot(hwnd, 0);
-                        return 0;
-                    }
-                    if pt_in_rect(x, y, &st.slot2_pill_rect) {
-                        st.select_color_slot(hwnd, 1);
+                for (i, rect) in st.mode_slot_rects.iter().enumerate() {
+                    if rect.right > rect.left && pt_in_rect(x, y, rect) {
+                        st.select_color_slot(hwnd, i as u8);
                         return 0;
                     }
                 }
@@ -6610,24 +6623,26 @@ unsafe extern "system" fn wnd_proc(
                 for i in 0..MAX_MODE_COLORS {
                     if pt_in_rect(x, y, &st.set_mode_swatch_rects[i]) {
                         let pal = st.config.active_mode_colors();
-                        let initial = pal.get(i).copied().unwrap_or_else(|| {
-                            PRESET_SWATCHES[i % PRESET_SWATCHES.len()].1
-                        });
-                        if let Some(picked) = pick_native_color(hwnd, initial, &st.config) {
-                            st.config.set_mode_color_at(st.config.mode, i, picked);
-                            if st.config.active_mode_colors().len() >= 2 && !st.config.two_color_mode
-                            {
-                                st.config.set_two_color_mode(true);
-                                SendMessageW(st.set_two_color_chk, BM_SETCHECK, 1, 0);
-                                st.layout_controls(hwnd);
+                        if i < pal.len() {
+                            // Edit this swatch with the same circular picker as Lighting.
+                            st.edit_mode_colour_on_lighting(hwnd, i);
+                        } else if i == pal.len() && pal.len() < MAX_MODE_COLORS {
+                            // The "+" slot: add a colour, then edit it on the wheel.
+                            let seed = PRESET_SWATCHES[pal.len() % PRESET_SWATCHES.len()].1;
+                            if st.config.add_mode_color(st.config.mode, seed) {
+                                if st.config.active_mode_colors().len() >= 2
+                                    && !st.config.two_color_mode
+                                {
+                                    st.config.set_two_color_mode(true);
+                                    SendMessageW(st.set_two_color_chk, BM_SETCHECK, 1, 0);
+                                }
+                                st.config.power_on = true;
+                                st.sync_power_button();
+                                st.save_config_silent();
+                                let new_slot = st.config.active_mode_colors().len().saturating_sub(1);
+                                st.edit_mode_colour_on_lighting(hwnd, new_slot);
+                                st.send_apply(hwnd, false);
                             }
-                            st.hsv = st.editing_color().to_hsv();
-                            st.sync_color_inputs(null_mut());
-                            st.config.power_on = true;
-                            st.sync_power_button();
-                            st.save_config_silent();
-                            InvalidateRect(hwnd, null(), 0);
-                            st.send_apply(hwnd, false);
                         }
                         return 0;
                     }
@@ -7815,21 +7830,20 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             let pal = st.config.active_mode_colors();
             if pal.len() < MAX_MODE_COLORS {
                 let seed = PRESET_SWATCHES[pal.len() % PRESET_SWATCHES.len()].1;
-                if let Some(picked) = pick_native_color(hwnd, seed, &st.config) {
-                    if st.config.add_mode_color(st.config.mode, picked) {
-                        if st.config.active_mode_colors().len() >= 2 && !st.config.two_color_mode {
-                            st.config.set_two_color_mode(true);
+                if st.config.add_mode_color(st.config.mode, seed) {
+                    if st.config.active_mode_colors().len() >= 2 && !st.config.two_color_mode {
+                        st.config.set_two_color_mode(true);
+                        unsafe {
                             SendMessageW(st.set_two_color_chk, BM_SETCHECK, 1, 0);
-                            st.layout_controls(hwnd);
                         }
-                        st.hsv = st.editing_color().to_hsv();
-                        st.sync_color_inputs(null_mut());
-                        st.config.power_on = true;
-                        st.sync_power_button();
-                        st.save_config_silent();
-                        InvalidateRect(hwnd, null(), 0);
-                        st.send_apply(hwnd, false);
                     }
+                    st.config.power_on = true;
+                    st.sync_power_button();
+                    st.save_config_silent();
+                    let new_slot = st.config.active_mode_colors().len().saturating_sub(1);
+                    // Open the circular picker on the new colour instead of the Windows dialog.
+                    st.edit_mode_colour_on_lighting(hwnd, new_slot);
+                    st.send_apply(hwnd, false);
                 }
             }
         }
@@ -9070,56 +9084,6 @@ impl Buffered {
         SelectObject(self.dc, self.old);
         DeleteObject(self.bmp as _);
         DeleteDC(self.dc);
-    }
-}
-
-#[repr(C)]
-struct ChooseColorWStruct {
-    l_struct_size: u32,
-    hwnd_owner: HWND,
-    h_instance: HWND,
-    rgb_result: u32,
-    lp_cust_colors: *mut u32,
-    flags: u32,
-    l_cust_data: usize,
-    lpfn_hook: *const core::ffi::c_void,
-    lp_template_name: *const u16,
-}
-
-#[link(name = "comdlg32")]
-extern "system" {
-    fn ChooseColorW(lpcc: *mut ChooseColorWStruct) -> i32;
-}
-
-const CC_RGBINIT: u32 = 0x0000_0001;
-const CC_FULLOPEN: u32 = 0x0000_0002;
-
-/// Open Windows' native color picker dialog pre-seeded with the user's preset & custom swatches.
-unsafe fn pick_native_color(hwnd: HWND, initial: Rgb, cfg: &AppConfig) -> Option<Rgb> {
-    let mut cust = [0x00FF_FFFFu32; 16];
-    for (i, &(_, c)) in PRESET_SWATCHES.iter().enumerate() {
-        cust[i] = c.to_colorref();
-    }
-    for (i, slot) in cfg.custom_colors.iter().enumerate() {
-        if let Some(c) = *slot {
-            cust[8 + i] = c.to_colorref();
-        }
-    }
-    let mut cc = ChooseColorWStruct {
-        l_struct_size: size_of::<ChooseColorWStruct>() as u32,
-        hwnd_owner: hwnd,
-        h_instance: null_mut(),
-        rgb_result: initial.to_colorref(),
-        lp_cust_colors: cust.as_mut_ptr(),
-        flags: CC_RGBINIT | CC_FULLOPEN,
-        l_cust_data: 0,
-        lpfn_hook: null(),
-        lp_template_name: null(),
-    };
-    if ChooseColorW(&mut cc) != 0 {
-        Some(Rgb::from_colorref(cc.rgb_result))
-    } else {
-        None
     }
 }
 

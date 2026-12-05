@@ -178,32 +178,24 @@ impl AppConfig {
         }
     }
 
-    /// Update `Color 1` (`slot == 0`) or `Color 2` (`slot == 1`) so both the primary/secondary
-    /// fields and any custom `mode_palettes` entry for the active mode stay strictly in sync.
+    /// Update the colour at `slot` in the active mode's palette (0-based, up to
+    /// `MAX_MODE_COLORS - 1`). Slots 0 and 1 also mirror onto `color` / `secondary_color`.
     pub fn set_active_slot_color(&mut self, slot: usize, color: Rgb) {
-        if slot == 1 {
-            self.secondary_color = color;
-        } else {
+        if slot == 0 {
             self.color = color;
+        } else if slot == 1 {
+            self.secondary_color = color;
         }
-        if self.has_custom_mode_colors(self.mode) {
-            let mut pal = self.colors_for_mode(self.mode);
-            if slot == 0 {
-                if pal.is_empty() {
-                    pal.push(color);
-                } else {
-                    pal[0] = color;
-                }
-            } else if slot == 1 {
-                if pal.is_empty() {
-                    pal.push(self.color);
-                }
-                if pal.len() == 1 {
-                    pal.push(color);
-                } else {
-                    pal[1] = color;
-                }
-            }
+
+        let mut pal = self.colors_for_mode(self.mode);
+        if slot >= pal.len() || slot >= MAX_MODE_COLORS {
+            return;
+        }
+        pal[slot] = color;
+
+        // Keep an explicit palette whenever one already exists, or when more than the simple
+        // primary/secondary pair is in play (slot 2+ or a 3+ colour list).
+        if self.has_custom_mode_colors(self.mode) || pal.len() > 2 || slot > 1 {
             self.set_mode_colors(self.mode, pal);
         }
     }
@@ -793,6 +785,27 @@ fn escape_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[test]
+    fn set_active_slot_color_updates_any_index_in_a_multi_colour_palette() {
+        let mut cfg = AppConfig::default();
+        cfg.mode = HardwareMode::Sweep;
+        cfg.set_mode_colors(
+            HardwareMode::Sweep,
+            vec![
+                Rgb::new(1, 0, 0),
+                Rgb::new(0, 1, 0),
+                Rgb::new(0, 0, 1),
+            ],
+        );
+        cfg.set_active_slot_color(2, Rgb::new(9, 8, 7));
+        assert_eq!(cfg.active_mode_colors()[2], Rgb::new(9, 8, 7));
+        assert_eq!(cfg.active_mode_colors()[0], Rgb::new(1, 0, 0));
+        cfg.set_active_slot_color(0, Rgb::new(3, 3, 3));
+        assert_eq!(cfg.color, Rgb::new(3, 3, 3));
+        assert_eq!(cfg.active_mode_colors()[0], Rgb::new(3, 3, 3));
+    }
 
     #[test]
     fn mode_palette_hard_caps_at_five_colors() {
