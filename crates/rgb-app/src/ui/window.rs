@@ -8707,8 +8707,12 @@ unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
     let is_edit = (dis.itemState & ODS_COMBOBOXEDIT) != 0;
     let disabled = (dis.itemState & ODS_DISABLED) != 0;
 
-    // Closed edit field is painted by combo_chrome_proc — skip system DRAWITEM chrome.
+    // The closed field is ours to paint. Windows does not only ask for it through WM_PAINT: when
+    // the selection or focus changes (CB_SETCURSEL included) it wipes the field's text area on
+    // the spot and sends this message to have it redrawn. Leaving it unanswered left the field
+    // blank until something else repainted it.
     if is_edit {
+        paint_premium_combo_closed(dis.hwndItem, hdc);
         return;
     }
 
