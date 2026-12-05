@@ -1,3 +1,4 @@
+pub mod aa;
 pub mod color_picker;
 pub mod font;
 pub mod theme;

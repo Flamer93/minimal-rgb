@@ -1,3 +1,4 @@
+use crate::ui::aa;
 use crate::ui::color_picker::PickerBitmaps;
 use crate::ui::font;
 use crate::ui::theme::{
@@ -32,18 +33,15 @@ use windows_sys::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
-    CreateEllipticRgn, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC,
-    DeleteObject, DrawTextW, Ellipse, EndPaint, ExtSelectClipRgn, FillRect,
-    FrameRect, GdiAlphaBlend, GetStockObject, GetTextExtentPoint32W, GetTextMetricsW,
-    GetWindowDC, IntersectClipRect, InvalidateRect, LineTo, MoveToEx,
-    RedrawWindow, ReleaseDC, RestoreDC, RoundRect, SaveDC, ScreenToClient, SelectObject, SetBkColor,
-    SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
-    FF_SWISS, FW_NORMAL, HBITMAP, HBRUSH, HDC, HFONT, HOLLOW_BRUSH,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
-    RGN_AND, SRCCOPY, TEXTMETRICW, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect, FrameRect,
+    GetTextExtentPoint32W, GetTextMetricsW, GetWindowDC, IntersectClipRect, InvalidateRect, LineTo,
+    MoveToEx, RedrawWindow, ReleaseDC, RestoreDC, SaveDC, ScreenToClient, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor, SetViewportOrgEx, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, FF_SWISS, FW_NORMAL, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, SRCCOPY, TEXTMETRICW,
+    TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
@@ -57,7 +55,7 @@ use windows_sys::Win32::UI::Controls::{
     TBM_SETRANGE, TBS_AUTOTICKS, TBS_HORZ, TRACKBAR_CLASSW,
 };
 use windows_sys::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -70,7 +68,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW, GetClientRect,
+    DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect,
     GetCursorPos, GetMessageW, GetParent, GetPropW, GetSystemMetrics, GetWindowLongPtrW,
     GetWindowRect, RemovePropW, SetPropW, WM_NCDESTROY,
     GetWindowTextW, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, LoadImageW, MoveWindow,
@@ -80,15 +78,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
     BS_TYPEMASK, CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
     CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
-    CBS_OWNERDRAWFIXED, CW_USEDEFAULT, DI_NORMAL, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
+    CBS_OWNERDRAWFIXED, CW_USEDEFAULT, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE,
     EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL,
     ES_NUMBER, GWLP_USERDATA, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE, HICON, HTCLIENT, ICON_BIG,
     ICON_SMALL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON,
-    LR_DEFAULTCOLOR, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON,
+    LR_DEFAULTCOLOR, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG, SM_CXICON, SM_CXSMICON, SM_CYICON,
+    SM_CYSMICON,
     SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SW_HIDE, SW_RESTORE, SW_SHOW, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE,
-    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_ENABLE,
+    WM_KILLFOCUS, WM_SETFOCUS,
     WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_HSCROLL, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_KEYDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCPAINT, WM_NOTIFY,
     WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON,
@@ -552,8 +552,13 @@ struct AppState {
     bg_wave_bmp: HBITMAP,
     bg_wave_size: (i32, i32),
     bg_wave_dark: bool,
+    /// Notification-area icon, sized for the system DPI.
     app_icon_small: HICON,
+    /// Title bar icon, sized for the window's DPI.
+    app_icon_win_small: HICON,
+    /// Taskbar and Alt+Tab icon, sized for the window's DPI.
     app_icon_large: HICON,
+    /// The 256 px frame every other size, the header logo and the splash are scaled from.
     app_icon_splash: HICON,
 
     config: AppConfig,
@@ -898,6 +903,7 @@ impl AppState {
             bg_wave_size: (0, 0),
             bg_wave_dark: theme.dark,
             app_icon_small: null_mut(),
+            app_icon_win_small: null_mut(),
             app_icon_large: null_mut(),
             app_icon_splash: null_mut(),
             config,
@@ -1330,26 +1336,9 @@ impl AppState {
         }
     }
 
+    /// Load the 256 px frame of the app icon and build every size the app shows from it.
     fn load_app_icons(&mut self, hinst: HINSTANCE) {
         unsafe {
-            let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
-            let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
-            self.app_icon_small = LoadImageW(
-                hinst,
-                APP_ICON_RES_ID as *const u16,
-                IMAGE_ICON,
-                sm_w,
-                sm_h,
-                LR_DEFAULTCOLOR,
-            ) as HICON;
-            self.app_icon_large = LoadImageW(
-                hinst,
-                APP_ICON_RES_ID as *const u16,
-                IMAGE_ICON,
-                self.s(40).max(40),
-                self.s(40).max(40),
-                LR_DEFAULTCOLOR,
-            ) as HICON;
             self.app_icon_splash = LoadImageW(
                 hinst,
                 APP_ICON_RES_ID as *const u16,
@@ -1358,6 +1347,63 @@ impl AppState {
                 256,
                 LR_DEFAULTCOLOR,
             ) as HICON;
+            // The notification area sizes its icons for the system DPI, whichever monitor the
+            // window is on, so this one is made once.
+            let tray = GetSystemMetrics(SM_CXSMICON).max(16);
+            self.app_icon_small = self.sized_app_icon(hinst, tray);
+            self.rebuild_window_icons(hinst);
+        }
+    }
+
+    /// The app icon at exactly `size` px, averaged down from the 256 px frame. Asking Windows
+    /// for a size the file does not hold makes it stretch the nearest frame, which is what
+    /// blurs the 20 and 40 px icons a 125% display wants.
+    unsafe fn sized_app_icon(&self, hinst: HINSTANCE, size: i32) -> HICON {
+        let made = aa::make_icon(self.app_icon_splash, size);
+        if !made.is_null() {
+            return made;
+        }
+        LoadImageW(
+            hinst,
+            APP_ICON_RES_ID as *const u16,
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        ) as HICON
+    }
+
+    /// (Re)build the title bar and taskbar icons for the window's current DPI.
+    unsafe fn rebuild_window_icons(&mut self, hinst: HINSTANCE) {
+        let small = GetSystemMetricsForDpi(SM_CXSMICON, self.dpi).max(16);
+        let large = GetSystemMetricsForDpi(SM_CXICON, self.dpi).max(32);
+        let (old_small, old_large) = (self.app_icon_win_small, self.app_icon_large);
+        self.app_icon_win_small = self.sized_app_icon(hinst, small);
+        self.app_icon_large = self.sized_app_icon(hinst, large);
+        if !old_small.is_null() {
+            DestroyIcon(old_small);
+        }
+        if !old_large.is_null() {
+            DestroyIcon(old_large);
+        }
+    }
+
+    /// Hand the window its icons. Called after creation and whenever the DPI changes.
+    unsafe fn apply_window_icons(&self, hwnd: HWND) {
+        if !self.app_icon_large.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, self.app_icon_large as LPARAM);
+        }
+        if !self.app_icon_win_small.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, self.app_icon_win_small as LPARAM);
+        }
+    }
+
+    /// The largest frame of the app icon, which the header logo and splash are scaled from.
+    fn app_icon_master(&self) -> HICON {
+        if !self.app_icon_splash.is_null() {
+            self.app_icon_splash
+        } else {
+            self.app_icon_large
         }
     }
 
@@ -3092,6 +3138,7 @@ impl AppState {
                         (EC_LEFTMARGIN | EC_RIGHTMARGIN) as WPARAM,
                         0,
                     );
+                    install_edit_text_smoothing(edit);
                 }
             }
         }
@@ -3230,24 +3277,13 @@ impl AppState {
 
                 if self.conflicts.has_any() {
                     if let Some(summary) = self.conflicts.summary_line() {
-                        let warn_br = CreateSolidBrush(self.theme.warning_bg);
-                        let warn_pen = CreatePen(PS_SOLID, 1, self.theme.border);
-                        let old_br = SelectObject(mem_dc, warn_br as _);
-                        let old_pen = SelectObject(mem_dc, warn_pen as _);
-                        RoundRect(
+                        draw_rounded_box(
                             mem_dc,
-                            self.conflict_rect.left,
-                            self.conflict_rect.top,
-                            self.conflict_rect.right,
-                            self.conflict_rect.bottom,
+                            &self.conflict_rect,
                             self.s(radii::MD),
-                            self.s(radii::MD),
+                            self.theme.warning_bg,
+                            self.theme.border,
                         );
-                        SelectObject(mem_dc, old_br);
-                        SelectObject(mem_dc, old_pen);
-                        DeleteObject(warn_br as _);
-                        DeleteObject(warn_pen as _);
-
                         let mut text_rc = self.conflict_rect;
                         text_rc.left += self.s(8);
                         text_rc.right -= self.s(8);
@@ -3319,61 +3355,37 @@ impl AppState {
         if ring_alpha > 0.01 {
             let icx = center_x.round() as i32;
             let icy = center_y.round() as i32;
-            let hollow = GetStockObject(HOLLOW_BRUSH);
-            let old_br = SelectObject(hdc, hollow);
-
-            // Two quiet concentric hairline rings (no glow fills, no rainbow orbit)
             let pen_w = self.s(1).max(1);
-            for (scale_mul, strength) in [(1.22_f32, 0.42_f32), (1.08_f32, 0.62_f32)] {
-                let gr = (base_logo_sz * 0.5 * scale_mul * spring.min(1.02)).round() as i32;
-                let gcol = blend_colorref(
-                    self.theme.bg,
-                    self.theme.border_strong,
-                    ring_alpha * strength,
-                );
-                let gpen = CreatePen(PS_SOLID, pen_w, gcol);
-                let op = SelectObject(hdc, gpen as _);
-                Ellipse(hdc, icx - gr, icy - gr, icx + gr, icy + gr);
-                SelectObject(hdc, op);
-                DeleteObject(gpen as _);
-            }
-
-            // Single expanding hairline pulse — understated motion only
             let pulse_t = (elapsed / 0.90).clamp(0.0, 1.0);
             let pulse_ease = 1.0 - (1.0 - pulse_t).powi(3);
             let pulse_fade = ((1.0 - pulse_t) * ring_out).clamp(0.0, 1.0);
-            if pulse_fade > 0.02 {
-                let pr = (self.s(70) as f32 + pulse_ease * self.s(64) as f32).round() as i32;
-                let pcol = blend_colorref(self.theme.bg, self.theme.muted, pulse_fade * 0.55);
-                let ppen = CreatePen(PS_SOLID, pen_w, pcol);
-                let op = SelectObject(hdc, ppen as _);
-                Ellipse(hdc, icx - pr, icy - pr, icx + pr, icy + pr);
-                SelectObject(hdc, op);
-                DeleteObject(ppen as _);
+            let pulse_r = (self.s(70) as f32 + pulse_ease * self.s(64) as f32).round() as i32;
+            let ring_r = |scale_mul: f32| (base_logo_sz * 0.5 * scale_mul * spring.min(1.02)).round() as i32;
+
+            // All three circles share one surface: read back once, written back once.
+            let reach = ring_r(1.22).max(pulse_r) + pen_w + 2;
+            if let Some(mut s) = aa::Surface::open(hdc, icx - reach, icy - reach, icx + reach, icy + reach) {
+                let (fx, fy) = (icx as f32, icy as f32);
+                // Two quiet concentric hairline rings (no glow fills, no rainbow orbit)
+                for (scale_mul, strength) in [(1.22_f32, 0.42_f32), (1.08_f32, 0.62_f32)] {
+                    let gcol = blend_colorref(
+                        self.theme.bg,
+                        self.theme.border_strong,
+                        ring_alpha * strength,
+                    );
+                    s.ring(fx, fy, ring_r(scale_mul) as f32 - 0.5, pen_w as f32, gcol);
+                }
+                // Single expanding hairline pulse — understated motion only
+                if pulse_fade > 0.02 {
+                    let pcol = blend_colorref(self.theme.bg, self.theme.muted, pulse_fade * 0.55);
+                    s.ring(fx, fy, pulse_r as f32 - 0.5, pen_w as f32, pcol);
+                }
+                s.close();
             }
-
-            SelectObject(hdc, old_br);
         }
 
-        // Crisp high-res Minimal RGB mark (256×256 source via DrawIconEx)
-        let icon_handle = if !self.app_icon_splash.is_null() {
-            self.app_icon_splash
-        } else {
-            self.app_icon_large
-        };
-        if !icon_handle.is_null() {
-            DrawIconEx(
-                hdc,
-                logo_cx - logo_sz / 2,
-                logo_cy - logo_sz / 2,
-                icon_handle,
-                logo_sz,
-                logo_sz,
-                0,
-                null_mut(),
-                DI_NORMAL,
-            );
-        }
+        // The mark is averaged down from the 256 px frame to the exact size of each step.
+        aa::draw_icon(hdc, self.app_icon_master(), logo_cx - logo_sz / 2, logo_cy - logo_sz / 2, logo_sz);
 
         // Wordmark + hairline rule + hardware subtitle
         let t_txt = ((elapsed - 0.22) / 0.32).clamp(0.0, 1.0);
@@ -3452,20 +3464,7 @@ impl AppState {
         let pad = self.s(BASE_PAD);
 
         let icon_sz = self.s(40);
-        if !self.app_icon_large.is_null() {
-            DrawIconEx(
-                hdc,
-                pad,
-                self.s(14),
-                self.app_icon_large,
-                icon_sz,
-                icon_sz,
-                0,
-                null_mut(),
-                DI_NORMAL,
-            );
-        }
-
+        aa::draw_icon(hdc, self.app_icon_master(), pad, self.s(14), icon_sz);
         // The brand block stops short of the tab words on the same row.
         let brand_r = (self.tab_rects[0].left - self.s(space::LG)).min(width - pad);
         let title_rc = RECT {
@@ -4219,33 +4218,15 @@ impl AppState {
             };
             let chip_radius = self.s(radii::SM);
             if is_lit {
-                let saved = SaveDC(hdc);
-                let rgn = CreateRoundRectRgn(
-                    chip.left,
-                    chip.top,
-                    chip.right + 1,
-                    chip.bottom + 1,
+                let bands: Vec<COLORREF> = dev.colors.iter().map(|&c| rgb_to_colorref(c)).collect();
+                aa::round_rect(
+                    hdc,
+                    &chip,
                     chip_radius,
-                    chip_radius,
+                    aa::Fill::Bands(&bands),
+                    Some((self.theme.border, 1)),
+                    0,
                 );
-                if !rgn.is_null() {
-                    ExtSelectClipRgn(hdc, rgn, RGN_AND);
-                    DeleteObject(rgn as _);
-                }
-                let n = dev.colors.len() as i32;
-                for (ci, &c) in dev.colors.iter().enumerate() {
-                    let seg = RECT {
-                        left: chip.left + chip_sz * ci as i32 / n,
-                        top: chip.top,
-                        right: chip.left + chip_sz * (ci as i32 + 1) / n,
-                        bottom: chip.bottom,
-                    };
-                    let br = CreateSolidBrush(rgb_to_colorref(c));
-                    FillRect(hdc, &seg, br);
-                    DeleteObject(br as _);
-                }
-                RestoreDC(hdc, saved);
-                draw_rounded_outline(hdc, &chip, chip_radius, self.theme.border);
             } else {
                 draw_rounded_outline(hdc, &chip, chip_radius, self.theme.border_strong);
             }
@@ -4749,15 +4730,7 @@ impl AppState {
                         let dx = cx + (ax * (r as f32)).round() as i32;
                         let dy = fcy + (ay * (r as f32)).round() as i32;
                         let dot_r = self.s(2).max(2);
-                        let dot_br = CreateSolidBrush(self.theme.accent);
-                        let dot_pen = CreatePen(PS_SOLID, 1, self.theme.accent);
-                        let op = SelectObject(hdc, dot_pen as _);
-                        let ob = SelectObject(hdc, dot_br as _);
-                        Ellipse(hdc, dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r);
-                        SelectObject(hdc, op);
-                        SelectObject(hdc, ob);
-                        DeleteObject(dot_br as _);
-                        DeleteObject(dot_pen as _);
+                        fill_dot(hdc, dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r, self.theme.accent);
                     } else if !vertical {
                         let slot_w = (body_w as f32) / (fans as f32);
                         let r = ((slot_w.min(body_h as f32) * 0.5) - self.s(2) as f32)
@@ -4785,21 +4758,7 @@ impl AppState {
                             body_l + self.s(3)
                         };
                         let dot_r = self.s(2).max(2);
-                        let dot_br = CreateSolidBrush(self.theme.accent);
-                        let dot_pen = CreatePen(PS_SOLID, 1, self.theme.accent);
-                        let op = SelectObject(hdc, dot_pen as _);
-                        let ob = SelectObject(hdc, dot_br as _);
-                        Ellipse(
-                            hdc,
-                            first_x - dot_r,
-                            body_t + self.s(2) - dot_r,
-                            first_x + dot_r,
-                            body_t + self.s(2) + dot_r,
-                        );
-                        SelectObject(hdc, op);
-                        SelectObject(hdc, ob);
-                        DeleteObject(dot_br as _);
-                        DeleteObject(dot_pen as _);
+                        fill_dot(hdc, first_x - dot_r, body_t + self.s(2) - dot_r, first_x + dot_r, body_t + self.s(2) + dot_r, self.theme.accent);
                     } else {
                         let slot_h = (body_h as f32) / (fans as f32);
                         let r = ((slot_h.min(body_w as f32) * 0.5) - self.s(2) as f32)
@@ -4826,21 +4785,7 @@ impl AppState {
                             body_t + self.s(3)
                         };
                         let dot_r = self.s(2).max(2);
-                        let dot_br = CreateSolidBrush(self.theme.accent);
-                        let dot_pen = CreatePen(PS_SOLID, 1, self.theme.accent);
-                        let op = SelectObject(hdc, dot_pen as _);
-                        let ob = SelectObject(hdc, dot_br as _);
-                        Ellipse(
-                            hdc,
-                            body_l + self.s(2) - dot_r,
-                            first_y - dot_r,
-                            body_l + self.s(2) + dot_r,
-                            first_y + dot_r,
-                        );
-                        SelectObject(hdc, op);
-                        SelectObject(hdc, ob);
-                        DeleteObject(dot_br as _);
-                        DeleteObject(dot_pen as _);
+                        fill_dot(hdc, body_l + self.s(2) - dot_r, first_y - dot_r, body_l + self.s(2) + dot_r, first_y + dot_r, self.theme.accent);
                     }
 
                     let fan_lbl = if fans > 1 {
@@ -4880,16 +4825,20 @@ impl AppState {
                         );
 
                         // Twin curved/angled coolant hoses exiting top-right of waterblock
-                        let hose_pen = CreatePen(PS_SOLID, self.s(2).max(1), self.theme.muted);
-                        let old_hp = SelectObject(hdc, hose_pen as _);
+                        let hose_w = self.s(2).max(1);
                         let h_off = (side / 5).max(self.s(2));
                         let h_out = self.s(6).min(((body_r - blk.right) + self.s(3)).max(self.s(3)));
-                        MoveToEx(hdc, blk.right - 1, fcy - h_off, null_mut());
-                        LineTo(hdc, blk.right + h_out, fcy - h_off - self.s(2));
-                        MoveToEx(hdc, blk.right - 1, fcy + h_off, null_mut());
-                        LineTo(hdc, blk.right + h_out, fcy + h_off - self.s(1));
-                        SelectObject(hdc, old_hp);
-                        DeleteObject(hose_pen as _);
+                        for (from_y, to_y) in [
+                            (fcy - h_off, fcy - h_off - self.s(2)),
+                            (fcy + h_off, fcy + h_off - self.s(1)),
+                        ] {
+                            aa::polyline(
+                                hdc,
+                                &[(blk.right - 1, from_y), (blk.right + h_out, to_y)],
+                                hose_w,
+                                self.theme.muted,
+                            );
+                        }
 
                         // 4 corner mounting bracket screws
                         let sc_r = self.s(1).max(1);
@@ -4914,37 +4863,26 @@ impl AppState {
                         // Glowing diamond waterblock frame + water droplet core
                         let col = sample_fan_color(0);
                         let dr = (side / 2 - self.s(4)).max(self.s(4));
-                        let dia_pen = CreatePen(PS_SOLID, self.s(2).max(1), col);
-                        let old_dp = SelectObject(hdc, dia_pen as _);
-                        MoveToEx(hdc, cx, fcy - dr, null_mut());
-                        LineTo(hdc, cx + dr, fcy);
-                        LineTo(hdc, cx, fcy + dr);
-                        LineTo(hdc, cx - dr, fcy);
-                        LineTo(hdc, cx, fcy - dr);
-                        SelectObject(hdc, old_dp);
-                        DeleteObject(dia_pen as _);
+                        aa::polyline(
+                            hdc,
+                            &[(cx, fcy - dr), (cx + dr, fcy), (cx, fcy + dr), (cx - dr, fcy), (cx, fcy - dr)],
+                            self.s(2).max(1),
+                            col,
+                        );
 
                         // Water droplet symbol inside diamond (teardrop apex + lower bowl)
                         let drop_r = (dr / 3).max(self.s(2));
-                        let drop_br = CreateSolidBrush(col);
-                        let drop_pen = CreatePen(PS_SOLID, 1, col);
-                        let op = SelectObject(hdc, drop_pen as _);
-                        let ob = SelectObject(hdc, drop_br as _);
-                        Ellipse(
+                        fill_dot(hdc, cx - drop_r, fcy - drop_r / 2, cx + drop_r, fcy + drop_r + drop_r / 2, col);
+                        aa::polyline(
                             hdc,
-                            cx - drop_r,
-                            fcy - drop_r / 2,
-                            cx + drop_r,
-                            fcy + drop_r + drop_r / 2,
+                            &[
+                                (cx - drop_r, fcy + drop_r / 3),
+                                (cx, fcy - drop_r - self.s(1)),
+                                (cx + drop_r, fcy + drop_r / 3),
+                            ],
+                            1,
+                            col,
                         );
-                        MoveToEx(hdc, cx, fcy - drop_r - self.s(1), null_mut());
-                        LineTo(hdc, cx - drop_r, fcy + drop_r / 3);
-                        MoveToEx(hdc, cx, fcy - drop_r - self.s(1), null_mut());
-                        LineTo(hdc, cx + drop_r, fcy + drop_r / 3);
-                        SelectObject(hdc, op);
-                        SelectObject(hdc, ob);
-                        DeleteObject(drop_br as _);
-                        DeleteObject(drop_pen as _);
                     } else {
                         // Multi-fan AIO Radiator: ribbed radiator core with end-tanks,
                         // cooling fin ticks, twin coolant hoses, and mounted bladed fans
@@ -5368,18 +5306,18 @@ impl AppState {
                             let gpu_fans = if total_w >= self.s(90) { 3 } else { 2 };
                             let fr = (fan_band_h / 2 - 1).min(total_w / (gpu_fans * 2 + 2)).max(self.s(3));
                             let fcy = bar_b + self.s(1) + fan_band_h / 2;
-                            let fpen = CreatePen(PS_SOLID, 1, self.theme.muted);
-                            let fbr = CreateSolidBrush(self.theme.surface);
-                            let op = SelectObject(hdc, fpen as _);
-                            let ob = SelectObject(hdc, fbr as _);
                             for i in 0..gpu_fans {
                                 let fx = bar_l + (total_w * (2 * i + 1)) / (2 * gpu_fans);
-                                Ellipse(hdc, fx - fr, fcy - fr, fx + fr, fcy + fr);
+                                aa::ellipse(
+                                    hdc,
+                                    fx - fr,
+                                    fcy - fr,
+                                    fx + fr,
+                                    fcy + fr,
+                                    Some(self.theme.surface),
+                                    Some((self.theme.muted, 1)),
+                                );
                             }
-                            SelectObject(hdc, op);
-                            SelectObject(hdc, ob);
-                            DeleteObject(fpen as _);
-                            DeleteObject(fbr as _);
                         }
 
                         let label_txt = if active {
@@ -5483,12 +5421,15 @@ impl AppState {
                 };
                 FillRect(hdc, &grip, gbr);
                 DeleteObject(gbr as _);
-                let tick_pen = CreatePen(PS_SOLID, 1, self.theme.bg);
-                let old_tp = SelectObject(hdc, tick_pen as _);
-                MoveToEx(hdc, grip.left + self.s(2), grip.bottom - self.s(2), null_mut());
-                LineTo(hdc, grip.right - self.s(1), grip.top + self.s(1));
-                SelectObject(hdc, old_tp);
-                DeleteObject(tick_pen as _);
+                aa::polyline(
+                    hdc,
+                    &[
+                        (grip.left + self.s(2), grip.bottom - self.s(2)),
+                        (grip.right - self.s(1) - 1, grip.top + self.s(1) + 1),
+                    ],
+                    1,
+                    self.theme.bg,
+                );
             }
         }
 
@@ -5522,15 +5463,7 @@ impl AppState {
         let dot_r = self.s(4).max(3);
         let dot_cx = row1.left + dot_r;
         let dot_cy = (row1_top + row1_bot) / 2;
-        let dot_br = CreateSolidBrush(self.theme.accent);
-        let dot_pen = CreatePen(PS_SOLID, 1, self.theme.accent);
-        let old_db = SelectObject(hdc, dot_br as _);
-        let old_dp = SelectObject(hdc, dot_pen as _);
-        Ellipse(hdc, dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r);
-        SelectObject(hdc, old_db);
-        SelectObject(hdc, old_dp);
-        DeleteObject(dot_br as _);
-        DeleteObject(dot_pen as _);
+        fill_dot(hdc, dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r, self.theme.accent);
 
         // Only resizable items have the Width/Height readouts the hint refers to.
         let resizable = sel_item.map(|it| !it.is_hub_fan()).unwrap_or(false);
@@ -6207,12 +6140,13 @@ pub fn run_gui(use_mock: bool, start_minimized: bool) -> Result<(), String> {
         let hinst: HINSTANCE = GetModuleHandleW(null());
         let class_name = to_wide(WINDOW_CLASS);
 
+        // Class defaults only; the window is given exact-size icons once it knows its DPI.
         let icon_big = LoadImageW(
             hinst,
             APP_ICON_RES_ID as *const u16,
             IMAGE_ICON,
-            32,
-            32,
+            GetSystemMetrics(SM_CXICON).max(32),
+            GetSystemMetrics(SM_CYICON).max(32),
             LR_DEFAULTCOLOR,
         ) as HICON;
         let icon_sm = LoadImageW(
@@ -6266,8 +6200,7 @@ pub fn run_gui(use_mock: bool, start_minimized: bool) -> Result<(), String> {
             return Err("CreateWindowExW failed".into());
         }
 
-        SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, icon_big as LPARAM);
-        SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon_sm as LPARAM);
+        (*state_ptr).apply_window_icons(hwnd);
 
         let st = &mut *state_ptr;
         if start_minimized {
@@ -6383,6 +6316,8 @@ unsafe extern "system" fn wnd_proc(
         WM_DPICHANGED => {
             st.dpi = ((wparam & 0xFFFF) as u32).max(96);
             st.create_gdi_resources();
+            st.rebuild_window_icons(GetModuleHandleW(null()));
+            st.apply_window_icons(hwnd);
             st.apply_fonts_to_children();
             st.layout_controls(hwnd);
             0
@@ -6517,6 +6452,8 @@ unsafe extern "system" fn wnd_proc(
             if st.config.run_in_background && !st.force_quit {
                 st.install_tray_icon(hwnd);
                 ShowWindow(hwnd, SW_HIDE);
+                // Nothing is painted while the window sits in the tray.
+                aa::release_caches();
                 st.show_tray_minimized_notice(hwnd);
                 0
             } else {
@@ -7052,9 +6989,12 @@ unsafe extern "system" fn wnd_proc(
             st.stop_effect_engine(hwnd);
             st.remove_tray_icon(hwnd);
             st.free_gdi_resources();
-            if !st.app_icon_small.is_null() {
-                DestroyIcon(st.app_icon_small);
+            for icon in [st.app_icon_small, st.app_icon_win_small] {
+                if !icon.is_null() {
+                    DestroyIcon(icon);
+                }
             }
+            aa::release_caches();
             if !st.app_icon_large.is_null() {
                 DestroyIcon(st.app_icon_large);
             }
@@ -8464,6 +8404,79 @@ unsafe fn install_premium_combo_chrome(combo: HWND) {
     install_combo_list_chrome(combo);
 }
 
+fn edit_old_proc_prop() -> &'static [u16] {
+    static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    NAME.get_or_init(|| to_wide("MinimalRgbEditProc"))
+}
+
+/// Have an edit field show its text the way every label is drawn. An edit control draws its
+/// own text with GDI, which next to the smoothed labels looks blocky and colour-fringed.
+unsafe fn install_edit_text_smoothing(edit: HWND) {
+    let proc_addr = edit_text_proc as *const () as isize;
+    if GetWindowLongPtrW(edit, GWLP_WNDPROC) != proc_addr {
+        let old = SetWindowLongPtrW(edit, GWLP_WNDPROC, proc_addr);
+        SetPropW(edit, edit_old_proc_prop().as_ptr(), old as _);
+    }
+}
+
+/// Paints an edit field's text while it is not being edited. With the keyboard focus the
+/// control draws itself, since the caret and the selection are its own.
+unsafe extern "system" fn edit_text_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let old = GetPropW(hwnd, edit_old_proc_prop().as_ptr()) as isize;
+    let old_proc: WNDPROC = if old == 0 {
+        None
+    } else {
+        Some(core::mem::transmute(old))
+    };
+    let forward = || match old_proc {
+        Some(_) => CallWindowProcW(old_proc, hwnd, msg, wparam, lparam),
+        None => DefWindowProcW(hwnd, msg, wparam, lparam),
+    };
+    match msg {
+        WM_PAINT if GetFocus() != hwnd && IsWindowEnabled(hwnd) != 0 => {
+            let Some(st_ptr) = combo_parent_state(hwnd) else {
+                return forward();
+            };
+            let st = &*st_ptr;
+            let mut ps: PAINTSTRUCT = zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc: RECT = zeroed();
+            GetClientRect(hwnd, &mut rc);
+            if let Some(buf) = Buffered::begin(hdc, &rc) {
+                FillRect(buf.dc, &rc, st.input_brush);
+                // An edit control starts its text at the top-left corner of its client area.
+                draw_text(
+                    buf.dc,
+                    st.font_regular,
+                    st.theme.text,
+                    &read_window_text(hwnd),
+                    &rc,
+                    DT_LEFT | DT_SINGLELINE,
+                );
+                buf.finish();
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE => {
+            let r = forward();
+            InvalidateRect(hwnd, null(), 0);
+            r
+        }
+        WM_NCDESTROY => {
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, old);
+            RemovePropW(hwnd, edit_old_proc_prop().as_ptr());
+            forward()
+        }
+        _ => forward(),
+    }
+}
+
 fn list_old_proc_prop() -> &'static [u16] {
     static NAME: OnceLock<Vec<u16>> = OnceLock::new();
     NAME.get_or_init(|| to_wide("MinimalRgbListProc"))
@@ -8685,14 +8698,12 @@ unsafe fn paint_premium_combo_closed(hwnd: HWND, hdc: HDC) {
     let cx = rc.right - st.s(14);
     let cy = (rc.top + rc.bottom) / 2;
     let arm = st.s(4).max(3);
-    let pen = CreatePen(PS_SOLID, 1, st.theme.muted);
-    let old_pen = SelectObject(hdc, pen as _);
-    MoveToEx(hdc, cx - arm, cy - arm / 2, null_mut());
-    LineTo(hdc, cx, cy + arm / 2);
-    // LineTo excludes its end point; run one pixel past so both arms are the same length.
-    LineTo(hdc, cx + arm + 1, cy - arm / 2 - 1);
-    SelectObject(hdc, old_pen);
-    DeleteObject(pen as _);
+    aa::polyline(
+        hdc,
+        &[(cx - arm, cy - arm / 2), (cx, cy + arm / 2), (cx + arm, cy - arm / 2)],
+        1,
+        st.theme.muted,
+    );
 
     BitBlt(screen_dc, 0, 0, rc.right, rc.bottom, hdc, 0, 0, SRCCOPY);
     SelectObject(hdc, old_bmp);
@@ -8716,7 +8727,16 @@ unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
         return;
     }
 
-    // Dropdown list rows: quiet neutrals, left ink bar on selection.
+    let Some(buf) = Buffered::begin(hdc, &rc) else {
+        return;
+    };
+    draw_combobox_list_row(st, dis, buf.dc, selected, disabled);
+    buf.finish();
+}
+
+/// One row of an open dropdown list: quiet neutrals, left ink bar on selection.
+unsafe fn draw_combobox_list_row(st: &AppState, dis: &DRAWITEMSTRUCT, hdc: HDC, selected: bool, disabled: bool) {
+    let rc = dis.rcItem;
     let (bg_col, border) = if selected {
         (st.theme.surface_alt, st.theme.border_strong)
     } else {
@@ -8879,21 +8899,15 @@ unsafe fn handle_custom_draw(
         } else {
             st.theme.accent
         };
-        let t_br = CreateSolidBrush(outer_col);
-        let t_pen = CreatePen(PS_SOLID, st.s(2).max(2), 0x00FFFFFF);
-        let old_b = SelectObject(mem_dc, t_br as _);
-        let old_p = SelectObject(mem_dc, t_pen as _);
-        Ellipse(
+        aa::ellipse(
             mem_dc,
             thumb_cx - thumb_r,
             mid_y - thumb_r,
             thumb_cx + thumb_r,
             mid_y + thumb_r,
+            Some(outer_col),
+            Some((0x00FFFFFF, st.s(2).max(2))),
         );
-        SelectObject(mem_dc, old_b);
-        SelectObject(mem_dc, old_p);
-        DeleteObject(t_br as _);
-        DeleteObject(t_pen as _);
 
         BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY);
         SelectObject(mem_dc, old_bmp);
@@ -8907,6 +8921,8 @@ unsafe fn handle_custom_draw(
     let style = GetWindowLongPtrW(ctrl, GWL_STYLE) as u32;
     let btn_type = style & (BS_TYPEMASK as u32);
     if btn_type == BS_AUTOCHECKBOX as u32 {
+        let buf = Buffered::begin(hdc, &rc)?;
+        let hdc = buf.dc;
         paint_control_backdrop(st, parent, ctrl, hdc, &rc);
         SetBkMode(hdc, TRANSPARENT as i32);
 
@@ -8951,19 +8967,13 @@ unsafe fn handle_custom_draw(
             } else {
                 0x00FFFFFF
             };
-            let chk_pen = CreatePen(PS_SOLID, st.s(2).max(2), chk_fg);
-            let old_p = SelectObject(hdc, chk_pen as _);
             let x1 = bx + (box_sz * 24) / 100;
             let y1 = by + (box_sz * 52) / 100;
             let x2 = bx + (box_sz * 44) / 100;
             let y2 = by + (box_sz * 72) / 100;
             let x3 = bx + (box_sz * 78) / 100;
             let y3 = by + (box_sz * 30) / 100;
-            MoveToEx(hdc, x1, y1, null_mut());
-            LineTo(hdc, x2, y2);
-            LineTo(hdc, x3, y3);
-            SelectObject(hdc, old_p);
-            DeleteObject(chk_pen as _);
+            aa::polyline(hdc, &[(x1, y1), (x2, y2), (x3, y3)], st.s(2).max(2), chk_fg);
         }
 
         if !label.is_empty() {
@@ -8986,11 +8996,13 @@ unsafe fn handle_custom_draw(
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         }
-        let _ = focused;
+        buf.finish();
         return Some(CDRF_SKIPDEFAULT as LRESULT);
     }
 
     if btn_type == BS_PUSHBUTTON as u32 || btn_type == BS_DEFPUSHBUTTON as u32 {
+        let buf = Buffered::begin(hdc, &rc)?;
+        let hdc = buf.dc;
         paint_control_backdrop(st, parent, ctrl, hdc, &rc);
         SetBkMode(hdc, TRANSPARENT as i32);
 
@@ -9047,10 +9059,60 @@ unsafe fn handle_custom_draw(
             &rc,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
+        buf.finish();
         return Some(CDRF_SKIPDEFAULT as LRESULT);
     }
 
     None
+}
+
+/// An off-screen copy of part of a control. The control is painted here and copied to the
+/// screen in one step, so it never shows half drawn, and shapes that blend with what is under
+/// them read that back from memory rather than from the screen.
+struct Buffered {
+    target: HDC,
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    rc: RECT,
+}
+
+impl Buffered {
+    /// `dc` takes the same coordinates as `target` within `rc`.
+    unsafe fn begin(target: HDC, rc: &RECT) -> Option<Buffered> {
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let dc = CreateCompatibleDC(target);
+        let bmp = CreateCompatibleBitmap(target, w, h);
+        if dc.is_null() || bmp.is_null() {
+            if !bmp.is_null() {
+                DeleteObject(bmp as _);
+            }
+            if !dc.is_null() {
+                DeleteDC(dc);
+            }
+            return None;
+        }
+        let old = SelectObject(dc, bmp as _);
+        SetViewportOrgEx(dc, -rc.left, -rc.top, null_mut());
+        Some(Buffered {
+            target,
+            dc,
+            bmp,
+            old,
+            rc: *rc,
+        })
+    }
+
+    unsafe fn finish(self) {
+        let (w, h) = (self.rc.right - self.rc.left, self.rc.bottom - self.rc.top);
+        BitBlt(self.target, self.rc.left, self.rc.top, w, h, self.dc, self.rc.left, self.rc.top, SRCCOPY);
+        SelectObject(self.dc, self.old);
+        DeleteObject(self.bmp as _);
+        DeleteDC(self.dc);
+    }
 }
 
 #[repr(C)]
@@ -9103,61 +9165,28 @@ unsafe fn pick_native_color(hwnd: HWND, initial: Rgb, cfg: &AppConfig) -> Option
     }
 }
 
+/// The colour picker's position marker: the picked colour inside a white ring inside a dark one,
+/// so it reads on any part of the colour field.
 unsafe fn draw_clipped_picker_dot(hdc: HDC, cx: i32, cy: i32, r: i32, fill: Rgb) {
-    let outer_pen = CreatePen(PS_SOLID, 2, 0x00101014);
-    let inner_pen = CreatePen(PS_SOLID, 2, 0x00FFFFFF);
-    let fill_br = CreateSolidBrush(rgb_to_colorref(fill));
-
-    let old_br = SelectObject(hdc, fill_br as _);
-    let old_pen = SelectObject(hdc, outer_pen as _);
-    Ellipse(hdc, cx - r - 1, cy - r - 1, cx + r + 2, cy + r + 2);
-    SelectObject(hdc, inner_pen as _);
-    Ellipse(hdc, cx - r + 1, cy - r + 1, cx + r, cy + r);
-
-    SelectObject(hdc, old_br);
-    SelectObject(hdc, old_pen);
-    DeleteObject(outer_pen as _);
-    DeleteObject(inner_pen as _);
-    DeleteObject(fill_br as _);
+    let reach = r + 4;
+    let Some(mut s) = aa::Surface::open(hdc, cx - reach, cy - reach, cx + reach + 1, cy + reach + 1) else {
+        return;
+    };
+    let (fx, fy, fr) = (cx as f32 + 0.5, cy as f32 + 0.5, r as f32);
+    s.disc(fx, fy, fr + 2.0, 0x00101014);
+    s.disc(fx, fy, fr, 0x00FFFFFF);
+    s.disc(fx, fy, fr - 2.0, rgb_to_colorref(fill));
+    s.close();
 }
 
+/// A solid dot filling the box `Ellipse` would be given.
+unsafe fn fill_dot(hdc: HDC, l: i32, t: i32, r: i32, b: i32, color: COLORREF) {
+    aa::ellipse(hdc, l, t, r, b, Some(color), Some((color, 1)));
+}
+
+/// A filled rounded rectangle with a one pixel border, covering the pixels `RoundRect` would.
 unsafe fn draw_rounded_box(hdc: HDC, rect: &RECT, radius: i32, fill: COLORREF, border: COLORREF) {
-    let br = CreateSolidBrush(fill);
-    let pen = CreatePen(PS_SOLID, 1, border);
-    let old_br = SelectObject(hdc, br as _);
-    let old_pen = SelectObject(hdc, pen as _);
-    RoundRect(
-        hdc,
-        rect.left,
-        rect.top,
-        rect.right,
-        rect.bottom,
-        radius,
-        radius,
-    );
-    SelectObject(hdc, old_br);
-    SelectObject(hdc, old_pen);
-    DeleteObject(br as _);
-    DeleteObject(pen as _);
-}
-
-/// Signed distance from a point to the edge of a rounded rectangle centred on the origin
-/// (negative inside). `hw`/`hh` are the half extents and `r` the corner radius.
-fn rounded_rect_distance(px: f32, py: f32, hw: f32, hh: f32, r: f32) -> f32 {
-    let qx = px.abs() - hw + r;
-    let qy = py.abs() - hh + r;
-    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-    outside + qx.max(qy).min(0.0) - r
-}
-
-/// Coverage of one pixel by each layer of a swatch: `(ring, fill)`, each 0..=1 and summing to at
-/// most 1. The ring is the outermost `ring_px` of the shape, the fill starts `gap_px` inside it,
-/// and every inner edge is the outer edge offset inwards, so the corner radii stay concentric.
-fn swatch_coverage(d: f32, ring_px: f32, gap_px: f32) -> (f32, f32) {
-    let inside = |offset: f32| (0.5 - (d + offset)).clamp(0.0, 1.0);
-    let shape = inside(0.0);
-    let within_ring = inside(ring_px);
-    (shape - within_ring, inside(ring_px + gap_px))
+    aa::round_rect(hdc, rect, radius, aa::Fill::Solid(fill, 255), Some((border, 1)), 0);
 }
 
 /// Whether a ring would be hard to tell from the colour it surrounds (white on a pale swatch in
@@ -9184,60 +9213,7 @@ unsafe fn draw_swatch(
     ring_px: i32,
     gap_px: i32,
 ) {
-    let w = rect.right - rect.left;
-    let h = rect.bottom - rect.top;
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let mut bmi: BITMAPINFO = zeroed();
-    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    let mem_dc = CreateCompatibleDC(hdc);
-    let mut bits: *mut core::ffi::c_void = null_mut();
-    let hbmp = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    if hbmp.is_null() || bits.is_null() {
-        if !hbmp.is_null() {
-            DeleteObject(hbmp as _);
-        }
-        DeleteDC(mem_dc);
-        draw_rounded_box(hdc, rect, corner, fill, ring);
-        return;
-    }
-    let old = SelectObject(mem_dc, hbmp as _);
-    BitBlt(mem_dc, 0, 0, w, h, hdc, rect.left, rect.top, SRCCOPY);
-
-    let pixels = core::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-    let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
-    let radius = (corner as f32 / 2.0).min(hw).min(hh);
-    let channels = |c: COLORREF| [(c & 0xFF) as f32, ((c >> 8) & 0xFF) as f32, ((c >> 16) & 0xFF) as f32];
-    let (ring_rgb, fill_rgb) = (channels(ring), channels(fill));
-    for y in 0..h {
-        for x in 0..w {
-            let d = rounded_rect_distance(x as f32 + 0.5 - hw, y as f32 + 0.5 - hh, hw, hh, radius);
-            let (ring_a, fill_a) = swatch_coverage(d, ring_px as f32, gap_px as f32);
-            if ring_a <= 0.0 && fill_a <= 0.0 {
-                continue;
-            }
-            let px = &mut pixels[(y * w + x) as usize];
-            let under = [((*px >> 16) & 0xFF) as f32, ((*px >> 8) & 0xFF) as f32, (*px & 0xFF) as f32];
-            let mut out = [0u32; 3];
-            for i in 0..3 {
-                let v = under[i] * (1.0 - ring_a - fill_a) + ring_rgb[i] * ring_a + fill_rgb[i] * fill_a;
-                out[i] = v.round().clamp(0.0, 255.0) as u32;
-            }
-            *px = 0xFF00_0000 | (out[0] << 16) | (out[1] << 8) | out[2];
-        }
-    }
-
-    BitBlt(hdc, rect.left, rect.top, w, h, mem_dc, 0, 0, SRCCOPY);
-    SelectObject(mem_dc, old);
-    DeleteObject(hbmp as _);
-    DeleteDC(mem_dc);
+    aa::round_rect(hdc, rect, corner, aa::Fill::Solid(fill, 255), Some((ring, ring_px)), gap_px);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9252,118 +9228,53 @@ unsafe fn draw_fan_blades_symbol(
     min_stroke: i32,
 ) {
     let stroke = (r / 5).max(min_stroke).max(1);
-    let ring_pen = CreatePen(PS_SOLID, stroke, ring_col);
-    let bg_br = CreateSolidBrush(hub_fill);
-    let old_p = SelectObject(hdc, ring_pen as _);
-    let old_b = SelectObject(hdc, bg_br as _);
-    Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
+    let reach = r + stroke + 2;
+    let Some(mut s) = aa::Surface::open(hdc, cx - reach, cy - reach, cx + reach, cy + reach) else {
+        return;
+    };
+    // The rim runs through the centres of the outermost pixels of the box cx-r..cx+r.
+    let (fx, fy) = (cx as f32, cy as f32);
+    let rim = r as f32 - 0.5;
+    s.disc(fx, fy, rim, hub_fill);
+    s.ring(fx, fy, rim, stroke as f32, ring_col);
 
     // 6 swept curved fan blades radiating from rotor hub to inner rim
-    let hr = (r * 28 / 100).max(2);
-    let inner_rim = ((r - stroke).max(hr + 1)) as f32;
-    let mid_r = (hr as f32 + inner_rim) * 0.52;
-    let blade_w = (r / 7).max(1);
-    let blade_pen = CreatePen(PS_SOLID, blade_w, ring_col);
-    SelectObject(hdc, blade_pen as _);
+    let hr = (r * 28 / 100).max(2) as f32;
+    let inner_rim = (r - stroke) as f32;
+    let inner_rim = inner_rim.max(hr + 1.0);
+    let mid_r = (hr + inner_rim) * 0.52;
+    let blade_w = (r / 7).max(1) as f32;
     for b in 0..6 {
         let a0 = (b as f32) * (core::f32::consts::TAU / 6.0);
         let a_mid = a0 + 0.34;
         let a_tip = a0 + 0.66;
-        let sx = cx + (a0.cos() * hr as f32).round() as i32;
-        let sy = cy + (a0.sin() * hr as f32).round() as i32;
-        let mx = cx + (a_mid.cos() * mid_r).round() as i32;
-        let my = cy + (a_mid.sin() * mid_r).round() as i32;
-        let ex = cx + (a_tip.cos() * inner_rim).round() as i32;
-        let ey = cy + (a_tip.sin() * inner_rim).round() as i32;
-        MoveToEx(hdc, sx, sy, null_mut());
-        LineTo(hdc, mx, my);
-        LineTo(hdc, ex, ey);
+        s.stroke(
+            &[
+                (fx + a0.cos() * hr, fy + a0.sin() * hr),
+                (fx + a_mid.cos() * mid_r, fy + a_mid.sin() * mid_r),
+                (fx + a_tip.cos() * inner_rim, fy + a_tip.sin() * inner_rim),
+            ],
+            blade_w,
+            ring_col,
+        );
     }
 
     // Center rotor hub
-    let hub_pen = CreatePen(PS_SOLID, 1, blade_accent);
-    let hub_br = CreateSolidBrush(ring_col);
-    SelectObject(hdc, hub_pen as _);
-    SelectObject(hdc, hub_br as _);
-    Ellipse(hdc, cx - hr, cy - hr, cx + hr, cy + hr);
-
-    SelectObject(hdc, old_p);
-    SelectObject(hdc, old_b);
-    DeleteObject(ring_pen as _);
-    DeleteObject(blade_pen as _);
-    DeleteObject(hub_pen as _);
-    DeleteObject(bg_br as _);
-    DeleteObject(hub_br as _);
+    s.disc(fx, fy, hr - 0.5, ring_col);
+    s.ring(fx, fy, hr - 0.5, 1.0, blade_accent);
+    s.close();
 }
 
 unsafe fn alpha_fill_rect(hdc: HDC, rect: &RECT, color: COLORREF, alpha: u8) {
-    let w = rect.right - rect.left;
-    let h = rect.bottom - rect.top;
-    if w <= 0 || h <= 0 || alpha == 0 {
-        return;
-    }
-    if alpha == 255 {
-        let br = CreateSolidBrush(color);
-        FillRect(hdc, rect, br);
-        DeleteObject(br as _);
-        return;
-    }
-    let mut bmi: BITMAPINFO = zeroed();
-    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-    bmi.bmiHeader.biWidth = 1;
-    bmi.bmiHeader.biHeight = -1;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    let src_dc = CreateCompatibleDC(hdc);
-    let mut bits: *mut core::ffi::c_void = null_mut();
-    let hbmp = CreateDIBSection(src_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    if !hbmp.is_null() && !bits.is_null() {
-        let r = (color & 0xFF) as u8;
-        let g = ((color >> 8) & 0xFF) as u8;
-        let b = ((color >> 16) & 0xFF) as u8;
-        let px = bits as *mut u8;
-        *px = b;
-        *px.add(1) = g;
-        *px.add(2) = r;
-        *px.add(3) = 255;
-
-        let old = SelectObject(src_dc, hbmp as _);
-        let bf = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: alpha,
-            AlphaFormat: 0,
-        };
-        GdiAlphaBlend(hdc, rect.left, rect.top, w, h, src_dc, 0, 0, 1, 1, bf);
-        SelectObject(src_dc, old);
-        DeleteObject(hbmp as _);
-    } else if !hbmp.is_null() {
-        DeleteObject(hbmp as _);
-    }
-    DeleteDC(src_dc);
+    aa::alpha_rect(hdc, rect.left, rect.top, rect.right, rect.bottom, color, alpha);
 }
 
+/// A one pixel rounded outline, covering the pixels `RoundRect` with a hollow brush would.
 unsafe fn draw_rounded_outline(hdc: HDC, rect: &RECT, radius: i32, border: COLORREF) {
-    let hollow = GetStockObject(HOLLOW_BRUSH);
-    let pen = CreatePen(PS_SOLID, 1, border);
-    let old_br = SelectObject(hdc, hollow);
-    let old_pen = SelectObject(hdc, pen as _);
-    RoundRect(
-        hdc,
-        rect.left,
-        rect.top,
-        rect.right,
-        rect.bottom,
-        radius,
-        radius,
-    );
-    SelectObject(hdc, old_br);
-    SelectObject(hdc, old_pen);
-    DeleteObject(pen as _);
+    aa::round_rect(hdc, rect, radius, aa::Fill::None, Some((border, 1)), 0);
 }
 
+/// A translucent rounded panel with a one pixel border.
 unsafe fn draw_frosted_box(
     hdc: HDC,
     rect: &RECT,
@@ -9372,24 +9283,7 @@ unsafe fn draw_frosted_box(
     alpha: u8,
     border: COLORREF,
 ) {
-    let saved = SaveDC(hdc);
-    let rgn = CreateRoundRectRgn(
-        rect.left,
-        rect.top,
-        rect.right + 1,
-        rect.bottom + 1,
-        radius,
-        radius,
-    );
-    if !rgn.is_null() {
-        ExtSelectClipRgn(hdc, rgn, RGN_AND);
-        alpha_fill_rect(hdc, rect, fill, alpha);
-        DeleteObject(rgn as _);
-    } else {
-        alpha_fill_rect(hdc, rect, fill, alpha);
-    }
-    RestoreDC(hdc, saved);
-    draw_rounded_outline(hdc, rect, radius, border);
+    aa::round_rect(hdc, rect, radius, aa::Fill::Solid(fill, alpha), Some((border, 1)), 0);
 }
 
 unsafe fn draw_soft_glow_ellipse(
@@ -9422,22 +9316,17 @@ unsafe fn draw_soft_glow_ellipse(
         [(pad_base + 3, 10), (pad_base, 16), (pad_base / 2, 22)]
     };
 
+    let reach = rings[0].0 + 1;
+    let Some(mut s) = aa::Surface::open(hdc, rc.left - reach, rc.top - reach, rc.right + reach, rc.bottom + reach)
+    else {
+        return;
+    };
+    let (rx, ry) = ((rc.right - rc.left) as f32 / 2.0, (rc.bottom - rc.top) as f32 / 2.0);
+    let (cx, cy) = (rc.left as f32 + rx, rc.top as f32 + ry);
     for (inflate, alpha) in rings {
-        let gr = RECT {
-            left: rc.left - inflate,
-            top: rc.top - inflate,
-            right: rc.right + inflate,
-            bottom: rc.bottom + inflate,
-        };
-        let saved = SaveDC(hdc);
-        let rgn = CreateEllipticRgn(gr.left, gr.top, gr.right, gr.bottom);
-        if !rgn.is_null() {
-            ExtSelectClipRgn(hdc, rgn, RGN_AND);
-            alpha_fill_rect(hdc, &gr, color, alpha);
-            DeleteObject(rgn as _);
-        }
-        RestoreDC(hdc, saved);
+        s.ellipse(cx, cy, rx + inflate as f32, ry + inflate as f32, color, alpha as f32 / 255.0);
     }
+    s.close();
 }
 
 /// Compute a realistically proportioned mid-tower PC case rectangle (aspect ~1.16:1) centered
@@ -9768,8 +9657,6 @@ unsafe fn draw_sweep_glyph(hdc: HDC, rc: &RECT, dir: SweepDirection, color: COLO
     let cx = (rc.left + rc.right) / 2;
     let cy = (rc.top + rc.bottom) / 2;
     let half = ((rc.right - rc.left).min(rc.bottom - rc.top) / 2).max(3);
-    let pen = CreatePen(PS_SOLID, 1, color);
-    let old_pen = SelectObject(hdc, pen as _);
     let (dx, dy) = match dir {
         SweepDirection::LeftToRight => (1, 0),
         SweepDirection::RightToLeft => (-1, 0),
@@ -9778,33 +9665,24 @@ unsafe fn draw_sweep_glyph(hdc: HDC, rc: &RECT, dir: SweepDirection, color: COLO
         SweepDirection::Radial => (0, 0),
     };
     if dx == 0 && dy == 0 {
-        let old_brush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
         let r = half - 1;
-        Ellipse(hdc, cx - r, cy - r, cx + r + 1, cy + r + 1);
-        SelectObject(hdc, old_brush);
+        aa::ellipse(hdc, cx - r, cy - r, cx + r + 1, cy + r + 1, None, Some((color, 1)));
     } else {
         let (tip_x, tip_y) = (cx + dx * half, cy + dy * half);
         let head = (half * 3 / 5).max(2);
-        // LineTo leaves its end point unpainted, so each stroke runs one pixel past.
-        MoveToEx(hdc, cx - dx * half, cy - dy * half, null_mut());
-        LineTo(hdc, tip_x + dx, tip_y + dy);
-        MoveToEx(
+        aa::polyline(hdc, &[(cx - dx * half, cy - dy * half), (tip_x, tip_y)], 1, color);
+        aa::polyline(
             hdc,
-            tip_x - dx * head - dy * head,
-            tip_y - dy * head - dx * head,
-            null_mut(),
-        );
-        LineTo(hdc, tip_x, tip_y);
-        LineTo(
-            hdc,
-            tip_x - dx * (head + 1) + dy * (head + 1),
-            tip_y - dy * (head + 1) + dx * (head + 1),
+            &[
+                (tip_x - dx * head - dy * head, tip_y - dy * head - dx * head),
+                (tip_x, tip_y),
+                (tip_x - dx * head + dy * head, tip_y - dy * head + dx * head),
+            ],
+            1,
+            color,
         );
     }
-    SelectObject(hdc, old_pen);
-    DeleteObject(pen as _);
 }
-
 /// Line height of a font in px (ascent + descent), the unit `DT_VCENTER` centres on.
 unsafe fn font_cell_height(font: HFONT) -> i32 {
     let hdc = CreateCompatibleDC(null_mut());
@@ -9896,26 +9774,16 @@ unsafe fn draw_frame(hdc: HDC, rect: &RECT, color: COLORREF) {
     DeleteObject(br as _);
 }
 
+/// One line of text. GDI's own text is smoothed side to side only and snapped to the pixel
+/// grid, which leaves Russo One's curves blocky; `aa::text` draws it enlarged and averages it
+/// down, at the same position and width `DrawTextW` would use.
 unsafe fn draw_text(hdc: HDC, font: HFONT, color: COLORREF, text: &str, rect: &RECT, flags: u32) {
-    let old = SelectObject(hdc, font as _);
-
-    SetBkMode(hdc, TRANSPARENT as i32);
-    SetTextColor(hdc, color);
-    let w = to_wide(text);
-    let mut r = *rect;
-    DrawTextW(
-        hdc,
-        w.as_ptr(),
-        (w.len() - 1) as i32,
-        &mut r,
-        flags | DT_NOPREFIX,
-    );
-    SelectObject(hdc, old);
+    aa::text(hdc, font, color, text, rect, flags);
 }
 
 /// Russo One has a single weight. Asking GDI for a heavier one would only smear the outlines,
 /// so every font is created at the weight the file holds and emphasis comes from size and ink.
-unsafe fn make_font(height: i32) -> HFONT {
+pub(crate) unsafe fn make_font(height: i32) -> HFONT {
     let face = to_wide(font::face_name());
     CreateFontW(
         -height,
@@ -10036,8 +9904,9 @@ mod tests {
     /// Ring and fill coverage of the pixel at (`x`, `y`) in a `size`-pixel square swatch.
     fn swatch_pixel(size: i32, corner: i32, ring_px: i32, gap_px: i32, x: i32, y: i32) -> (f32, f32) {
         let half = size as f32 / 2.0;
-        let d = rounded_rect_distance(x as f32 + 0.5 - half, y as f32 + 0.5 - half, half, half, corner as f32 / 2.0);
-        swatch_coverage(d, ring_px as f32, gap_px as f32)
+        let d =
+            aa::rounded_rect_distance(x as f32 + 0.5 - half, y as f32 + 0.5 - half, half, half, corner as f32 / 2.0);
+        aa::swatch_coverage(d, ring_px as f32, gap_px as f32)
     }
 
     #[test]
@@ -10094,6 +9963,27 @@ mod tests {
                 let (ring, fill) = swatch_pixel(size, corner, ring_px, gap_px, x, y);
                 assert!(ring >= 0.0 && fill >= 0.0 && ring + fill <= 1.0 + 1e-4);
             }
+        }
+    }
+
+    #[test]
+    fn app_icon_resource_is_embedded() {
+        // The header logo, the tray icon and the window icons all come from this resource. A
+        // build without a resource compiler links without it and would ship with none of them.
+        unsafe {
+            let icon = LoadImageW(
+                GetModuleHandleW(null()),
+                APP_ICON_RES_ID as *const u16,
+                IMAGE_ICON,
+                256,
+                256,
+                LR_DEFAULTCOLOR,
+            ) as HICON;
+            assert!(!icon.is_null(), "the executable has no icon resource");
+            let small = aa::make_icon(icon, 20);
+            assert!(!small.is_null(), "could not scale the icon to 20 px");
+            DestroyIcon(small);
+            DestroyIcon(icon);
         }
     }
 
