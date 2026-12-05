@@ -1,4 +1,5 @@
 use crate::ui::color_picker::PickerBitmaps;
+use crate::ui::font;
 use crate::ui::theme::{
     apply_combobox_theme, apply_control_theme, apply_titlebar_theme, blend_colorref,
     create_minimal_backdrop_dib, radii, space, Theme,
@@ -40,7 +41,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
-    FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HBRUSH, HDC, HFONT, HOLLOW_BRUSH,
+    FF_SWISS, FW_NORMAL, HBITMAP, HBRUSH, HDC, HFONT, HOLLOW_BRUSH,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
     RGN_AND, SRCCOPY, TEXTMETRICW, TRANSPARENT,
 };
@@ -114,6 +115,15 @@ const RIGHT_COL_W: i32 = 480;
 /// Brand block and tab words; tab content starts this far down.
 const HEADER_H: i32 = 74;
 const TAB_LABELS: [&str; 3] = ["Lighting", "Position", "Settings"];
+/// Type scale in tenths of a logical px. Russo One is wider and heavier than a text face, so
+/// each step is set a little under the size a regular-weight face would need for the same role.
+const FONT_REGULAR: i32 = 145;
+/// Headings, tab words, values and the primary button. With a single weight the step up in
+/// size, together with full-strength ink, is what sets these apart from body text.
+const FONT_EMPHASIS: i32 = 155;
+const FONT_SMALL: i32 = 120;
+const FONT_TITLE: i32 = 220;
+const FONT_SPLASH_TITLE: i32 = 340;
 /// Case height the device sizes in `layout_item_rect` were drawn for.
 const CASE_REFERENCE_H: i32 = 242;
 /// Height of a label / value row in the Settings hardware card.
@@ -122,7 +132,7 @@ const RESIZE_HINT: &str = "Click % to reset";
 /// Devices card header on the Lighting tab: title, hairline rule, small gap.
 const DEVICES_HEAD_H: i32 = 44;
 /// Width of the "Width" / "Height" labels in the Position inspector.
-const SIZE_LABEL_W: i32 = 46;
+const SIZE_LABEL_W: i32 = 44;
 const BASE_PAD: i32 = crate::ui::theme::space::XL;
 const ROW_HEIGHT_HEADER_MIN: i32 = 36;
 const ROW_HEIGHT_HEADER_MAX: i32 = 50;
@@ -1002,17 +1012,22 @@ impl AppState {
         (px * self.dpi as i32 + 48) / 96
     }
 
+    /// Font height in device px from a size in tenths of a logical px.
+    fn font_px(&self, tenths: i32) -> i32 {
+        ((tenths * self.dpi as i32 + 480) / 960).max(1)
+    }
+
     fn create_gdi_resources(&mut self) {
         self.free_gdi_resources();
         unsafe {
             self.bg_brush = CreateSolidBrush(self.theme.bg);
             self.surface_brush = CreateSolidBrush(self.theme.surface);
             self.input_brush = CreateSolidBrush(self.theme.input_bg);
-            self.font_title = make_font(self.s(24), FW_BOLD);
-            self.font_splash_title = make_font(self.s(38), FW_SEMIBOLD);
-            self.font_regular = make_font(self.s(16), FW_NORMAL);
-            self.font_bold = make_font(self.s(16), FW_SEMIBOLD);
-            self.font_small = make_font(self.s(13), FW_NORMAL);
+            self.font_title = make_font(self.font_px(FONT_TITLE));
+            self.font_splash_title = make_font(self.font_px(FONT_SPLASH_TITLE));
+            self.font_regular = make_font(self.font_px(FONT_REGULAR));
+            self.font_bold = make_font(self.font_px(FONT_EMPHASIS));
+            self.font_small = make_font(self.font_px(FONT_SMALL));
             self.text_cell_h = font_cell_height(self.font_regular);
         }
     }
@@ -2179,7 +2194,6 @@ impl AppState {
         let tab_h = self.s(36);
         let mut tab_right = page_r + tab_pad_x;
         for i in (0..3).rev() {
-            // Measured in bold so a word keeps its slot when it becomes the active tab.
             let word_w = unsafe { measure_text_width(self.font_bold, TAB_LABELS[i]) };
             let tab_w = word_w + tab_pad_x * 2;
             self.tab_rects[i] = RECT {
@@ -2310,8 +2324,8 @@ impl AppState {
         y += row_h + self.s(16);
 
         // Preset & Custom color rows
-        let sw_lbl_w = self.s(64);
-        let save_btn_w = self.s(76);
+        let sw_lbl_w = self.s(72);
+        let save_btn_w = self.s(68);
         let sw_area_x = pad + sw_lbl_w;
         let sw_area_w = inner_w - sw_lbl_w - save_btn_w - self.s(12);
         let sw_step = sw_area_w / 8;
@@ -2351,7 +2365,7 @@ impl AppState {
 
         // Brightness row
         let lbl_w = self.s(92);
-        let pct_w = self.s(50);
+        let pct_w = self.s(54);
         self.brightness_row_rect = RECT {
             left: pad,
             top: y,
@@ -2437,10 +2451,10 @@ impl AppState {
         let pad = right_x;
         let inner_w = right_w;
         let pos_top_y = content_y;
-        let reset_layout_w = self.s(108);
+        let reset_layout_w = self.s(126);
         let add_fan_w = self.s(92);
         let add_fan_x = pad + inner_w - reset_layout_w - self.s(8) - add_fan_w;
-        let sweep_combo_x = pad + self.s(56);
+        let sweep_combo_x = pad + self.s(62);
         let sweep_combo_w = self.s(164);
         let pos_ctrl_h = self.s(FIELD_H_COMPACT);
         unsafe {
@@ -2494,7 +2508,7 @@ impl AppState {
             right: insp_r,
             bottom: top + pos_ctrl_h,
         });
-        let insp_lbl_w = self.s(36);
+        let insp_lbl_w = self.s(40);
         let flip_w = self.s(74);
         let rot_w = self.s(86);
         let kind_w = self.s(108);
@@ -2503,15 +2517,15 @@ impl AppState {
         let kind_x = insp_l + insp_lbl_w;
 
         let fans_combo_x = insp_l + insp_lbl_w;
-        let fans_combo_w = self.s(88);
-        let btn_w = self.s(26);
-        let val_w = self.s(46);
+        let fans_combo_w = self.s(92);
+        let btn_w = self.s(24);
+        let val_w = self.s(50);
         let size_lbl_w = self.s(SIZE_LABEL_W);
         let lbl_gap = self.s(LABEL_GAP);
         // Hub tools replace Width/Height on row 3 so the inspector never overflows. Both sets
         // keep fixed slots; the selection only decides which set is visible, because selecting
         // an item does not run a layout pass.
-        let rm_btn_w = self.s(72);
+        let rm_btn_w = self.s(84);
         let rm_btn_x = insp_r - rm_btn_w;
         let hub_combo_w = self.s(120);
         let hub_combo_x = rm_btn_x - self.s(8) - hub_combo_w;
@@ -3456,9 +3470,9 @@ impl AppState {
         let brand_r = (self.tab_rects[0].left - self.s(space::LG)).min(width - pad);
         let title_rc = RECT {
             left: pad + icon_sz + self.s(space::MD),
-            top: self.s(12),
+            top: self.s(8),
             right: brand_r,
-            bottom: self.s(36),
+            bottom: self.s(40),
         };
         draw_text(
             hdc,
@@ -3493,19 +3507,15 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
-        // Tabs are plain words: the active one is bold, full-strength ink with a hairline under
-        // it; the others are muted. No track and no cells.
+        // Tabs are plain words: the active one is full-strength ink with a hairline under it;
+        // the others are muted. No track and no cells.
         for (i, label) in TAB_LABELS.iter().enumerate() {
             let r = self.tab_rects[i];
             let selected = self.active_tab as usize == i;
 
             draw_text(
                 hdc,
-                if selected {
-                    self.font_bold
-                } else {
-                    self.font_regular
-                },
+                self.font_bold,
                 if selected {
                     self.theme.text
                 } else {
@@ -3589,11 +3599,7 @@ impl AppState {
                 };
                 draw_text(
                     hdc,
-                    if selected {
-                        self.font_bold
-                    } else {
-                        self.font_regular
-                    },
+                    self.font_regular,
                     if selected {
                         self.theme.text
                     } else {
@@ -3672,12 +3678,14 @@ impl AppState {
         } else {
             self.theme.surface_alt
         };
-        draw_rounded_box(
+        draw_swatch(
             hdc,
             &self.preview_swatch_rect,
             self.s(radii::MD),
             preview_col,
             self.theme.border,
+            1,
+            0,
         );
 
         self.paint_edit_field(hdc, self.hex_edit, &self.hex_field_rect);
@@ -3741,23 +3749,8 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         for (i, &(_name, c)) in PRESET_SWATCHES.iter().enumerate() {
-            let r = self.preset_rects[i];
             let active = active_col == c && self.config.power_on;
-            let border = if active {
-                self.theme.accent
-            } else {
-                self.theme.border
-            };
-            draw_rounded_box(hdc, &r, self.s(radii::MD), rgb_to_colorref(c), border);
-            if active {
-                let inner = RECT {
-                    left: r.left + 2,
-                    top: r.top + 2,
-                    right: r.right - 2,
-                    bottom: r.bottom - 2,
-                };
-                draw_frame(hdc, &inner, 0x00FFFFFF);
-            }
+            self.paint_color_swatch(hdc, &self.preset_rects[i], c, active);
         }
 
         // Custom colors row
@@ -3779,23 +3772,9 @@ impl AppState {
             let r = self.custom_rects[i];
             if let Some(c) = *slot {
                 let active = active_col == c && self.config.power_on;
-                let border = if active {
-                    self.theme.accent
-                } else {
-                    self.theme.border
-                };
-                draw_rounded_box(hdc, &r, self.s(radii::MD), rgb_to_colorref(c), border);
-                if active {
-                    let inner = RECT {
-                        left: r.left + 2,
-                        top: r.top + 2,
-                        right: r.right - 2,
-                        bottom: r.bottom - 2,
-                    };
-                    draw_frame(hdc, &inner, 0x00FFFFFF);
-                }
+                self.paint_color_swatch(hdc, &r, c, active);
             } else {
-                draw_rounded_box(hdc, &r, self.s(radii::MD), self.theme.surface, self.theme.border);
+                draw_swatch(hdc, &r, self.s(radii::MD), self.theme.surface, self.theme.border, 1, 0);
                 draw_text(
                     hdc,
                     self.font_small,
@@ -3811,7 +3790,7 @@ impl AppState {
         let bri_lbl = RECT {
             left: self.brightness_row_rect.left,
             top: self.brightness_row_rect.top,
-            right: self.brightness_row_rect.left + self.s(80),
+            right: self.brightness_row_rect.left + self.s(90),
             bottom: self.brightness_row_rect.bottom,
         };
         draw_text(
@@ -3823,7 +3802,7 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         let pct_rc = RECT {
-            left: self.brightness_row_rect.right - self.s(42),
+            left: self.brightness_row_rect.right - self.s(50),
             top: self.brightness_row_rect.top,
             right: self.brightness_row_rect.right,
             bottom: self.brightness_row_rect.bottom,
@@ -3842,7 +3821,7 @@ impl AppState {
             let amp_lbl = RECT {
                 left: self.music_gain_row_rect.left,
                 top: self.music_gain_row_rect.top,
-                right: self.music_gain_row_rect.left + self.s(82),
+                right: self.music_gain_row_rect.left + self.s(90),
                 bottom: self.music_gain_row_rect.bottom,
             };
             draw_text(
@@ -3854,7 +3833,7 @@ impl AppState {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
             let amp_val_rc = RECT {
-                left: self.music_gain_row_rect.right - self.s(44),
+                left: self.music_gain_row_rect.right - self.s(50),
                 top: self.music_gain_row_rect.top,
                 right: self.music_gain_row_rect.right,
                 bottom: self.music_gain_row_rect.bottom,
@@ -3884,7 +3863,7 @@ impl AppState {
         );
         if is_music {
             let lvl = self.audio_level_pct.load(Ordering::Relaxed) as i32;
-            let bar_w = self.s(84);
+            let bar_w = self.s(72);
             let bar_h = self.s(8);
             let bar_x = self.mode_pill_rect.right - bar_w - self.s(10);
             let bar_y =
@@ -3968,6 +3947,34 @@ impl AppState {
         }
 
         self.paint_devices_panel(hdc);
+    }
+
+    /// A preset or custom colour swatch on the Lighting tab.
+    ///
+    /// The swatch showing the colour in use carries one ring in the theme's ink (white in Dark,
+    /// near-black in Light, where white would vanish into the card); the others keep the quiet
+    /// one-pixel border. Where the ring would blend into the colour itself, a band of the card
+    /// separates the two so the ring still reads.
+    unsafe fn paint_color_swatch(&self, hdc: HDC, rect: &RECT, color: Rgb, selected: bool) {
+        let fill = rgb_to_colorref(color);
+        let corner = self.s(radii::MD);
+        if !selected {
+            draw_swatch(hdc, rect, corner, fill, self.theme.border, 1, 0);
+            return;
+        }
+        let ring = if self.theme.dark {
+            0x00FFFFFF
+        } else {
+            self.theme.text
+        };
+        // Whole pixels, rounded down, so the ring stays crisp and never turns heavy.
+        let ring_px = (2 * self.dpi as i32 / 96).max(2);
+        let gap_px = if ring_blends_into_fill(ring, fill) {
+            ring_px
+        } else {
+            0
+        };
+        draw_swatch(hdc, rect, corner, fill, ring, ring_px, gap_px);
     }
 
     /// One row per lighting target the app drives: each motherboard header, then the GPU.
@@ -4571,27 +4578,14 @@ impl AppState {
             FillRect(hdc, &seg_rc, br);
             DeleteObject(br as _);
         }
-        let arrow_txt = match dir {
-            SweepDirection::LeftToRight => "\u{2192}",
-            SweepDirection::RightToLeft => "\u{2190}",
-            SweepDirection::TopToBottom => "\u{2193}",
-            SweepDirection::BottomToTop => "\u{2191}",
-            SweepDirection::Radial => "\u{25CB}",
+        let glyph = self.s(11);
+        let glyph_rc = RECT {
+            left: bar_x - self.s(6) - glyph,
+            top: bar_y + bar_h / 2 - glyph / 2,
+            right: bar_x - self.s(6),
+            bottom: bar_y + bar_h / 2 - glyph / 2 + glyph,
         };
-        let arrow_rc = RECT {
-            left: bar_x - self.s(22),
-            top: cr.top + self.s(2),
-            right: bar_x - self.s(3),
-            bottom: cr.top + self.s(16),
-        };
-        draw_text(
-            hdc,
-            self.font_small,
-            self.theme.accent,
-            arrow_txt,
-            &arrow_rc,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
-        );
+        draw_sweep_glyph(hdc, &glyph_rc, dir, self.theme.accent);
 
         // Draw draggable PC devices on the 2D canvas (selected item last so it renders on top)
         let mut visible = self.visible_layout_items();
@@ -4620,7 +4614,7 @@ impl AppState {
                 hdc,
                 self.font_small,
                 self.theme.muted,
-                "Open Settings → Re-scan Hardware",
+                "Open Settings › Re-scan Hardware",
                 &empty_hint,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
@@ -4716,6 +4710,15 @@ impl AppState {
                 top: (rc.bottom - lbl_h - self.s(1)).max(rc.top + self.s(2)),
                 right: rc.right - self.s(3),
                 bottom: rc.bottom - self.s(1),
+            };
+            // A hub fan's full name ("Hub 1 (5V ARGB 1)") is wider than its tile. The inspector
+            // shows it in full, so the tile drops the header rather than ending in an ellipsis.
+            let name = if item.is_hub_fan()
+                && measure_text_width(self.font_small, &name) > lbl_rc.right - lbl_rc.left
+            {
+                name.split(" (").next().unwrap_or_default().to_string()
+            } else {
+                name
             };
             let body_l = rc.left + self.s(5);
             let body_r = (rc.right - self.s(5)).max(body_l + self.s(8));
@@ -5663,7 +5666,7 @@ impl AppState {
                 .unwrap_or(100);
             draw_text(
                 hdc,
-                self.font_bold,
+                self.font_regular,
                 self.theme.accent,
                 &format!("{w_pct}%"),
                 &self.pos_w_val_rect,
@@ -5689,7 +5692,7 @@ impl AppState {
                 .unwrap_or(100);
             draw_text(
                 hdc,
-                self.font_bold,
+                self.font_regular,
                 self.theme.accent,
                 &format!("{h_pct}%"),
                 &self.pos_h_val_rect,
@@ -5773,7 +5776,7 @@ impl AppState {
             let c = cfg_opt
                 .and_then(|c| c.color_override)
                 .unwrap_or_else(|| self.config.active_slot_color(0));
-            draw_rounded_box(
+            draw_swatch(
                 hdc,
                 &row.swatch_rect,
                 self.s(radii::SM),
@@ -5783,6 +5786,8 @@ impl AppState {
                 } else {
                     self.theme.border
                 },
+                1,
+                0,
             );
 
             self.paint_edit_field(hdc, row.name_edit_hwnd, &row.name_field_rect);
@@ -5850,21 +5855,25 @@ impl AppState {
         for i in 0..MAX_MODE_COLORS {
             let r = self.set_mode_swatch_rects[i];
             if let Some(&c) = active_palette.get(i) {
-                draw_rounded_box(
+                draw_swatch(
                     hdc,
                     &r,
                     self.s(radii::MD),
                     rgb_to_colorref(c),
                     self.theme.border,
+                    1,
+                    0,
                 );
             } else if !at_limit && i == active_palette.len() {
                 // Only the next empty slot shows "+" — remaining slots stay empty chrome
-                draw_rounded_box(
+                draw_swatch(
                     hdc,
                     &r,
                     self.s(radii::MD),
                     self.theme.surface_alt,
                     self.theme.border,
+                    1,
+                    0,
                 );
                 draw_text(
                     hdc,
@@ -5875,12 +5884,14 @@ impl AppState {
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
             } else {
-                draw_rounded_box(
+                draw_swatch(
                     hdc,
                     &r,
                     self.s(radii::MD),
                     self.theme.surface,
                     self.theme.hairline,
+                    1,
+                    0,
                 );
             }
         }
@@ -6342,6 +6353,7 @@ unsafe extern "system" fn wnd_proc(
 
         let st = &mut *state_ptr;
         st.dpi = GetDpiForWindow(hwnd).max(96);
+
         let hinst = GetModuleHandleW(null());
         st.load_app_icons(hinst);
         st.create_gdi_resources();
@@ -7214,8 +7226,8 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         null(),
     );
     for dir in SweepDirection::ALL {
-        // The core name stays ASCII for the CLI; the UI shows a real arrow.
-        let w = to_wide(&dir.display_name().replace("->", "\u{2192}"));
+        // The core name keeps its ASCII arrow for the CLI; Russo One has no arrow glyphs.
+        let w = to_wide(&dir.display_name().replace("->", "to"));
         SendMessageW(st.pos_sweep_combo, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
     }
 
@@ -7355,7 +7367,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
     st.pos_w_dec_btn = CreateWindowExW(
         0,
         to_wide("BUTTON").as_ptr(),
-        to_wide("\u{2212}").as_ptr(),
+        to_wide("\u{2013}").as_ptr(),
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
         0,
@@ -7385,7 +7397,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
     st.pos_h_dec_btn = CreateWindowExW(
         0,
         to_wide("BUTTON").as_ptr(),
-        to_wide("\u{2212}").as_ptr(),
+        to_wide("\u{2013}").as_ptr(),
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
         0,
@@ -8754,11 +8766,7 @@ unsafe fn draw_owner_combobox_item(st: &AppState, dis: &DRAWITEMSTRUCT) {
     };
     draw_text(
         hdc,
-        if selected {
-            st.font_bold
-        } else {
-            st.font_regular
-        },
+        st.font_regular,
         txt_col,
         &text,
         &txt_rc,
@@ -9127,6 +9135,105 @@ unsafe fn draw_rounded_box(hdc: HDC, rect: &RECT, radius: i32, fill: COLORREF, b
     SelectObject(hdc, old_pen);
     DeleteObject(br as _);
     DeleteObject(pen as _);
+}
+
+/// Signed distance from a point to the edge of a rounded rectangle centred on the origin
+/// (negative inside). `hw`/`hh` are the half extents and `r` the corner radius.
+fn rounded_rect_distance(px: f32, py: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = px.abs() - hw + r;
+    let qy = py.abs() - hh + r;
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    outside + qx.max(qy).min(0.0) - r
+}
+
+/// Coverage of one pixel by each layer of a swatch: `(ring, fill)`, each 0..=1 and summing to at
+/// most 1. The ring is the outermost `ring_px` of the shape, the fill starts `gap_px` inside it,
+/// and every inner edge is the outer edge offset inwards, so the corner radii stay concentric.
+fn swatch_coverage(d: f32, ring_px: f32, gap_px: f32) -> (f32, f32) {
+    let inside = |offset: f32| (0.5 - (d + offset)).clamp(0.0, 1.0);
+    let shape = inside(0.0);
+    let within_ring = inside(ring_px);
+    (shape - within_ring, inside(ring_px + gap_px))
+}
+
+/// Whether a ring would be hard to tell from the colour it surrounds (white on a pale swatch in
+/// Dark, ink on a near-black swatch in Light).
+fn ring_blends_into_fill(ring: COLORREF, fill: COLORREF) -> bool {
+    let luma = |c: COLORREF| {
+        0.2126 * (c & 0xFF) as f32 + 0.7152 * ((c >> 8) & 0xFF) as f32 + 0.0722 * ((c >> 16) & 0xFF) as f32
+    };
+    (luma(ring) - luma(fill)).abs() < 48.0
+}
+
+/// A colour swatch with one outline ring, drawn with anti-aliased corners.
+///
+/// `RoundRect` cannot do this: its corners are stepped and a thick pen gives an uneven ring, so
+/// the shape is composited per pixel over whatever is already in `hdc`. `corner` is a
+/// `theme::radii` token in pixels, used the way `RoundRect` uses it (the corner's diameter).
+/// `gap_px` leaves a band of the background between the ring and the colour.
+unsafe fn draw_swatch(
+    hdc: HDC,
+    rect: &RECT,
+    corner: i32,
+    fill: COLORREF,
+    ring: COLORREF,
+    ring_px: i32,
+    gap_px: i32,
+) {
+    let w = rect.right - rect.left;
+    let h = rect.bottom - rect.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let mut bmi: BITMAPINFO = zeroed();
+    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    let mem_dc = CreateCompatibleDC(hdc);
+    let mut bits: *mut core::ffi::c_void = null_mut();
+    let hbmp = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if hbmp.is_null() || bits.is_null() {
+        if !hbmp.is_null() {
+            DeleteObject(hbmp as _);
+        }
+        DeleteDC(mem_dc);
+        draw_rounded_box(hdc, rect, corner, fill, ring);
+        return;
+    }
+    let old = SelectObject(mem_dc, hbmp as _);
+    BitBlt(mem_dc, 0, 0, w, h, hdc, rect.left, rect.top, SRCCOPY);
+
+    let pixels = core::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+    let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+    let radius = (corner as f32 / 2.0).min(hw).min(hh);
+    let channels = |c: COLORREF| [(c & 0xFF) as f32, ((c >> 8) & 0xFF) as f32, ((c >> 16) & 0xFF) as f32];
+    let (ring_rgb, fill_rgb) = (channels(ring), channels(fill));
+    for y in 0..h {
+        for x in 0..w {
+            let d = rounded_rect_distance(x as f32 + 0.5 - hw, y as f32 + 0.5 - hh, hw, hh, radius);
+            let (ring_a, fill_a) = swatch_coverage(d, ring_px as f32, gap_px as f32);
+            if ring_a <= 0.0 && fill_a <= 0.0 {
+                continue;
+            }
+            let px = &mut pixels[(y * w + x) as usize];
+            let under = [((*px >> 16) & 0xFF) as f32, ((*px >> 8) & 0xFF) as f32, (*px & 0xFF) as f32];
+            let mut out = [0u32; 3];
+            for i in 0..3 {
+                let v = under[i] * (1.0 - ring_a - fill_a) + ring_rgb[i] * ring_a + fill_rgb[i] * fill_a;
+                out[i] = v.round().clamp(0.0, 255.0) as u32;
+            }
+            *px = 0xFF00_0000 | (out[0] << 16) | (out[1] << 8) | out[2];
+        }
+    }
+
+    BitBlt(hdc, rect.left, rect.top, w, h, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old);
+    DeleteObject(hbmp as _);
+    DeleteDC(mem_dc);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9530,7 +9637,7 @@ unsafe fn draw_pc_case_backdrop(hdc: HDC, cr: &RECT, theme: &Theme, dpi: u32) {
         right: shroud_rc.left + s(62),
         bottom: shroud_rc.bottom - s(4),
     };
-    let tiny_font = make_font(s(10).max(9), FW_SEMIBOLD);
+    let tiny_font = make_font(s(9).max(9));
     draw_text(
         hdc,
         tiny_font,
@@ -9651,6 +9758,49 @@ unsafe fn draw_pc_case_backdrop(hdc: HDC, cr: &RECT, theme: &Theme, dpi: u32) {
     DeleteObject(tiny_font as _);
 }
 
+/// Sweep direction as a small line arrow, or a ring for radial. Drawn rather than typed:
+/// Russo One has no arrow glyphs, and a fallback face would not match the rest of the text.
+unsafe fn draw_sweep_glyph(hdc: HDC, rc: &RECT, dir: SweepDirection, color: COLORREF) {
+    let cx = (rc.left + rc.right) / 2;
+    let cy = (rc.top + rc.bottom) / 2;
+    let half = ((rc.right - rc.left).min(rc.bottom - rc.top) / 2).max(3);
+    let pen = CreatePen(PS_SOLID, 1, color);
+    let old_pen = SelectObject(hdc, pen as _);
+    let (dx, dy) = match dir {
+        SweepDirection::LeftToRight => (1, 0),
+        SweepDirection::RightToLeft => (-1, 0),
+        SweepDirection::TopToBottom => (0, 1),
+        SweepDirection::BottomToTop => (0, -1),
+        SweepDirection::Radial => (0, 0),
+    };
+    if dx == 0 && dy == 0 {
+        let old_brush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
+        let r = half - 1;
+        Ellipse(hdc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+        SelectObject(hdc, old_brush);
+    } else {
+        let (tip_x, tip_y) = (cx + dx * half, cy + dy * half);
+        let head = (half * 3 / 5).max(2);
+        // LineTo leaves its end point unpainted, so each stroke runs one pixel past.
+        MoveToEx(hdc, cx - dx * half, cy - dy * half, null_mut());
+        LineTo(hdc, tip_x + dx, tip_y + dy);
+        MoveToEx(
+            hdc,
+            tip_x - dx * head - dy * head,
+            tip_y - dy * head - dx * head,
+            null_mut(),
+        );
+        LineTo(hdc, tip_x, tip_y);
+        LineTo(
+            hdc,
+            tip_x - dx * (head + 1) + dy * (head + 1),
+            tip_y - dy * (head + 1) + dx * (head + 1),
+        );
+    }
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as _);
+}
+
 /// Line height of a font in px (ascent + descent), the unit `DT_VCENTER` centres on.
 unsafe fn font_cell_height(font: HFONT) -> i32 {
     let hdc = CreateCompatibleDC(null_mut());
@@ -9744,6 +9894,7 @@ unsafe fn draw_frame(hdc: HDC, rect: &RECT, color: COLORREF) {
 
 unsafe fn draw_text(hdc: HDC, font: HFONT, color: COLORREF, text: &str, rect: &RECT, flags: u32) {
     let old = SelectObject(hdc, font as _);
+
     SetBkMode(hdc, TRANSPARENT as i32);
     SetTextColor(hdc, color);
     let w = to_wide(text);
@@ -9758,14 +9909,16 @@ unsafe fn draw_text(hdc: HDC, font: HFONT, color: COLORREF, text: &str, rect: &R
     SelectObject(hdc, old);
 }
 
-unsafe fn make_font(height: i32, weight: u32) -> HFONT {
-    let face = to_wide("Segoe UI");
+/// Russo One has a single weight. Asking GDI for a heavier one would only smear the outlines,
+/// so every font is created at the weight the file holds and emphasis comes from size and ink.
+unsafe fn make_font(height: i32) -> HFONT {
+    let face = to_wide(font::face_name());
     CreateFontW(
         -height,
         0,
         0,
         0,
-        weight as i32,
+        FW_NORMAL as i32,
         0,
         0,
         0,
@@ -9874,6 +10027,85 @@ mod tests {
         let merged2 = coalesce_worker_job(off_cur, anim_late, 5).expect("Lights Off must win");
         assert!(!merged2.request.power_on);
         assert_eq!(merged2.generation, 5);
+    }
+
+    /// Ring and fill coverage of the pixel at (`x`, `y`) in a `size`-pixel square swatch.
+    fn swatch_pixel(size: i32, corner: i32, ring_px: i32, gap_px: i32, x: i32, y: i32) -> (f32, f32) {
+        let half = size as f32 / 2.0;
+        let d = rounded_rect_distance(x as f32 + 0.5 - half, y as f32 + 0.5 - half, half, half, corner as f32 / 2.0);
+        swatch_coverage(d, ring_px as f32, gap_px as f32)
+    }
+
+    #[test]
+    fn selected_swatch_has_one_ring_of_even_thickness() {
+        let (size, corner, ring_px) = (37, 12, 2);
+        // Walking in from the middle of any side: exactly `ring_px` solid ring pixels, then
+        // nothing but fill. No second line further in.
+        for row in [size / 2, size / 3] {
+            let across: Vec<(f32, f32)> = (0..size).map(|x| swatch_pixel(size, corner, ring_px, 0, x, row)).collect();
+            let down: Vec<(f32, f32)> = (0..size).map(|y| swatch_pixel(size, corner, ring_px, 0, row, y)).collect();
+            for line in [across, down] {
+                for (i, &(ring, fill)) in line.iter().enumerate() {
+                    let from_edge = (i as i32).min(size - 1 - i as i32);
+                    if from_edge < ring_px {
+                        assert_eq!((ring, fill), (1.0, 0.0), "pixel {i} belongs to the ring");
+                    } else {
+                        assert_eq!((ring, fill), (0.0, 1.0), "pixel {i} belongs to the fill");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn swatch_corners_are_blended_and_stay_inside_the_rectangle() {
+        let (size, corner, ring_px) = (37, 12, 2);
+        // The very corner pixel is outside the rounded shape and is left untouched.
+        assert_eq!(swatch_pixel(size, corner, ring_px, 0, 0, 0), (0.0, 0.0));
+        // Along the corner arc there are partially covered pixels: that is the anti-aliasing.
+        let partial = (0..corner)
+            .flat_map(|y| (0..corner).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let (ring, fill) = swatch_pixel(size, corner, ring_px, 0, x, y);
+                ring + fill > 0.02 && ring + fill < 0.98
+            })
+            .count();
+        assert!(partial >= 4, "expected blended corner pixels, found {partial}");
+        // The four corners are mirror images of each other.
+        for (x, y) in [(1, 3), (2, 2), (4, 1), (5, 5)] {
+            let a = swatch_pixel(size, corner, ring_px, 0, x, y);
+            let b = swatch_pixel(size, corner, ring_px, 0, size - 1 - x, size - 1 - y);
+            assert!((a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn swatch_gap_separates_ring_from_fill_without_overlap() {
+        let (size, corner, ring_px, gap_px) = (37, 12, 2, 2);
+        let mid = size / 2;
+        let line: Vec<(f32, f32)> = (0..=mid).map(|x| swatch_pixel(size, corner, ring_px, gap_px, x, mid)).collect();
+        assert_eq!(&line[..5], &[(1.0, 0.0), (1.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 1.0)]);
+        for y in 0..size {
+            for x in 0..size {
+                let (ring, fill) = swatch_pixel(size, corner, ring_px, gap_px, x, y);
+                assert!(ring >= 0.0 && fill >= 0.0 && ring + fill <= 1.0 + 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn ring_gets_a_gap_only_when_it_would_vanish_into_the_colour() {
+        let white = 0x00FF_FFFF;
+        let ink = rgb_to_colorref(Rgb::new(18, 18, 20));
+        // Dark theme, white ring.
+        assert!(ring_blends_into_fill(white, rgb_to_colorref(Rgb::new(255, 255, 255))));
+        assert!(ring_blends_into_fill(white, rgb_to_colorref(Rgb::new(255, 246, 238))));
+        assert!(!ring_blends_into_fill(white, rgb_to_colorref(Rgb::new(206, 169, 114))));
+        assert!(!ring_blends_into_fill(white, rgb_to_colorref(Rgb::new(40, 38, 36))));
+        // Light theme, ink ring.
+        assert!(ring_blends_into_fill(ink, rgb_to_colorref(Rgb::new(40, 38, 36))));
+        assert!(!ring_blends_into_fill(ink, rgb_to_colorref(Rgb::new(206, 169, 114))));
+        assert!(!ring_blends_into_fill(ink, rgb_to_colorref(Rgb::new(255, 255, 255))));
     }
 
     #[test]

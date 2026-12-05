@@ -1,6 +1,6 @@
 # Minimal RGB
 
-Ultra-lightweight native Windows motherboard & GPU RGB controller built in Rust + Win32 (~570 KB single `.exe`, ~3.4 MB RAM, zero kernel drivers, zero runtime dependencies).
+Ultra-lightweight native Windows motherboard & GPU RGB controller built in Rust + Win32 (~740 KB single `.exe`, ~3 MB RAM in the tray, zero kernel drivers, zero runtime dependencies).
 
 ## Download & Run (Windows 10/11 64-bit)
 
@@ -20,7 +20,11 @@ Ultra-lightweight native Windows motherboard & GPU RGB controller built in Rust 
 - **Light & Dark Mode**: Live-switchable `System`, `Dark`, and `Light` themes in **Settings**.
 - **System Tray Persistence**: Close button (`X`) minimizes cleanly into the Windows tray overflow menu instead of exiting, with optional **Start with Windows**.
 - **Per-Header Control & Custom Names**: Enable/disable individual headers, rename headers to match your build (e.g. *Top Fans*, *AIO Pump*), override colors per header, set 5V ARGB LED counts, and calibrate 12V RGB wire order.
-- **Full CLI Support**: `--detect`, `--apply`, `--color #RRGGBB`, `--brightness 0-100`, `--mode <mode>`, `--off`, `--minimized`, `--install`, `--uninstall`.
+- **Full CLI Support**: `--detect`, `--apply`, `--color #RRGGBB`, `--brightness 0-100`, `--mode <mode>`, `--off`, `--minimized`, `--install`, `--uninstall`, `--licenses`.
+
+## Typeface
+
+The interface is set in [Russo One](https://fonts.google.com/specimen/Russo+One) by Jovanny Lemonad, used under the [SIL Open Font License 1.1](crates/rgb-app/assets/fonts/OFL.txt). The font file is embedded unmodified in the executable and loaded for this app only when it starts, so nothing is installed on your PC and there is no second file to keep next to the `.exe`. Run `minimal-rgb.exe --licenses` to print the licence.
 
 ## Building from Source
 

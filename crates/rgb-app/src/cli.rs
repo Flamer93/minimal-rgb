@@ -1,3 +1,4 @@
+use crate::ui::font::RUSSO_ONE_LICENSE;
 use crate::ui::{WINDOW_CLASS, WM_RELOAD_CONFIG};
 use core::ptr::null;
 use rgb_core::{AppConfig, Controller, HardwareMode, Rgb};
@@ -20,6 +21,7 @@ pub enum CliCommand {
         start_minimized: bool,
     },
     Help,
+    Licenses,
     Detect,
     DumpHid,
     Install,
@@ -58,6 +60,7 @@ pub fn parse_args(args: &[String]) -> Result<CliCommand, String> {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => return Ok(CliCommand::Help),
+            "--licenses" => return Ok(CliCommand::Licenses),
             "--detect" | "--list" => detect = true,
             "--dump-hid" => dump_hid = true,
             "--install" => install = true,
@@ -155,7 +158,15 @@ OPTIONS:
   --install              Install as a per-user Windows app (Start Menu & Installed Apps)
   --uninstall            Remove Windows app registration and Start Menu shortcut
   --mock                 Use virtual mock motherboard (safe for UI/CLI testing)
+  --licenses             Print the licence of the bundled Russo One font
   -h, --help             Print this help message"
+    );
+}
+
+pub fn print_licenses() {
+    println!(
+        "Minimal RGB draws its text in Russo One, which is built into this executable.\n\n\
+         Russo One\n{RUSSO_ONE_LICENSE}"
     );
 }
 
@@ -163,6 +174,10 @@ pub fn execute(cmd: CliCommand) -> i32 {
     match cmd {
         CliCommand::Help => {
             print_help();
+            0
+        }
+        CliCommand::Licenses => {
+            print_licenses();
             0
         }
         CliCommand::Detect => run_detect(),
@@ -526,6 +541,10 @@ mod tests {
             }
         );
         assert_eq!(parse_args(&args(&["--help"])).unwrap(), CliCommand::Help);
+        assert_eq!(
+            parse_args(&args(&["--licenses"])).unwrap(),
+            CliCommand::Licenses
+        );
         assert!(parse_args(&args(&["--unknown"])).is_err());
         assert!(parse_args(&args(&["--mode", "flash"])).is_err());
         assert!(parse_args(&args(&["--mode", "double_flash"])).is_err());
