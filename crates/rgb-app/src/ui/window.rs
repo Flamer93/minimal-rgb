@@ -1,5 +1,5 @@
 use crate::ui::aa;
-use crate::ui::color_picker::PickerBitmaps;
+use crate::ui::color_picker::{self, PickerBitmaps};
 use crate::ui::font;
 use crate::ui::theme::{
     apply_combobox_theme, apply_control_theme, apply_titlebar_theme, blend_colorref,
@@ -227,8 +227,8 @@ enum ActiveTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragTarget {
     None,
-    SvBox,
-    HueBar,
+    ColorWheel,
+    ValueBar,
     LayoutItem,
     ResizeLayoutWidth,
     ResizeLayoutHeight,
@@ -593,8 +593,8 @@ struct AppState {
     tab_rects: [RECT; 3],
     slot1_pill_rect: RECT,
     slot2_pill_rect: RECT,
-    sv_rect: RECT,
-    hue_rect: RECT,
+    wheel_rect: RECT,
+    value_rect: RECT,
     preview_swatch_rect: RECT,
     preset_rects: [RECT; 8],
     custom_rects: [RECT; CUSTOM_COLOR_SLOTS],
@@ -933,8 +933,8 @@ impl AppState {
             tab_rects: [zero_rect(); 3],
             slot1_pill_rect: zero_rect(),
             slot2_pill_rect: zero_rect(),
-            sv_rect: zero_rect(),
-            hue_rect: zero_rect(),
+            wheel_rect: zero_rect(),
+            value_rect: zero_rect(),
             preview_swatch_rect: zero_rect(),
             preset_rects: [zero_rect(); 8],
             custom_rects: [zero_rect(); CUSTOM_COLOR_SLOTS],
@@ -2297,24 +2297,26 @@ impl AppState {
         }
 
         let is_music_mode = self.config.mode == HardwareMode::MusicSync;
-        // The SV box takes whatever height the column has left, so the picker always ends on
-        // the same line as the right column.
-        let hue_h = self.s(24);
-        let hue_gap = self.s(12);
-        let sv_h = (content_bottom - hue_h - hue_gap - y).max(self.s(120));
-        self.sv_rect = RECT {
-            left: left_x,
+        // Circular hue/saturation wheel, sized to the square that fits the left column, with a
+        // value (brightness of the colour) strip underneath.
+        let value_h = self.s(24);
+        let value_gap = self.s(12);
+        let avail_h = (content_bottom - value_h - value_gap - y).max(self.s(120));
+        let side = avail_h.min(left_w).max(self.s(120));
+        let wheel_x = left_x + (left_w - side) / 2;
+        self.wheel_rect = RECT {
+            left: wheel_x,
             top: y,
-            right: left_r,
-            bottom: y + sv_h,
+            right: wheel_x + side,
+            bottom: y + side,
         };
-        y += sv_h + hue_gap;
+        y += side + value_gap;
 
-        self.hue_rect = RECT {
+        self.value_rect = RECT {
             left: left_x,
             top: y,
             right: left_r,
-            bottom: y + hue_h,
+            bottom: y + value_h,
         };
 
         // Controls card. Its content is inset like a Settings card.
@@ -3145,13 +3147,10 @@ impl AppState {
         self.sync_combo_metrics();
     }
 
-    fn update_from_sv_point(&mut self, hwnd: HWND, x: i32, y: i32) {
-        let w = (self.sv_rect.right - self.sv_rect.left - 1).max(1);
-        let h = (self.sv_rect.bottom - self.sv_rect.top - 1).max(1);
-        let cx = (x - self.sv_rect.left).clamp(0, w);
-        let cy = (y - self.sv_rect.top).clamp(0, h);
-        self.hsv.s = cx as f32 / w as f32;
-        self.hsv.v = 1.0 - (cy as f32 / h as f32);
+    fn update_from_wheel_point(&mut self, hwnd: HWND, x: i32, y: i32) {
+        let (h, s) = color_picker::hsv_from_wheel_point(&self.wheel_rect, x, y);
+        self.hsv.h = h;
+        self.hsv.s = s;
         let rgb = self.hsv.to_rgb();
         self.set_editing_color(rgb);
         self.config.power_on = true;
@@ -3163,10 +3162,8 @@ impl AppState {
         self.schedule_live_preview(hwnd);
     }
 
-    fn update_from_hue_point(&mut self, hwnd: HWND, x: i32) {
-        let w = (self.hue_rect.right - self.hue_rect.left - 1).max(1);
-        let cx = (x - self.hue_rect.left).clamp(0, w);
-        self.hsv.h = (cx as f32 / w as f32) * 359.9;
+    fn update_from_value_point(&mut self, hwnd: HWND, x: i32) {
+        self.hsv.v = color_picker::value_from_strip_point(&self.value_rect, x);
         let rgb = self.hsv.to_rgb();
         self.set_editing_color(rgb);
         self.config.power_on = true;
@@ -3584,55 +3581,43 @@ impl AppState {
             }
         }
 
-        let sv_w = (self.sv_rect.right - self.sv_rect.left).max(1);
-        let sv_h = (self.sv_rect.bottom - self.sv_rect.top).max(1);
-        let hue_w = (self.hue_rect.right - self.hue_rect.left).max(1);
-        let hue_h = (self.hue_rect.bottom - self.hue_rect.top).max(1);
+        let wheel_side = (self.wheel_rect.right - self.wheel_rect.left).max(1);
+        let value_w = (self.value_rect.right - self.value_rect.left).max(1);
+        let value_h = (self.value_rect.bottom - self.value_rect.top).max(1);
 
-        self.bitmaps.ensure_size(hdc, sv_w, sv_h, hue_w, hue_h);
-        self.bitmaps.render_sv_if_needed(self.hsv.h);
+        self.bitmaps.ensure_size(hdc, wheel_side, value_w, value_h);
+        self.bitmaps.render_wheel_if_needed(self.hsv.v);
+        self.bitmaps.render_value_if_needed(self.hsv.h, self.hsv.s);
 
-        // 2D SV gradient box + strictly clipped picker dot
-        self.bitmaps.blit_sv(hdc, self.sv_rect.left, self.sv_rect.top);
-        let saved_sv = SaveDC(hdc);
-        IntersectClipRect(
-            hdc,
-            self.sv_rect.left,
-            self.sv_rect.top,
-            self.sv_rect.right,
-            self.sv_rect.bottom,
-        );
-        let dot_x = (self.sv_rect.left + (self.hsv.s * (sv_w - 1) as f32).round() as i32)
-            .clamp(self.sv_rect.left, self.sv_rect.right - 1);
-        let dot_y = (self.sv_rect.top + ((1.0 - self.hsv.v) * (sv_h - 1) as f32).round() as i32)
-            .clamp(self.sv_rect.top, self.sv_rect.bottom - 1);
-        draw_clipped_picker_dot(hdc, dot_x, dot_y, self.s(7), active_col);
-        RestoreDC(hdc, saved_sv);
-        draw_frame(hdc, &self.sv_rect, self.theme.border);
-
-        // Hue rainbow bar + clipped thumb
+        // Circular hue/saturation wheel + picker dot on the selected colour.
         self.bitmaps
-            .blit_hue(hdc, self.hue_rect.left, self.hue_rect.top);
-        let saved_hue = SaveDC(hdc);
+            .blit_wheel(hdc, self.wheel_rect.left, self.wheel_rect.top);
+        let (dot_x, dot_y) =
+            color_picker::wheel_point_from_hsv(&self.wheel_rect, self.hsv.h, self.hsv.s);
+        draw_clipped_picker_dot(hdc, dot_x, dot_y, self.s(7), active_col);
+
+        // Value strip: black on the left to the selected hue/sat at full brightness on the right.
+        self.bitmaps
+            .blit_value(hdc, self.value_rect.left, self.value_rect.top);
+        let saved_value = SaveDC(hdc);
         IntersectClipRect(
             hdc,
-            self.hue_rect.left,
-            self.hue_rect.top,
-            self.hue_rect.right,
-            self.hue_rect.bottom,
+            self.value_rect.left,
+            self.value_rect.top,
+            self.value_rect.right,
+            self.value_rect.bottom,
         );
-        let hx = (self.hue_rect.left
-            + ((self.hsv.h / 360.0) * (hue_w - 1) as f32).round() as i32)
-            .clamp(self.hue_rect.left + self.s(3), self.hue_rect.right - self.s(4));
+        let vx = color_picker::strip_x_from_value(&self.value_rect, self.hsv.v)
+            .clamp(self.value_rect.left + self.s(3), self.value_rect.right - self.s(4));
         let thumb_rc = RECT {
-            left: hx - self.s(3),
-            top: self.hue_rect.top + 1,
-            right: hx + self.s(4),
-            bottom: self.hue_rect.bottom - 1,
+            left: vx - self.s(3),
+            top: self.value_rect.top + 1,
+            right: vx + self.s(4),
+            bottom: self.value_rect.bottom - 1,
         };
         draw_rounded_box(hdc, &thumb_rc, self.s(radii::XS), 0x00FFFFFF, 0x00101014);
-        RestoreDC(hdc, saved_hue);
-        draw_frame(hdc, &self.hue_rect, self.theme.border);
+        RestoreDC(hdc, saved_value);
+        draw_frame(hdc, &self.value_rect, self.theme.border);
 
         // Frosted card behind the Lighting controls, same shell as a Settings card.
         draw_frosted_box(
@@ -6472,16 +6457,16 @@ unsafe extern "system" fn wnd_proc(
                         return 0;
                     }
                 }
-                if pt_in_rect(x, y, &st.sv_rect) {
-                    st.drag = DragTarget::SvBox;
+                if pt_in_rect(x, y, &st.wheel_rect) {
+                    st.drag = DragTarget::ColorWheel;
                     SetCapture(hwnd);
-                    st.update_from_sv_point(hwnd, x, y);
+                    st.update_from_wheel_point(hwnd, x, y);
                     return 0;
                 }
-                if pt_in_rect(x, y, &st.hue_rect) {
-                    st.drag = DragTarget::HueBar;
+                if pt_in_rect(x, y, &st.value_rect) {
+                    st.drag = DragTarget::ValueBar;
                     SetCapture(hwnd);
-                    st.update_from_hue_point(hwnd, x);
+                    st.update_from_value_point(hwnd, x);
                     return 0;
                 }
                 if pt_in_rect(x, y, &st.mode_pill_rect) {
@@ -6769,8 +6754,8 @@ unsafe extern "system" fn wnd_proc(
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 match st.drag {
-                    DragTarget::SvBox => st.update_from_sv_point(hwnd, x, y),
-                    DragTarget::HueBar => st.update_from_hue_point(hwnd, x),
+                    DragTarget::ColorWheel => st.update_from_wheel_point(hwnd, x, y),
+                    DragTarget::ValueBar => st.update_from_value_point(hwnd, x),
                     DragTarget::LayoutItem => {
                         let (ox, oy) = st.drag_layout_offset;
                         let (nx, ny) = st.canvas_point_to_norm(x - ox, y - oy);

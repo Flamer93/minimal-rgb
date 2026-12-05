@@ -168,7 +168,7 @@ impl fmt::Display for Rgb {
     }
 }
 
-/// HSV color representation for the 2D Saturation/Value + Hue picker.
+/// HSV colour representation for the circular hue/saturation wheel and value strip.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hsv {
     /// Hue in degrees `[0.0, 360.0)`.
