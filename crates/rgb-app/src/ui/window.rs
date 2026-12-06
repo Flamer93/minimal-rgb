@@ -152,6 +152,8 @@ const CARD_HEAD_H: i32 = 50;
 const TRACK_INSET: i32 = 10;
 /// Space under the shared footer (Quit / Apply & Save) above the window edge (~12–16px).
 const FOOTER_BOTTOM_PAD: i32 = 16;
+/// Shared outer gap between peer boxes (Settings cards, Lighting panel→devices, Position stacks).
+const BOX_GAP: i32 = 12;
 
 const TIMER_DEBOUNCE_PREVIEW: usize = 1;
 const TIMER_AUDIO_METER: usize = 2;
@@ -2559,7 +2561,8 @@ impl AppState {
         let apply_h = self.s(40);
         let footer_bottom_pad = self.s(FOOTER_BOTTOM_PAD);
         let bottom_y = self.s(BASE_HEIGHT) - footer_bottom_pad - apply_h;
-        let content_bottom = bottom_y - self.s(space::MD);
+        // Same 16px band above the footer buttons as below them (FOOTER_BOTTOM_PAD).
+        let content_bottom = bottom_y - footer_bottom_pad;
 
         // ==================== TAB 1: LIGHTING ====================
         // Left column: the picker. Right column: color controls, then the device readout.
@@ -2830,7 +2833,7 @@ impl AppState {
         // Device readout fills the rest of the right column.
         self.dev_panel_rect = RECT {
             left: right_x,
-            top: self.light_panel_rect.bottom + self.s(12),
+            top: self.light_panel_rect.bottom + self.s(BOX_GAP),
             right: right_x + right_w,
             bottom: content_bottom,
         };
@@ -2882,7 +2885,7 @@ impl AppState {
 
         // Inspector: three rows of equal-height controls, inset to line up with the header
         // table below it. Row 1 is the selection, row 2 its type, row 3 its size.
-        let insp_top = pos_top_y + pos_ctrl_h + self.s(space::SM);
+        let insp_top = pos_top_y + pos_ctrl_h + self.s(BOX_GAP);
         let insp_pad_y = self.s(12);
         let insp_row_gap = self.s(8);
         let insp_inset = self.s(space::MD);
@@ -2981,8 +2984,8 @@ impl AppState {
         // Rows share leftover height; reserve reset buttons + a useful help panel below them
         // so Position never ends in empty black under Reset All / Reset Names.
         let hdr_reset_h = self.s(28);
-        let reset_gap = self.s(8);
-        let help_gap = self.s(10);
+        let reset_gap = self.s(BOX_GAP);
+        let help_gap = self.s(BOX_GAP);
         let help_min = self.s(152);
         let hdr_rows_avail =
             content_bottom - hy - reset_gap - hdr_reset_h - help_gap - help_min;
@@ -3106,9 +3109,8 @@ impl AppState {
         let btn_h = self.s(32);
         let btn_dy = (btn_h - field_h) / 2;
         let status_h = self.s(20);
-        let status_gap = self.s(4);
         let bottom_pad = self.s(space::SM);
-        let card_gap = self.s(12);
+        let card_gap = self.s(BOX_GAP);
         let stack_top = content_y;
         let stack_h = (content_bottom - stack_top).max(self.s(320));
         let unit_h = (stack_h - card_gap * 2) / 3;
@@ -3208,13 +3210,8 @@ impl AppState {
             self.set_music_gain_row_rect = zero_rect();
             fan_y + field_h
         };
-        // Tight to controls + two status lines — no empty middle stretch.
-        let lighting_h = (lighting_body_bot - sy)
-            + self.s(8)
-            + status_h
-            + status_gap
-            + status_h
-            + bottom_pad;
+        // Tight to controls + one status line — no empty middle stretch.
+        let lighting_h = (lighting_body_bot - sy) + self.s(8) + status_h + bottom_pad;
         let hardware_h = (stack_h - lighting_h - card_gap).max(self.s(160));
 
         self.set_card_appear_rect = RECT {
@@ -6517,23 +6514,14 @@ impl AppState {
             );
         }
 
-        // Two useful status lines packed directly under the last control (no empty hole).
+        // One status line under the last control (merged from the former two-row footer).
         let status_h = self.s(20);
-        let status_gap = self.s(4);
         let bottom_pad = self.s(space::SM);
         let power = if self.config.power_on && self.config.mode != HardwareMode::Off {
             "On"
         } else {
             "Off"
         };
-        let lighting_status = format!(
-            "Live · {} · Brightness {}% · Lights {} · {} color{}",
-            self.config.mode.display_name(),
-            self.config.brightness.min(100),
-            power,
-            active_palette.len(),
-            if active_palette.len() == 1 { "" } else { "s" }
-        );
         let enabled_headers = self
             .config
             .headers
@@ -6541,9 +6529,16 @@ impl AppState {
             .filter(|h| h.enabled)
             .count();
         let gpu_sync_bit = if self.config.sync_gpu { "on" } else { "off" };
-        let lighting_apply = format!(
-            "Applies to {enabled_headers} enabled header{} · GPU sync {gpu_sync_bit}",
-            if enabled_headers == 1 { "" } else { "s" }
+        let lighting_status = format!(
+            "Live · {} · Brightness {}% · {} · {} color{} · {} header{} · GPU sync {}",
+            self.config.mode.display_name(),
+            self.config.brightness.min(100),
+            power,
+            active_palette.len(),
+            if active_palette.len() == 1 { "" } else { "s" },
+            enabled_headers,
+            if enabled_headers == 1 { "" } else { "s" },
+            gpu_sync_bit,
         );
         let light_after = if self.set_music_gain_row_rect.bottom > self.set_music_gain_row_rect.top
         {
@@ -6551,8 +6546,7 @@ impl AppState {
         } else {
             fan_rc.bottom
         };
-        let light_line1_top = light_after + self.s(8);
-        let light_line2_top = light_line1_top + status_h + status_gap;
+        let light_line_top = light_after + self.s(8);
         draw_text(
             hdc,
             self.font_small,
@@ -6560,22 +6554,9 @@ impl AppState {
             &lighting_status,
             &RECT {
                 left: card_l,
-                top: light_line1_top,
+                top: light_line_top,
                 right: card_r,
-                bottom: light_line1_top + status_h,
-            },
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-        draw_text(
-            hdc,
-            self.font_small,
-            self.theme.muted,
-            &lighting_apply,
-            &RECT {
-                left: card_l,
-                top: light_line2_top,
-                right: card_r,
-                bottom: light_line2_top + status_h,
+                bottom: light_line_top + status_h,
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
@@ -6614,16 +6595,14 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
         let resolved = if self.theme.dark { "Dark" } else { "Light" };
-        let theme_status = match self.config.theme {
-            ThemePreference::System => format!("Active: {resolved} (from Windows)"),
-            ThemePreference::Dark | ThemePreference::Light => {
-                format!("Active: {resolved} (forced)")
-            }
+        let theme_src = match self.config.theme {
+            ThemePreference::System => "from Windows",
+            ThemePreference::Dark | ThemePreference::Light => "forced",
         };
         let scale_pct = ((self.dpi as f32 / 96.0) * 100.0).round() as i32;
-        let theme_display = format!("Display · {} DPI · UI scale {scale_pct}%", self.dpi);
-        let theme_line2_top = self.set_card_theme_rect.bottom - bottom_pad - status_h;
-        let theme_line1_top = theme_line2_top - status_gap - status_h;
+        let theme_status =
+            format!("Active: {resolved} ({theme_src}) · {} DPI · UI scale {scale_pct}%", self.dpi);
+        let theme_line_top = self.set_card_theme_rect.bottom - bottom_pad - status_h;
         draw_text(
             hdc,
             self.font_small,
@@ -6631,22 +6610,9 @@ impl AppState {
             &theme_status,
             &RECT {
                 left: theme_card_l,
-                top: theme_line1_top,
+                top: theme_line_top,
                 right: theme_card_r,
-                bottom: theme_line1_top + status_h,
-            },
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-        draw_text(
-            hdc,
-            self.font_small,
-            self.theme.muted,
-            &theme_display,
-            &RECT {
-                left: theme_card_l,
-                top: theme_line2_top,
-                right: theme_card_r,
-                bottom: theme_line2_top + status_h,
+                bottom: theme_line_top + status_h,
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
@@ -6665,10 +6631,9 @@ impl AppState {
         } else {
             "Startup off in Windows"
         };
-        let tray_status = format!("{close_bit} · {startup_bit}");
-        let tray_extra = "Lighting keeps running in the tray · Open uses the same splash";
-        let tray_line2_top = self.set_card_bg_rect.bottom - bottom_pad - status_h;
-        let tray_line1_top = tray_line2_top - status_gap - status_h;
+        let tray_status =
+            format!("{close_bit} · {startup_bit} · Runs in tray · Open uses splash");
+        let tray_line_top = self.set_card_bg_rect.bottom - bottom_pad - status_h;
         draw_text(
             hdc,
             self.font_small,
@@ -6676,22 +6641,9 @@ impl AppState {
             &tray_status,
             &RECT {
                 left: tray_l,
-                top: tray_line1_top,
+                top: tray_line_top,
                 right: tray_r,
-                bottom: tray_line1_top + status_h,
-            },
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-        draw_text(
-            hdc,
-            self.font_small,
-            self.theme.muted,
-            tray_extra,
-            &RECT {
-                left: tray_l,
-                top: tray_line2_top,
-                right: tray_r,
-                bottom: tray_line2_top + status_h,
+                bottom: tray_line_top + status_h,
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
@@ -6724,51 +6676,38 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
         let sync_bit = if self.config.sync_gpu {
-            "Sync enabled"
+            "Sync on"
         } else {
-            "Sync disabled"
+            "Sync off"
         };
-        let gpu_detail = match &self.gpu {
-            Some(g) if g.zone_count > 0 => {
-                format!(
-                    "{sync_bit} · {} zone{}",
-                    g.zone_count,
-                    if g.zone_count == 1 { "" } else { "s" }
-                )
+        let gpu_status = match &self.gpu {
+            Some(g) if g.zone_count > 0 && self.config.sync_gpu => format!(
+                "{sync_bit} · {} zone{} · Follows motherboard palette",
+                g.zone_count,
+                if g.zone_count == 1 { "" } else { "s" }
+            ),
+            Some(g) if g.zone_count > 0 => format!(
+                "{sync_bit} · {} zone{} · Motherboard stays independent",
+                g.zone_count,
+                if g.zone_count == 1 { "" } else { "s" }
+            ),
+            Some(_) if self.config.sync_gpu => {
+                format!("{sync_bit} · Follows motherboard palette")
             }
-            Some(_) => sync_bit.to_string(),
-            None => format!("{sync_bit} · Re-scan after plugging a supported GPU"),
+            Some(_) => format!("{sync_bit} · Motherboard stays independent"),
+            None => format!("{sync_bit} · No GPU via I2C · Re-scan after plugging one"),
         };
-        let gpu_extra = if self.config.sync_gpu {
-            "Zones follow the motherboard palette while sync is on"
-        } else {
-            "Motherboard lighting stays independent while sync is off"
-        };
-        let gpu_line2_top = self.set_card_gpu_rect.bottom - bottom_pad - status_h;
-        let gpu_line1_top = gpu_line2_top - status_gap - status_h;
+        let gpu_line_top = self.set_card_gpu_rect.bottom - bottom_pad - status_h;
         draw_text(
             hdc,
             self.font_small,
             self.theme.muted,
-            &gpu_detail,
+            &gpu_status,
             &RECT {
                 left: gpu_l,
-                top: gpu_line1_top,
+                top: gpu_line_top,
                 right: gpu_r,
-                bottom: gpu_line1_top + status_h,
-            },
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-        draw_text(
-            hdc,
-            self.font_small,
-            self.theme.muted,
-            gpu_extra,
-            &RECT {
-                left: gpu_l,
-                top: gpu_line2_top,
-                right: gpu_r,
-                bottom: gpu_line2_top + status_h,
+                bottom: gpu_line_top + status_h,
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
