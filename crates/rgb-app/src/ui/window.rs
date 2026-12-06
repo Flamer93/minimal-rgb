@@ -3079,17 +3079,19 @@ impl AppState {
 
         // Equal-width columns; each card sizes tightly to controls + useful status lines
         // (no equal-height stretch, no empty bottom padding).
+        // Column gutter matches the shared page grid; vertical card gap is ~2× a status line
+        // (see settings-gap-target.png: Appearance → System Tray).
         let set_gap = col_gap;
         let set_col_w = (page_w - set_gap) / 2;
         let set_left_x = page_pad;
         let set_right_x = set_left_x + set_col_w + set_gap;
-        let card_gap = self.s(12);
         let card_head = self.s(CARD_HEAD_H);
         let field_h = self.s(FIELD_H);
         let btn_h = self.s(32);
         let btn_dy = (btn_h - field_h) / 2;
         let status_h = self.s(20);
         let status_gap = self.s(4);
+        let card_gap = status_h * 2;
         // Tight edge margin only — dead space is filled with another status line, not padding.
         let bottom_pad = self.s(space::SM);
         let stack_top = content_y;
