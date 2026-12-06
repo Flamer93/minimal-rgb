@@ -33,9 +33,11 @@ pub fn is_startup_enabled() -> bool {
 }
 
 /// Enable or disable the logon entry in `HKCU\Run`.
-/// When `background` is true, launches `"<exe>" --minimized` into the system tray and applies lighting.
-/// Otherwise runs `"<exe>" --apply` as a zero-resident oneshot.
-pub fn set_startup_enabled(enabled: bool, exe_path: &Path, background: bool) -> Result<(), String> {
+///
+/// Always registers a **direct** launch of the EXE with `--minimized` (tray + apply lighting).
+/// Never wraps through `cmd.exe` / a `.bat`, and never uses the headless `--apply` CLI path —
+/// those can flash a console window at logon and make the app look untrusted.
+pub fn set_startup_enabled(enabled: bool, exe_path: &Path) -> Result<(), String> {
     let key_w = to_wide(RUN_KEY);
     let val_w = to_wide(VALUE_NAME);
     let mut hkey: HKEY = null_mut();
@@ -57,8 +59,7 @@ pub fn set_startup_enabled(enabled: bool, exe_path: &Path, background: bool) -> 
     }
 
     let result = if enabled {
-        let flag = if background { "--minimized" } else { "--apply" };
-        let cmd = format!("\"{}\" {flag}", exe_path.display());
+        let cmd = format!("\"{}\" --minimized", exe_path.display());
         let cmd_w = to_wide(&cmd);
         let byte_len = (cmd_w.len() * 2) as u32;
         let res = unsafe {

@@ -98,7 +98,7 @@ pub fn install_windows_app(source_exe: &Path) -> Result<InstallResult, String> {
     place_tray_icon_in_overflow();
 
     if is_startup_enabled() {
-        let _ = set_startup_enabled(true, &target_exe, true);
+        let _ = set_startup_enabled(true, &target_exe);
     }
 
     unsafe {
@@ -114,7 +114,7 @@ pub fn install_windows_app(source_exe: &Path) -> Result<InstallResult, String> {
 /// Cleanly remove Windows Start Menu shortcut, Installed Apps entry, App Paths, Startup Run entry,
 /// and installed binary (best-effort if currently running from the installed path).
 pub fn uninstall_windows_app() -> Result<(), String> {
-    let _ = set_startup_enabled(false, Path::new("minimal-rgb.exe"), true);
+    let _ = set_startup_enabled(false, Path::new("minimal-rgb.exe"));
     let _ = fs::remove_file(start_menu_shortcut_path());
     delete_reg_tree(UNINSTALL_REG_KEY);
     delete_reg_tree(APP_PATHS_REG_KEY);

@@ -6486,9 +6486,11 @@ pub fn run_gui(use_mock: bool, start_minimized: bool) -> Result<(), String> {
 
         let st = &mut *state_ptr;
         if start_minimized {
+            // Keep the main window invisible for the whole cold start — never let a blank
+            // HWND flash (reads as a "terminal") before tray + lighting apply finish.
+            ShowWindow(hwnd, SW_HIDE);
             st.install_tray_icon(hwnd);
             st.send_apply(hwnd, false);
-            ShowWindow(hwnd, SW_HIDE);
         } else {
             st.start_open_animation(hwnd);
             if st.needs_effect_engine() {
@@ -8361,18 +8363,14 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             } else {
                 st.remove_tray_icon(hwnd);
             }
-            if st.config.apply_at_startup {
-                if let Ok(exe) = preferred_startup_exe() {
-                    let _ = set_startup_enabled(true, &exe, checked);
-                }
-            }
+            // Close-to-tray must not rewrite Startup: logon always uses --minimized.
             st.save_config_silent();
         }
         ID_SET_STARTUP_CHK => {
             let checked = SendMessageW(st.set_startup_chk, BM_GETCHECK, 0, 0) != 0;
             st.config.apply_at_startup = checked;
             if let Ok(exe) = preferred_startup_exe() {
-                let _ = set_startup_enabled(checked, &exe, st.config.run_in_background);
+                let _ = set_startup_enabled(checked, &exe);
             }
             st.save_config_silent();
         }
@@ -8396,7 +8394,7 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
                 Ok(r) => {
                     st.install_status_note = format!("Installed: {}", r.exe_path.display());
                     if st.config.apply_at_startup {
-                        let _ = set_startup_enabled(true, &r.exe_path, st.config.run_in_background);
+                        let _ = set_startup_enabled(true, &r.exe_path);
                     }
                     InvalidateRect(hwnd, null(), 0);
                 }
