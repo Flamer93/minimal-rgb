@@ -186,6 +186,18 @@ impl PickerBitmaps {
         }
     }
 
+    /// Drop wheel/value DIBs so tray-idle holds no picker pixels. Rebuilt on next paint.
+    pub fn release(&mut self) {
+        self.free_wheel();
+        self.free_value();
+        self.wheel_side = 0;
+        self.wheel_last_v = -1.0;
+        self.value_w = 0;
+        self.value_h = 0;
+        self.value_last_h = -1.0;
+        self.value_last_s = -1.0;
+    }
+
     fn free_wheel(&mut self) {
         if !self.wheel_bmp.is_null() {
             unsafe {

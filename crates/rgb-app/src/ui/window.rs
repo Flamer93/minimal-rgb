@@ -317,6 +317,7 @@ impl EffectEngine {
         initial: EffectSnapshot,
         worker_tx: mpsc::Sender<WorkerJob>,
         level_pct: Arc<AtomicU8>,
+        ui_hidden: Arc<AtomicBool>,
     ) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let snapshot = Arc::new(Mutex::new(initial));
@@ -324,6 +325,7 @@ impl EffectEngine {
         let run_flag = Arc::clone(&running);
         let snap_ref = Arc::clone(&snapshot);
         let lvl_ref = Arc::clone(&level_pct);
+        let hidden_ref = Arc::clone(&ui_hidden);
 
         let handle = thread::spawn(move || {
             let mut loopback: Option<WasapiLoopback> = None;
@@ -339,6 +341,7 @@ impl EffectEngine {
                     Ok(g) => g.clone(),
                     Err(_) => break,
                 };
+                let ui_hidden = hidden_ref.load(Ordering::Relaxed);
                 let now = Instant::now();
                 let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.0, 0.25);
                 last_tick = now;
@@ -467,7 +470,26 @@ impl EffectEngine {
                     });
                 }
 
-                thread::sleep(Duration::from_millis(45));
+                // Slower ticks when the UI is in the tray, when Static is rotating a
+                // multi-colour ring, or when the last frame did not need a hardware write.
+                let sleep_ms = if !changed {
+                    if ui_hidden {
+                        2_000
+                    } else {
+                        500
+                    }
+                } else if snap.mode == HardwareMode::Static {
+                    if ui_hidden {
+                        150
+                    } else {
+                        80
+                    }
+                } else if ui_hidden {
+                    90
+                } else {
+                    45
+                };
+                thread::sleep(Duration::from_millis(sleep_ms));
             }
             lvl_ref.store(0, Ordering::Relaxed);
         });
@@ -591,6 +613,8 @@ struct AppState {
     force_quit: bool,
 
     audio_level_pct: Arc<AtomicU8>,
+    /// Shared with the effect thread: true while the HWND is hidden in the tray.
+    ui_hidden: Arc<AtomicBool>,
     effect_engine: Option<EffectEngine>,
 
     // Layout rects (physical px)
@@ -944,6 +968,7 @@ impl AppState {
             tray_notice_shown: false,
             force_quit: false,
             audio_level_pct: Arc::new(AtomicU8::new(0)),
+            ui_hidden: Arc::new(AtomicBool::new(false)),
             effect_engine: None,
             tab_rects: [zero_rect(); 3],
             mode_slot_rects: [zero_rect(); MAX_MODE_COLORS],
@@ -2144,8 +2169,12 @@ impl AppState {
             if let Some(ref engine) = self.effect_engine {
                 engine.update_snapshot(snap);
             } else if let Some(ref tx) = self.worker_tx {
-                let engine =
-                    EffectEngine::start(snap, tx.clone(), Arc::clone(&self.audio_level_pct));
+                let engine = EffectEngine::start(
+                    snap,
+                    tx.clone(),
+                    Arc::clone(&self.audio_level_pct),
+                    Arc::clone(&self.ui_hidden),
+                );
                 self.effect_engine = Some(engine);
             }
             self.status_is_error = false;
@@ -2179,6 +2208,42 @@ impl AppState {
         }
         unsafe {
             KillTimer(hwnd, TIMER_AUDIO_METER);
+        }
+    }
+
+    /// Pause UI work while the window sits in the tray: no timers/repaint caches, effect
+    /// thread sees `ui_hidden` and ticks slower. Wake/tray open still restores normally.
+    fn enter_tray_idle(&mut self, hwnd: HWND) {
+        self.ui_hidden.store(true, Ordering::Release);
+        unsafe {
+            KillTimer(hwnd, TIMER_DEBOUNCE_PREVIEW);
+            KillTimer(hwnd, TIMER_AUDIO_METER);
+            KillTimer(hwnd, TIMER_OPEN_ANIM);
+            KillTimer(hwnd, TIMER_PILL_ANIM);
+        }
+        self.open_anim_start = None;
+        self.pill_anim_start = None;
+        self.pill_anim_fade_in = None;
+        self.pill_anim_fade_out = None;
+        self.pill_anim_add = None;
+        aa::release_caches();
+        self.bitmaps.release();
+        unsafe {
+            if !self.bg_wave_bmp.is_null() {
+                DeleteObject(self.bg_wave_bmp as _);
+                self.bg_wave_bmp = null_mut();
+            }
+        }
+        self.bg_wave_size = (0, 0);
+    }
+
+    fn leave_tray_idle(&mut self, hwnd: HWND) {
+        self.ui_hidden.store(false, Ordering::Release);
+        // Music Sync meter only matters while the Lighting UI can show it.
+        if self.needs_effect_engine() && self.config.mode == HardwareMode::MusicSync {
+            unsafe {
+                SetTimer(hwnd, TIMER_AUDIO_METER, AUDIO_METER_MS, None);
+            }
         }
     }
 
@@ -6572,6 +6637,7 @@ pub fn run_gui(use_mock: bool, start_minimized: bool) -> Result<(), String> {
             ShowWindow(hwnd, SW_HIDE);
             st.install_tray_icon(hwnd);
             st.send_apply(hwnd, false);
+            st.enter_tray_idle(hwnd);
         } else {
             st.start_open_animation(hwnd);
             if st.needs_effect_engine() {
@@ -6579,6 +6645,8 @@ pub fn run_gui(use_mock: bool, start_minimized: bool) -> Result<(), String> {
             }
         }
 
+        // GetMessage blocks with no CPU until a posted message (tray click, apply result,
+        // or a UI timer). While hidden we kill every UI timer so the queue stays quiet.
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             // Intercept Ctrl+1/2/3 and Ctrl+Left/Right before child controls swallow them,
@@ -6606,6 +6674,7 @@ unsafe fn restore_window(hwnd: HWND) {
     let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if !state_ptr.is_null() {
         let st = &mut *state_ptr;
+        st.leave_tray_idle(hwnd);
         if st.open_anim_start.is_some() {
             st.finish_open_animation(hwnd);
         }
@@ -6746,7 +6815,10 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             }
-            InvalidateRect(hwnd, null(), 0);
+            // No paint while hidden in the tray — status text updates on next restore.
+            if !st.ui_hidden.load(Ordering::Relaxed) {
+                InvalidateRect(hwnd, null(), 0);
+            }
             0
         }
         WM_RELOAD_CONFIG => {
@@ -6825,8 +6897,7 @@ unsafe extern "system" fn wnd_proc(
             if st.config.run_in_background && !st.force_quit {
                 st.install_tray_icon(hwnd);
                 ShowWindow(hwnd, SW_HIDE);
-                // Nothing is painted while the window sits in the tray.
-                aa::release_caches();
+                st.enter_tray_idle(hwnd);
                 st.show_tray_minimized_notice(hwnd);
                 0
             } else {
