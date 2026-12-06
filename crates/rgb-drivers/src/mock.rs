@@ -24,24 +24,33 @@ impl MockController {
                 vid: 0x0000,
                 pid: 0x0000,
                 device_path: "mock://motherboard".into(),
+                // Mirror a common Gigabyte IT5711 set (3× 5V ARGB + 12V) so Position
+                // header-list layout is exercised with the same row count as real boards.
                 headers: vec![
                     HeaderInfo {
-                        id: "argb1".into(),
-                        name: "5V ARGB 1".into(),
+                        id: "d_led1".into(),
+                        name: "Bottom".into(),
                         kind: HeaderKind::Argb5V,
-                        default_led_count: 60,
+                        default_led_count: 100,
                         max_led_count: 256,
                     },
                     HeaderInfo {
-                        id: "argb2".into(),
-                        name: "5V ARGB 2".into(),
+                        id: "d_led2".into(),
+                        name: "AIO".into(),
                         kind: HeaderKind::Argb5V,
-                        default_led_count: 60,
+                        default_led_count: 100,
                         max_led_count: 256,
                     },
                     HeaderInfo {
-                        id: "rgb1".into(),
-                        name: "12V RGB 1".into(),
+                        id: "d_led3".into(),
+                        name: "Top".into(),
+                        kind: HeaderKind::Argb5V,
+                        default_led_count: 100,
+                        max_led_count: 256,
+                    },
+                    HeaderInfo {
+                        id: "led_c1".into(),
+                        name: "ALL".into(),
                         kind: HeaderKind::Rgb12V,
                         default_led_count: 1,
                         max_led_count: 1,

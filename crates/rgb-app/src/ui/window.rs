@@ -145,7 +145,6 @@ const FIELD_TEXT_INSET: i32 = space::SM;
 /// Gap between an inline label and the control it names.
 const LABEL_GAP: i32 = 8;
 /// Opacity of a selected header-table row; controls on that row paint the same plate.
-const SELECTED_ROW_ALPHA: u8 = 240;
 /// Settings card header: title, hairline rule, then this far down to the first content row.
 const CARD_HEAD_H: i32 = 50;
 /// Gap between a slider control's edge and its painted track.
@@ -579,6 +578,7 @@ struct AppState {
     text_cell_h: i32,
     bg_brush: HBRUSH,
     surface_brush: HBRUSH,
+    surface_alt_brush: HBRUSH,
     input_brush: HBRUSH,
     bg_wave_bmp: HBITMAP,
     bg_wave_size: (i32, i32),
@@ -944,6 +944,7 @@ impl AppState {
             text_cell_h: 0,
             bg_brush: null_mut(),
             surface_brush: null_mut(),
+            surface_alt_brush: null_mut(),
             input_brush: null_mut(),
             bg_wave_bmp: null_mut(),
             bg_wave_size: (0, 0),
@@ -1083,6 +1084,7 @@ impl AppState {
         unsafe {
             self.bg_brush = CreateSolidBrush(self.theme.bg);
             self.surface_brush = CreateSolidBrush(self.theme.surface);
+            self.surface_alt_brush = CreateSolidBrush(self.theme.surface_alt);
             self.input_brush = CreateSolidBrush(self.theme.input_bg);
             self.font_title = make_font(self.font_px(FONT_TITLE));
             self.font_splash_title = make_font(self.font_px(FONT_SPLASH_TITLE));
@@ -1183,7 +1185,23 @@ impl AppState {
         } else {
             self.theme.hairline
         };
-        draw_rounded_box(hdc, field, self.s(radii::MD), self.theme.input_bg, border);
+        // Header-row fields sit on the row plate — matching fill removes the nested
+        // darker "black spot" boxes. Other edits keep the usual input chrome.
+        let fill = self
+            .header_rows
+            .iter()
+            .find(|row| row.name_edit_hwnd == edit || row.led_edit_hwnd == edit)
+            .map(|row| {
+                let selected =
+                    row.header_id == self.layout_item_source_header_id(&self.selected_layout_id);
+                if selected {
+                    self.theme.surface_alt
+                } else {
+                    self.theme.surface
+                }
+            })
+            .unwrap_or(self.theme.input_bg);
+        draw_rounded_box(hdc, field, self.s(radii::MD), fill, border);
     }
 
     /// Closed-field height for every dropdown, by the row context it sits in.
@@ -1366,6 +1384,7 @@ impl AppState {
             for h in [
                 self.bg_brush as *mut core::ffi::c_void,
                 self.surface_brush as _,
+                self.surface_alt_brush as _,
                 self.input_brush as _,
                 self.bg_wave_bmp as _,
                 self.font_title as _,
@@ -1380,6 +1399,7 @@ impl AppState {
             }
             self.bg_brush = null_mut();
             self.surface_brush = null_mut();
+            self.surface_alt_brush = null_mut();
             self.input_brush = null_mut();
             self.bg_wave_bmp = null_mut();
             self.bg_wave_size = (0, 0);
@@ -2980,31 +3000,49 @@ impl AppState {
             MoveWindow(self.pos_h_inc_btn, h_inc_x, insp_row3_y, btn_w, pos_ctrl_h, 1);
         }
 
-        let mut hy = self.pos_toolbar_rect.bottom + self.s(28);
-        // Anchor Layout help to content_bottom (same 16px band above the footer as other tabs).
-        // Previous `.max(help_top + help_min)` let the box grow into Quit/Apply when many
-        // headers ate the reserved space — that is why the box was touching the footer.
+        // Column labels sit under the inspector. Even gaps: labels→row, between rows,
+        // and last row→Reset all share one gap value (BOX_GAP when space allows).
+        let label_band = self.s(8) + self.s(18);
+        let labels_bottom = self.pos_toolbar_rect.bottom + label_band;
+        // Layout help stays above the footer gap. Prefer shrinking the help card (drop
+        // lines) before crushing header rows — tight rows caused black AA fringes.
         let hdr_reset_h = self.s(28);
-        let reset_gap = self.s(BOX_GAP);
-        let help_gap = self.s(BOX_GAP);
-        // CARD_HEAD + 4 status lines + pads — enough for tip + quick actions without "...".
-        let help_h = self.s(152);
-        let help_bottom = content_bottom;
-        let help_top = (help_bottom - help_h).max(hy + reset_gap + hdr_reset_h + help_gap);
-        let reset_y = help_top - help_gap - hdr_reset_h;
-        let hdr_rows_bottom = (reset_y - reset_gap).max(hy);
-        let hdr_rows_avail = (hdr_rows_bottom - hy).max(self.s(28));
+        let target_gap = self.s(BOX_GAP);
         let n_hdr = self.header_rows.len().max(1) as i32;
-        let ideal_step = hdr_rows_avail / n_hdr;
-        // Prefer the usual min/max band; if many headers would overflow the Layout box
-        // reservation, shrink below MIN so Reset + Layout stay above the footer gap.
-        let hdr_row_step = if ideal_step < self.s(ROW_HEIGHT_HEADER_MIN) {
-            ideal_step.max(self.s(28))
+        let min_box = self.s(ROW_HEIGHT_HEADER_MIN);
+        let max_box = self.s(ROW_HEIGHT_HEADER_MAX);
+        // Band from labels_bottom to Reset: gap + n*box + (n-1)*gap + gap = n*box + (n+1)*gap
+        let gap_slots = n_hdr + 1;
+        let min_band = n_hdr * min_box + gap_slots * target_gap;
+        let help_full = self.s(152); // title + 4 lines
+        let help_mid = self.s(118); // title + tip + quick
+        let help_min = self.s(92); // title + tip
+        let help_bottom = content_bottom;
+        let stack_below_band = hdr_reset_h + target_gap; // Reset + gap above Layout
+        let avail = (help_bottom - labels_bottom - stack_below_band).max(min_band);
+        let help_h = if avail >= min_band + help_full {
+            help_full
+        } else if avail >= min_band + help_mid {
+            help_mid
+        } else if avail >= min_band + help_min {
+            help_min
         } else {
-            ideal_step.min(self.s(ROW_HEIGHT_HEADER_MAX))
+            (avail - min_band).max(help_min / 2)
         };
-        let hdr_box_h = (hdr_row_step - self.s(4)).max(self.s(24));
-        let hdr_ctrl_h = pos_ctrl_h;
+        let help_top = help_bottom - help_h;
+        let reset_y = help_top - target_gap - hdr_reset_h;
+        let band_h = (reset_y - labels_bottom).max(min_box + 2 * self.s(4));
+        let ideal_box = ((band_h - gap_slots * target_gap) / n_hdr).max(self.s(28));
+        let (hdr_box_h, row_gap) = if ideal_box <= max_box {
+            (ideal_box.max(min_box.min(ideal_box)), target_gap)
+        } else {
+            // Boxes capped — grow every gap equally so edges stay even with between-row gaps.
+            let g = ((band_h - n_hdr * max_box) / gap_slots).max(self.s(4));
+            (max_box, g)
+        };
+        let mut hy = labels_bottom + row_gap;
+        let hdr_row_step = hdr_box_h + row_gap;
+        let hdr_ctrl_h = pos_ctrl_h.min(hdr_box_h - self.s(4)).max(self.s(18));
         // Every control is centred on the row, on the same axis as the color swatch.
         let hdr_cy_off = (hdr_box_h - hdr_ctrl_h) / 2;
         let hdr_pad_in = self.s(space::MD);
@@ -6146,7 +6184,9 @@ impl AppState {
         let selected_source_hdr = self.layout_item_source_header_id(&self.selected_layout_id);
         for row in &self.header_rows {
             let is_selected = row.header_id == selected_source_hdr;
-            draw_frosted_box(
+            // Opaque row plate — translucent frosted AA left dark fringes ("black spots")
+            // where nested field chrome and row edges overlapped.
+            draw_rounded_box(
                 hdc,
                 &row.row_rect,
                 self.s(radii::LG),
@@ -6154,11 +6194,6 @@ impl AppState {
                     self.theme.surface_alt
                 } else {
                     self.theme.surface
-                },
-                if is_selected {
-                    SELECTED_ROW_ALPHA
-                } else {
-                    self.theme.card_alpha
                 },
                 if is_selected {
                     self.theme.border_strong
@@ -6208,7 +6243,8 @@ impl AppState {
             );
         }
 
-        // Useful panel under Reset All / Reset Names (layout summary, selection tip, quick actions).
+        // Useful panel under Reset All / Reset Names. When vertical space is tight we
+        // drop summary / quick lines (matching the layout help_h tiers) before crushing rows.
         let hr = self.pos_help_rect;
         if hr.bottom > hr.top + self.s(40) {
             self.paint_card(hdc, &hr, "Layout");
@@ -6218,64 +6254,69 @@ impl AppState {
             let mut ly = hr.top + self.s(CARD_HEAD_H);
             let text_r = hr.right - pad_x;
             let text_l = hr.left + pad_x;
+            let help_h = hr.bottom - hr.top;
+            let show_summary = help_h >= self.s(140);
+            let show_quick = help_h >= self.s(110);
 
-            let devices = self.visible_layout_items().len();
-            let enabled = self.config.headers.iter().filter(|h| h.enabled).count();
-            let overrides = self
-                .config
-                .headers
-                .iter()
-                .filter(|h| h.color_override.is_some())
-                .count();
-            let hubs = self
-                .config
-                .layout
-                .items
-                .iter()
-                .filter(|it| it.is_hub_fan())
-                .count();
-            let summary = format!(
-                "{devices} on case · {enabled} header{} on · Sweep {} · {overrides} override{}",
-                if enabled == 1 { "" } else { "s" },
-                self.config.layout.sweep_direction.display_name(),
-                if overrides == 1 { "" } else { "s" },
-            );
-            let summary2 = if hubs > 0 {
-                format!(
-                    "{hubs} hub fan{} · Add Fan stacks · Remove Fan drops one",
-                    if hubs == 1 { "" } else { "s" }
-                )
-            } else {
-                "Add Fan creates hub fans · drag devices on the case to place them".to_string()
-            };
-            draw_text(
-                hdc,
-                self.font_small,
-                self.theme.muted,
-                &summary,
-                &RECT {
-                    left: text_l,
-                    top: ly,
-                    right: text_r,
-                    bottom: ly + line_h,
-                },
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            ly += line_h + gap;
-            draw_text(
-                hdc,
-                self.font_small,
-                self.theme.muted,
-                &summary2,
-                &RECT {
-                    left: text_l,
-                    top: ly,
-                    right: text_r,
-                    bottom: ly + line_h,
-                },
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            ly += line_h + self.s(8);
+            if show_summary {
+                let devices = self.visible_layout_items().len();
+                let enabled = self.config.headers.iter().filter(|h| h.enabled).count();
+                let overrides = self
+                    .config
+                    .headers
+                    .iter()
+                    .filter(|h| h.color_override.is_some())
+                    .count();
+                let hubs = self
+                    .config
+                    .layout
+                    .items
+                    .iter()
+                    .filter(|it| it.is_hub_fan())
+                    .count();
+                let summary = format!(
+                    "{devices} on case · {enabled} header{} on · Sweep {} · {overrides} override{}",
+                    if enabled == 1 { "" } else { "s" },
+                    self.config.layout.sweep_direction.display_name(),
+                    if overrides == 1 { "" } else { "s" },
+                );
+                let summary2 = if hubs > 0 {
+                    format!(
+                        "{hubs} hub fan{} · Add Fan stacks · Remove Fan drops one",
+                        if hubs == 1 { "" } else { "s" }
+                    )
+                } else {
+                    "Add Fan creates hub fans · drag devices on the case to place them".to_string()
+                };
+                draw_text(
+                    hdc,
+                    self.font_small,
+                    self.theme.muted,
+                    &summary,
+                    &RECT {
+                        left: text_l,
+                        top: ly,
+                        right: text_r,
+                        bottom: ly + line_h,
+                    },
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                ly += line_h + gap;
+                draw_text(
+                    hdc,
+                    self.font_small,
+                    self.theme.muted,
+                    &summary2,
+                    &RECT {
+                        left: text_l,
+                        top: ly,
+                        right: text_r,
+                        bottom: ly + line_h,
+                    },
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                ly += line_h + self.s(8);
+            }
 
             let tip = if let Some(item) = self.config.layout.item(&self.selected_layout_id) {
                 let name = self.layout_item_display_name(&self.selected_layout_id);
@@ -6319,35 +6360,39 @@ impl AppState {
                 "Click a device on the case for size, rotate, flip, and fan-count controls"
                     .to_string()
             };
-            draw_text(
-                hdc,
-                self.font_small,
-                self.theme.text,
-                &tip,
-                &RECT {
-                    left: text_l,
-                    top: ly,
-                    right: text_r,
-                    bottom: ly + line_h,
-                },
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            ly += line_h + self.s(8);
+            if ly + line_h <= hr.bottom - self.s(space::SM) {
+                draw_text(
+                    hdc,
+                    self.font_small,
+                    self.theme.text,
+                    &tip,
+                    &RECT {
+                        left: text_l,
+                        top: ly,
+                        right: text_r,
+                        bottom: ly + line_h,
+                    },
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                ly += line_h + self.s(8);
+            }
 
-            let actions = "Quick · Reset All · Reset Names · Reset Layout";
-            draw_text(
-                hdc,
-                self.font_small,
-                self.theme.muted,
-                actions,
-                &RECT {
-                    left: text_l,
-                    top: ly,
-                    right: text_r,
-                    bottom: (ly + line_h).min(hr.bottom - self.s(space::SM)),
-                },
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-            );
+            if show_quick && ly + line_h <= hr.bottom - self.s(space::SM) {
+                let actions = "Quick · Reset All · Reset Names · Reset Layout";
+                draw_text(
+                    hdc,
+                    self.font_small,
+                    self.theme.muted,
+                    actions,
+                    &RECT {
+                        left: text_l,
+                        top: ly,
+                        right: text_r,
+                        bottom: (ly + line_h).min(hr.bottom - self.s(space::SM)),
+                    },
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                );
+            }
         }
     }
 
@@ -7104,9 +7149,9 @@ unsafe extern "system" fn wnd_proc(
             let hdc = wparam as HDC;
             let ctrl = lparam as HWND;
             SetTextColor(hdc, st.theme.text);
-            if control_on_card(st, ctrl) {
-                SetBkColor(hdc, st.theme.surface);
-                st.surface_brush as LRESULT
+            if let Some((fill, _)) = control_plate(st, ctrl) {
+                SetBkColor(hdc, fill);
+                plate_brush(st, fill) as LRESULT
             } else {
                 SetBkColor(hdc, st.theme.bg);
                 st.bg_brush as LRESULT
@@ -7114,9 +7159,15 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let hdc = wparam as HDC;
+            let ctrl = lparam as HWND;
             SetTextColor(hdc, st.theme.text);
-            SetBkColor(hdc, st.theme.input_bg);
-            st.input_brush as LRESULT
+            if let Some((fill, _)) = control_plate(st, ctrl) {
+                SetBkColor(hdc, fill);
+                plate_brush(st, fill) as LRESULT
+            } else {
+                SetBkColor(hdc, st.theme.input_bg);
+                st.input_brush as LRESULT
+            }
         }
         WM_MEASUREITEM => {
             let mis = lparam as *mut MEASUREITEMSTRUCT;
@@ -9075,24 +9126,35 @@ fn preferred_startup_exe() -> std::io::Result<std::path::PathBuf> {
     }
 }
 
+fn plate_brush(st: &AppState, fill: COLORREF) -> HBRUSH {
+    if fill == st.theme.surface_alt {
+        st.surface_alt_brush
+    } else if fill == st.theme.surface {
+        st.surface_brush
+    } else {
+        st.input_brush
+    }
+}
+
 /// The frosted panel a child control sits on, as `(fill, alpha)`. A control repaints its own
 /// rectangle, so it must lay down the same plate as the panel behind it or the pixels outside
 /// its rounded corners show up as a mismatched box.
 fn control_plate(st: &AppState, ctrl: HWND) -> Option<(COLORREF, u8)> {
     let card = (st.theme.surface, st.theme.card_alpha);
 
-    // Header table rows: a selected row is lifted, and its controls must match it.
-    if let Some(row) = st
-        .header_rows
-        .iter()
-        .find(|row| row.check_hwnd == ctrl || row.order_combo_hwnd == ctrl)
-    {
+    // Header table rows: opaque plate + matching child chrome (no nested input_bg spots).
+    if let Some(row) = st.header_rows.iter().find(|row| {
+        row.check_hwnd == ctrl
+            || row.order_combo_hwnd == ctrl
+            || row.name_edit_hwnd == ctrl
+            || row.led_edit_hwnd == ctrl
+    }) {
         let selected =
             row.header_id == st.layout_item_source_header_id(&st.selected_layout_id);
         return Some(if selected {
-            (st.theme.surface_alt, SELECTED_ROW_ALPHA)
+            (st.theme.surface_alt, 255)
         } else {
-            card
+            (st.theme.surface, 255)
         });
     }
 
@@ -9140,9 +9202,6 @@ fn control_plate(st: &AppState, ctrl: HWND) -> Option<(COLORREF, u8)> {
     None
 }
 
-fn control_on_card(st: &AppState, ctrl: HWND) -> bool {
-    control_plate(st, ctrl).is_some()
-}
 fn is_trackbar_ctrl(st: &AppState, ctrl: HWND) -> bool {
     ctrl == st.bright_slider
         || ctrl == st.contrast_slider
@@ -9187,8 +9246,8 @@ unsafe fn paint_control_backdrop(
         }
     }
     if !drawn_wave {
-        let br = if control_on_card(st, ctrl) {
-            st.surface_brush
+        let br = if let Some((fill, _)) = control_plate(st, ctrl) {
+            plate_brush(st, fill)
         } else {
             st.bg_brush
         };
@@ -9196,7 +9255,12 @@ unsafe fn paint_control_backdrop(
         return;
     }
     if let Some((fill, alpha)) = control_plate(st, ctrl) {
-        alpha_fill_rect(hdc, rc, fill, alpha);
+        if alpha >= 255 {
+            let br = plate_brush(st, fill);
+            FillRect(hdc, rc, br);
+        } else {
+            alpha_fill_rect(hdc, rc, fill, alpha);
+        }
     }
 }
 
@@ -9280,7 +9344,10 @@ unsafe extern "system" fn edit_text_proc(
             let mut rc: RECT = zeroed();
             GetClientRect(hwnd, &mut rc);
             if let Some(buf) = Buffered::begin(hdc, &rc) {
-                FillRect(buf.dc, &rc, st.input_brush);
+                let fill_br = control_plate(st, hwnd)
+                    .map(|(fill, _)| plate_brush(st, fill))
+                    .unwrap_or(st.input_brush);
+                FillRect(buf.dc, &rc, fill_br);
                 // An edit control starts its text at the top-left corner of its client area.
                 draw_text(
                     buf.dc,
@@ -9479,8 +9546,20 @@ unsafe fn paint_premium_combo_closed(hwnd: HWND, hdc: HDC) {
     // corners, so no corner pixel reads as a box in either theme.
     paint_control_backdrop(st, GetParent(hwnd), hwnd, hdc, &rc);
 
+    // Header order combos match the row plate; other combos keep input chrome.
+    let on_header_row = st
+        .header_rows
+        .iter()
+        .any(|row| row.order_combo_hwnd == hwnd);
+    let plate = control_plate(st, hwnd).map(|(fill, _)| fill);
     let fill = if disabled {
         st.theme.surface
+    } else if let Some(plate) = plate.filter(|_| on_header_row) {
+        if focused {
+            st.theme.surface_alt
+        } else {
+            plate
+        }
     } else if focused {
         st.theme.surface_alt
     } else {
@@ -9781,7 +9860,12 @@ unsafe fn handle_custom_draw(
             } else {
                 st.theme.border
             };
-            (st.theme.input_bg, bdr)
+            // Match the plate behind the control — input_bg on a header row reads as a
+            // nested "black spot" square inside the row surface.
+            let fill = control_plate(st, ctrl)
+                .map(|(plate, _)| plate)
+                .unwrap_or(st.theme.input_bg);
+            (fill, bdr)
         };
         draw_rounded_box(hdc, &box_rc, st.s(radii::SM), fill, border);
 
