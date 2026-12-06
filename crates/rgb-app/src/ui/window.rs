@@ -3079,8 +3079,9 @@ impl AppState {
 
         // Equal-width columns; each card sizes tightly to controls + useful status lines
         // (no equal-height stretch, no empty bottom padding).
-        // Column gutter matches the shared page grid; vertical card gap is ~2× a status line
-        // (see settings-gap-target.png: Appearance → System Tray).
+        // Column gutter matches the shared page grid. Upper inter-card gaps stay compact;
+        // only the gap above the bottom cards (Hardware / GPU) is ~2× a status line
+        // (settings-gap-target.png size, bottom row only).
         let set_gap = col_gap;
         let set_col_w = (page_w - set_gap) / 2;
         let set_left_x = page_pad;
@@ -3091,7 +3092,8 @@ impl AppState {
         let btn_dy = (btn_h - field_h) / 2;
         let status_h = self.s(20);
         let status_gap = self.s(4);
-        let card_gap = status_h * 2;
+        let card_gap = self.s(12);
+        let card_gap_bottom = status_h * 2;
         // Tight edge margin only — dead space is filled with another status line, not padding.
         let bottom_pad = self.s(space::SM);
         let stack_top = content_y;
@@ -3210,7 +3212,8 @@ impl AppState {
             right: pad + inner_w,
             bottom: sy + lighting_h,
         };
-        sy += lighting_h + card_gap;
+        // Large gap only above the bottom-left card (Windows App & Hardware).
+        sy += lighting_h + card_gap_bottom;
 
         self.set_card_app_rect = RECT {
             left: pad,
@@ -3283,6 +3286,7 @@ impl AppState {
                 1,
             );
         }
+        // Upper right gap (Appearance → Tray) stays compact.
         sy += appear_h + card_gap;
 
         self.set_card_bg_rect = RECT {
@@ -3309,7 +3313,8 @@ impl AppState {
                 1,
             );
         }
-        sy += tray_h + card_gap;
+        // Large gap only above the bottom-right card (GPU RGB Sync).
+        sy += tray_h + card_gap_bottom;
 
         self.set_card_gpu_rect = RECT {
             left: pad,
