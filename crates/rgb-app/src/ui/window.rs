@@ -2085,8 +2085,8 @@ impl AppState {
                         if show_remove { SW_SHOW } else { SW_HIDE },
                     );
                 }
-                // Hub rows keep Header + Remove Fan. Non-hub rows keep Width/Height; Remove Fan
-                // still shows when a multi-fan chain can drop one fan (see layout pass).
+                // Hub rows: Header on row 3. Non-hub: Width/Height on row 3.
+                // Remove Fan lives on row 2 (between Kind and Rot) so it never clips W/H.
                 let show_resize = on_pos && !is_hub;
                 for h in [
                     self.pos_w_dec_btn,
@@ -2422,7 +2422,7 @@ impl AppState {
                 };
                 ShowWindow(self.pos_fans_combo, show_fans);
             }
-            // Hub fans trade Width/Height for Hub + Remove so the inspector stays uncrowded.
+            // Hub fans trade Width/Height for the Header combo; Remove Fan is on row 2.
             let show_resize = if !splash && self.active_tab == ActiveTab::Position && !is_hub {
                 SW_SHOW
             } else {
@@ -2902,25 +2902,24 @@ impl AppState {
         let kind_x = insp_l + insp_lbl_w;
 
         let fans_combo_x = insp_l + insp_lbl_w;
-        let fans_combo_w = self.s(84);
+        let fans_combo_w = self.s(92);
         let btn_w = self.s(24);
         let val_w = self.s(50);
         let size_lbl_w = self.s(SIZE_LABEL_W);
         let lbl_gap = self.s(LABEL_GAP);
         let gap = self.s(8);
-        // Fixed slots so selection can toggle visibility without a layout pass:
-        // Fans | Remove Fan | (Hub header  —or—  Width/Height).
+        // Fixed slots — selection only toggles visibility (no layout pass on select):
+        // Row 2: Type | Kind | Remove Fan | Rot | Flip
+        // Row 3: Fans | (Hub header  —or—  Width/Height)
+        // Remove Fan sits on row 2 so it never shares a row with Width/Height steppers.
         let rm_btn_w = self.s(100);
-        let rm_btn_x = fans_combo_x + fans_combo_w + gap;
-        let right_tools_l = rm_btn_x + rm_btn_w + gap;
-        let hub_combo_x = right_tools_l;
-        let hub_combo_w = (insp_r - hub_combo_x).max(self.s(96));
+        let rm_btn_x = kind_x + kind_w + gap;
+        let hub_combo_w = self.s(160);
+        let hub_combo_x = insp_r - hub_combo_w;
         let h_inc_x = insp_r - btn_w;
         let h_dec_x = h_inc_x - val_w - btn_w;
         let w_inc_x = h_dec_x - lbl_gap - size_lbl_w - self.s(space::SM) - btn_w;
         let w_dec_x = w_inc_x - val_w - btn_w;
-        // Keep Width/Height from colliding with Remove Fan's reserved slot.
-        let w_dec_x = w_dec_x.max(right_tools_l);
         self.pos_w_val_rect = RECT {
             left: w_dec_x + btn_w,
             top: insp_row3_y,
@@ -2935,6 +2934,14 @@ impl AppState {
         };
         unsafe {
             MoveWindow(self.pos_kind_combo, kind_x, insp_row2_y, kind_w, self.s(160), 1);
+            MoveWindow(
+                self.pos_remove_fan_btn,
+                rm_btn_x,
+                insp_row2_y,
+                rm_btn_w,
+                pos_ctrl_h,
+                1,
+            );
             MoveWindow(self.pos_rotate_btn, rot_x, insp_row2_y, rot_w, pos_ctrl_h, 1);
             MoveWindow(self.pos_flip_btn, flip_x, insp_row2_y, flip_w, pos_ctrl_h, 1);
             MoveWindow(
@@ -2943,14 +2950,6 @@ impl AppState {
                 insp_row3_y,
                 fans_combo_w,
                 self.s(180),
-                1,
-            );
-            MoveWindow(
-                self.pos_remove_fan_btn,
-                rm_btn_x,
-                insp_row3_y,
-                rm_btn_w,
-                pos_ctrl_h,
                 1,
             );
             MoveWindow(
