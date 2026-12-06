@@ -153,11 +153,14 @@ const TRACK_INSET: i32 = 10;
 const TIMER_DEBOUNCE_PREVIEW: usize = 1;
 const TIMER_AUDIO_METER: usize = 2;
 const TIMER_OPEN_ANIM: usize = 3;
+const TIMER_PILL_ANIM: usize = 4;
 const DEBOUNCE_MS: u32 = 30;
 const AUDIO_METER_MS: u32 = 60;
 const OPEN_ANIM_TICK_MS: u32 = 16;
 const OPEN_ANIM_FADE_SECS: f32 = 0.18;
 const OPEN_ANIM_TOTAL_SECS: f32 = 1.24;
+const PILL_ANIM_TICK_MS: u32 = 16;
+const PILL_ANIM_SECS: f32 = 0.20;
 
 // Control IDs — Lighting tab
 const ID_HEX_EDIT: i32 = 101;
@@ -597,6 +600,11 @@ struct AppState {
     mode_add_rect: RECT,
     /// Per-pill close (×) hit targets; empty when only one colour remains.
     mode_slot_close_rects: [RECT; MAX_MODE_COLORS],
+    /// Short fade when a Lighting colour pill (or the +) is added or removed.
+    pill_anim_start: Option<Instant>,
+    pill_anim_fade_in: Option<usize>,
+    pill_anim_fade_out: Option<(RECT, Rgb, String)>,
+    pill_anim_add: Option<(RECT, bool)>,
     wheel_rect: RECT,
     value_rect: RECT,
     preview_swatch_rect: RECT,
@@ -938,6 +946,10 @@ impl AppState {
             mode_slot_rects: [zero_rect(); MAX_MODE_COLORS],
             mode_add_rect: zero_rect(),
             mode_slot_close_rects: [zero_rect(); MAX_MODE_COLORS],
+            pill_anim_start: None,
+            pill_anim_fade_in: None,
+            pill_anim_fade_out: None,
+            pill_anim_add: None,
             wheel_rect: zero_rect(),
             value_rect: zero_rect(),
             preview_swatch_rect: zero_rect(),
@@ -1545,8 +1557,24 @@ impl AppState {
         self.config.power_on = true;
         self.sync_power_button();
         self.save_config_silent();
+        let add_before = if self.mode_add_rect.right > self.mode_add_rect.left {
+            Some(self.mode_add_rect)
+        } else {
+            None
+        };
         let new_slot = self.config.active_mode_colors().len().saturating_sub(1);
         self.edit_mode_colour_on_lighting(hwnd, new_slot);
+        let add_after = if self.mode_add_rect.right > self.mode_add_rect.left {
+            Some(self.mode_add_rect)
+        } else {
+            None
+        };
+        let fade_add = match (add_before, add_after) {
+            (Some(old), None) => Some((old, false)),
+            (None, Some(new_r)) => Some((new_r, true)),
+            _ => None,
+        };
+        self.start_pill_anim(hwnd, Some(new_slot), None, fade_add);
         self.send_apply(hwnd, false);
     }
 
@@ -1556,6 +1584,19 @@ impl AppState {
         if before <= 1 {
             return;
         }
+        let fade_out = self
+            .mode_slot_rects
+            .get(slot)
+            .filter(|r| r.right > r.left)
+            .and_then(|r| {
+                let col = self.config.active_mode_colors().get(slot).copied()?;
+                Some((*r, col, format!("Color {}", slot + 1)))
+            });
+        let add_before = if self.mode_add_rect.right > self.mode_add_rect.left {
+            Some(self.mode_add_rect)
+        } else {
+            None
+        };
         if !self.config.remove_mode_color_at(self.config.mode, slot) {
             return;
         }
@@ -1573,11 +1614,71 @@ impl AppState {
         self.hsv = self.editing_color().to_hsv();
         self.sync_color_inputs(null_mut());
         self.layout_controls(hwnd);
+        let add_after = if self.mode_add_rect.right > self.mode_add_rect.left {
+            Some(self.mode_add_rect)
+        } else {
+            None
+        };
+        let fade_add = match (add_before, add_after) {
+            (Some(old), None) => Some((old, false)),
+            (None, Some(new_r)) => Some((new_r, true)),
+            _ => None,
+        };
+        self.start_pill_anim(hwnd, None, fade_out, fade_add);
         self.save_config_silent();
+        self.send_apply(hwnd, false);
+    }
+
+    fn start_pill_anim(
+        &mut self,
+        hwnd: HWND,
+        fade_in: Option<usize>,
+        fade_out: Option<(RECT, Rgb, String)>,
+        fade_add: Option<(RECT, bool)>,
+    ) {
+        self.pill_anim_start = Some(Instant::now());
+        self.pill_anim_fade_in = fade_in;
+        self.pill_anim_fade_out = fade_out;
+        self.pill_anim_add = fade_add;
         unsafe {
+            SetTimer(hwnd, TIMER_PILL_ANIM, PILL_ANIM_TICK_MS, None);
             InvalidateRect(hwnd, null(), 0);
         }
-        self.send_apply(hwnd, false);
+    }
+
+    fn tick_pill_anim(&mut self, hwnd: HWND) {
+        let Some(start) = self.pill_anim_start else {
+            unsafe {
+                KillTimer(hwnd, TIMER_PILL_ANIM);
+            }
+            return;
+        };
+        if start.elapsed().as_secs_f32() >= PILL_ANIM_SECS {
+            self.finish_pill_anim(hwnd);
+        } else {
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+    }
+
+    fn finish_pill_anim(&mut self, hwnd: HWND) {
+        self.pill_anim_start = None;
+        self.pill_anim_fade_in = None;
+        self.pill_anim_fade_out = None;
+        self.pill_anim_add = None;
+        unsafe {
+            KillTimer(hwnd, TIMER_PILL_ANIM);
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    fn pill_anim_opacity(&self) -> f32 {
+        let Some(start) = self.pill_anim_start else {
+            return 1.0;
+        };
+        let t = (start.elapsed().as_secs_f32() / PILL_ANIM_SECS).clamp(0.0, 1.0);
+        1.0 - (1.0 - t).powi(2)
     }
 
     fn tray_tooltip_text(&self) -> String {
@@ -3621,11 +3722,135 @@ impl AppState {
         }
     }
 
+    unsafe fn paint_mode_colour_pill(
+        &self,
+        hdc: HDC,
+        rect: &RECT,
+        col: Rgb,
+        label: &str,
+        selected: bool,
+        close: RECT,
+        opacity: f32,
+    ) {
+        if opacity <= 0.02 || rect.right <= rect.left {
+            return;
+        }
+        let opacity = opacity.clamp(0.0, 1.0);
+        let fill_base = if selected {
+            self.theme.surface_alt
+        } else {
+            self.theme.surface
+        };
+        // Selected: neutral hairline (never Windows accent / theme.accent blue).
+        let border_base = if selected {
+            self.theme.border_strong
+        } else {
+            self.theme.border
+        };
+        let fill = blend_colorref(self.theme.bg, fill_base, opacity);
+        let border = blend_colorref(self.theme.bg, border_base, opacity);
+        let text = blend_colorref(
+            self.theme.bg,
+            if selected {
+                self.theme.text
+            } else {
+                self.theme.muted
+            },
+            opacity,
+        );
+        let muted = blend_colorref(self.theme.bg, self.theme.muted, opacity);
+        let alpha = (self.theme.card_alpha as f32 * opacity).round() as u8;
+        let pill_gap = self.s(8);
+        draw_frosted_box(
+            hdc,
+            rect,
+            self.s(radii::concentric(radii::XS, 8)),
+            fill,
+            alpha,
+            border,
+        );
+
+        let dot_sz = self.s(14);
+        let dot_rc = RECT {
+            left: rect.left + pill_gap,
+            top: rect.top + (rect.bottom - rect.top - dot_sz) / 2,
+            right: rect.left + pill_gap + dot_sz,
+            bottom: rect.top + (rect.bottom - rect.top - dot_sz) / 2 + dot_sz,
+        };
+        let swatch_fill = blend_colorref(self.theme.bg, rgb_to_colorref(col), opacity);
+        let swatch_border = blend_colorref(self.theme.bg, self.theme.border_strong, opacity);
+        draw_rounded_box(
+            hdc,
+            &dot_rc,
+            self.s(radii::XS),
+            swatch_fill,
+            swatch_border,
+        );
+
+        let label_right = if close.right > close.left {
+            close.left
+        } else {
+            rect.right - self.s(8)
+        };
+        let txt_rc = RECT {
+            left: dot_rc.right + self.s(7),
+            top: rect.top,
+            right: label_right,
+            bottom: rect.bottom,
+        };
+        draw_text(
+            hdc,
+            self.font_regular,
+            text,
+            label,
+            &txt_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        if close.right > close.left {
+            draw_text(
+                hdc,
+                self.font_regular,
+                muted,
+                "\u{00D7}",
+                &close,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+    }
+
+    unsafe fn paint_mode_add_pill(&self, hdc: HDC, add: &RECT, opacity: f32) {
+        if opacity <= 0.02 || add.right <= add.left {
+            return;
+        }
+        let opacity = opacity.clamp(0.0, 1.0);
+        let fill = blend_colorref(self.theme.bg, self.theme.surface, opacity);
+        let border = blend_colorref(self.theme.bg, self.theme.border, opacity);
+        let text = blend_colorref(self.theme.bg, self.theme.text, opacity);
+        let alpha = (self.theme.card_alpha as f32 * opacity).round() as u8;
+        draw_frosted_box(
+            hdc,
+            add,
+            self.s(radii::concentric(radii::XS, 8)),
+            fill,
+            alpha,
+            border,
+        );
+        draw_text(
+            hdc,
+            self.font_bold,
+            text,
+            "+",
+            add,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+    }
+
     unsafe fn paint_lighting_tab(&mut self, hdc: HDC) {
         let active_col = self.editing_color();
 
         // Mode colour slots: every colour in the active palette, up to the 5-colour cap.
         {
+            let anim_t = self.pill_anim_opacity();
             let mode_pal = self.config.active_mode_colors();
             for (slot_idx, rect) in self.mode_slot_rects.iter().enumerate() {
                 if rect.right <= rect.left || slot_idx >= mode_pal.len() {
@@ -3634,96 +3859,49 @@ impl AppState {
                 let col = mode_pal[slot_idx];
                 let label = format!("Color {}", slot_idx + 1);
                 let selected = self.editing_slot() == slot_idx;
-                let fill = if selected {
-                    self.theme.surface_alt
+                let opacity = if self.pill_anim_fade_in == Some(slot_idx) {
+                    anim_t
                 } else {
-                    self.theme.surface
+                    1.0
                 };
-                let border = if selected {
-                    self.theme.accent
-                } else {
-                    self.theme.border
-                };
-                // Pill radius = nested color-dot radius + horizontal inset (concentric)
-                let pill_gap = self.s(8);
-                draw_frosted_box(
+                self.paint_mode_colour_pill(
                     hdc,
                     rect,
-                    self.s(radii::concentric(radii::XS, 8)),
-                    fill,
-                    self.theme.card_alpha,
-                    border,
-                );
-
-                let dot_sz = self.s(14);
-                let dot_rc = RECT {
-                    left: rect.left + pill_gap,
-                    top: rect.top + (rect.bottom - rect.top - dot_sz) / 2,
-                    right: rect.left + pill_gap + dot_sz,
-                    bottom: rect.top + (rect.bottom - rect.top - dot_sz) / 2 + dot_sz,
-                };
-                draw_rounded_box(
-                    hdc,
-                    &dot_rc,
-                    self.s(radii::XS),
-                    rgb_to_colorref(col),
-                    self.theme.border,
-                );
-
-                let close = self.mode_slot_close_rects[slot_idx];
-                let label_right = if close.right > close.left {
-                    close.left
-                } else {
-                    rect.right - self.s(8)
-                };
-                let txt_rc = RECT {
-                    left: dot_rc.right + self.s(7),
-                    top: rect.top,
-                    right: label_right,
-                    bottom: rect.bottom,
-                };
-                draw_text(
-                    hdc,
-                    self.font_regular,
-                    if selected {
-                        self.theme.text
-                    } else {
-                        self.theme.muted
-                    },
+                    col,
                     &label,
-                    &txt_rc,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    selected,
+                    self.mode_slot_close_rects[slot_idx],
+                    opacity,
                 );
-                if close.right > close.left {
-                    draw_text(
-                        hdc,
-                        self.font_regular,
-                        self.theme.muted,
-                        "\u{00D7}",
-                        &close,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                    );
-                }
+            }
+
+            if let Some((ghost_rc, ghost_col, ghost_label)) = self.pill_anim_fade_out.clone() {
+                self.paint_mode_colour_pill(
+                    hdc,
+                    &ghost_rc,
+                    ghost_col,
+                    &ghost_label,
+                    false,
+                    zero_rect(),
+                    1.0 - anim_t,
+                );
             }
 
             // "+" to append another mode colour, edited on the circular wheel.
-            if self.mode_add_rect.right > self.mode_add_rect.left {
-                draw_frosted_box(
-                    hdc,
-                    &self.mode_add_rect,
-                    self.s(radii::concentric(radii::XS, 8)),
-                    self.theme.surface,
-                    self.theme.card_alpha,
-                    self.theme.border,
-                );
-                draw_text(
-                    hdc,
-                    self.font_bold,
-                    self.theme.text,
-                    "+",
-                    &self.mode_add_rect,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
+            let add = self.mode_add_rect;
+            let paint_live_add = add.right > add.left
+                && !matches!(self.pill_anim_add, Some((_, false)));
+            if paint_live_add {
+                let add_opacity = match self.pill_anim_add {
+                    Some((_, true)) => anim_t,
+                    _ => 1.0,
+                };
+                self.paint_mode_add_pill(hdc, &add, add_opacity);
+            }
+            if let Some((add_rc, appearing)) = self.pill_anim_add {
+                if !appearing {
+                    self.paint_mode_add_pill(hdc, &add_rc, 1.0 - anim_t);
+                }
             }
         }
 
@@ -7001,6 +7179,8 @@ unsafe extern "system" fn wnd_proc(
                 st.send_apply(hwnd, false);
             } else if wparam == TIMER_OPEN_ANIM {
                 st.tick_open_animation(hwnd);
+            } else if wparam == TIMER_PILL_ANIM {
+                st.tick_pill_anim(hwnd);
             } else if wparam == TIMER_AUDIO_METER
                 && st.active_tab == ActiveTab::Lighting
                 && IsWindowVisible(hwnd) != 0
@@ -7106,6 +7286,7 @@ unsafe extern "system" fn wnd_proc(
             KillTimer(hwnd, TIMER_DEBOUNCE_PREVIEW);
             KillTimer(hwnd, TIMER_AUDIO_METER);
             KillTimer(hwnd, TIMER_OPEN_ANIM);
+            KillTimer(hwnd, TIMER_PILL_ANIM);
             st.stop_effect_engine(hwnd);
             st.remove_tray_icon(hwnd);
             st.free_gdi_resources();
