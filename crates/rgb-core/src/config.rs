@@ -69,6 +69,8 @@ pub struct AppConfig {
     pub two_color_mode: bool,
     pub secondary_color: Rgb,
     pub brightness: u8,
+    /// Output contrast punch (`0..=100`, `0` = off). Applied to RGB before brightness scaling.
+    pub contrast: u8,
     /// Number of addressable LEDs per individual fan ring (used to combine & rotate multi-color palettes on each fan).
     pub leds_per_fan: u16,
     /// Music Sync amplifier gain as a percentage (`25..=500`, where `100` = 1.0x).
@@ -92,6 +94,7 @@ impl Default for AppConfig {
             two_color_mode: false,
             secondary_color: Rgb::new(0, 212, 255),
             brightness: 75,
+            contrast: 0,
             leds_per_fan: DEFAULT_LEDS_PER_FAN,
             music_gain: DEFAULT_MUSIC_GAIN,
             mode: HardwareMode::Static,
@@ -306,8 +309,14 @@ impl AppConfig {
     }
 
     pub fn to_apply_request(&self, save_to_flash: bool) -> ApplyRequest {
-        let mode_colors = self.colors_for_mode(self.mode);
-        let primary = mode_colors.first().copied().unwrap_or(self.color);
+        let contrast = self.contrast.min(100);
+        let punch = |c: Rgb| c.apply_contrast(contrast);
+        let mode_colors: Vec<Rgb> = self
+            .colors_for_mode(self.mode)
+            .into_iter()
+            .map(punch)
+            .collect();
+        let primary = mode_colors.first().copied().unwrap_or_else(|| punch(self.color));
         let fan_led_colors = if self.mode == HardwareMode::Static && mode_colors.len() > 1 {
             build_rotating_fan_ring(
                 &mode_colors,
@@ -317,13 +326,21 @@ impl AppConfig {
         } else {
             Vec::new()
         };
+        let headers: Vec<HeaderConfig> = self
+            .headers
+            .iter()
+            .map(|h| HeaderConfig {
+                color_override: h.color_override.map(punch),
+                ..h.clone()
+            })
+            .collect();
         ApplyRequest {
             power_on: self.power_on,
             color: primary,
             brightness: self.brightness.min(100),
             mode: self.mode,
             save_to_flash,
-            headers: self.headers.clone(),
+            headers,
             zone_colors: Vec::new(),
             fan_led_colors,
             header_led_colors: Vec::new(),
@@ -343,6 +360,7 @@ impl AppConfig {
             self.secondary_color.to_hex()
         ));
         out.push_str(&format!("brightness = {}\n", self.brightness.min(100)));
+        out.push_str(&format!("contrast = {}\n", self.contrast.min(100)));
         out.push_str(&format!(
             "leds_per_fan = {}\n",
             self.leds_per_fan.clamp(MIN_LEDS_PER_FAN, MAX_LEDS_PER_FAN)
@@ -648,6 +666,11 @@ impl AppConfig {
                             cfg.brightness = n.min(100);
                         }
                     }
+                    "contrast" => {
+                        if let Ok(n) = val.parse::<u8>() {
+                            cfg.contrast = n.min(100);
+                        }
+                    }
                     "leds_per_fan" => {
                         if let Ok(n) = val.parse::<u16>() {
                             cfg.leds_per_fan = n.clamp(MIN_LEDS_PER_FAN, MAX_LEDS_PER_FAN);
@@ -857,6 +880,7 @@ mod tests {
             two_color_mode: true,
             secondary_color: Rgb::new(0x44, 0x55, 0x66),
             brightness: 64,
+            contrast: 0,
             leds_per_fan: 16,
             music_gain: 240,
             mode: HardwareMode::MusicSync,

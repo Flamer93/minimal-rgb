@@ -169,6 +169,7 @@ const ID_G_EDIT: i32 = 103;
 const ID_B_EDIT: i32 = 104;
 const ID_SAVE_CUSTOM_BTN: i32 = 105;
 const ID_BRIGHT_SLIDER: i32 = 106;
+const ID_CONTRAST_SLIDER: i32 = 107;
 const ID_POWER_BTN: i32 = 108;
 const ID_APPLY_SAVE_BTN: i32 = 109;
 const ID_LIGHT_MUSIC_GAIN_SLIDER: i32 = 110;
@@ -611,6 +612,7 @@ struct AppState {
     preset_rects: [RECT; 8],
     custom_rects: [RECT; CUSTOM_COLOR_SLOTS],
     brightness_row_rect: RECT,
+    contrast_row_rect: RECT,
     music_gain_row_rect: RECT,
     mode_pill_rect: RECT,
     status_bar_rect: RECT,
@@ -649,6 +651,7 @@ struct AppState {
     b_edit: HWND,
     save_custom_btn: HWND,
     bright_slider: HWND,
+    contrast_slider: HWND,
     light_music_gain_slider: HWND,
     power_btn: HWND,
     apply_save_btn: HWND,
@@ -956,6 +959,7 @@ impl AppState {
             preset_rects: [zero_rect(); 8],
             custom_rects: [zero_rect(); CUSTOM_COLOR_SLOTS],
             brightness_row_rect: zero_rect(),
+            contrast_row_rect: zero_rect(),
             music_gain_row_rect: zero_rect(),
             mode_pill_rect: zero_rect(),
             status_bar_rect: zero_rect(),
@@ -984,6 +988,7 @@ impl AppState {
             b_edit: null_mut(),
             save_custom_btn: null_mut(),
             bright_slider: null_mut(),
+            contrast_slider: null_mut(),
             light_music_gain_slider: null_mut(),
             power_btn: null_mut(),
             apply_save_btn: null_mut(),
@@ -2076,7 +2081,12 @@ impl AppState {
         EffectSnapshot {
             hwnd_raw: hwnd as usize,
             mode: self.config.mode,
-            palette: self.config.active_mode_colors(),
+            palette: self
+                .config
+                .active_mode_colors()
+                .into_iter()
+                .map(|c| c.apply_contrast(self.config.contrast))
+                .collect(),
             brightness: self.config.brightness,
             leds_per_fan: self.config.leds_per_fan,
             music_gain: self.config.music_gain,
@@ -2272,6 +2282,7 @@ impl AppState {
                 self.b_edit,
                 self.save_custom_btn,
                 self.bright_slider,
+                self.contrast_slider,
                 self.power_btn,
             ] {
                 if !h.is_null() {
@@ -2633,6 +2644,25 @@ impl AppState {
         unsafe {
             MoveWindow(
                 self.bright_slider,
+                pad + lbl_w,
+                y,
+                inner_w - lbl_w - pct_w,
+                self.s(28),
+                1,
+            );
+        }
+        y += self.s(36);
+
+        // Contrast row — punch colours without changing Brightness.
+        self.contrast_row_rect = RECT {
+            left: pad,
+            top: y,
+            right: pad + inner_w,
+            bottom: y + self.s(28),
+        };
+        unsafe {
+            MoveWindow(
+                self.contrast_slider,
                 pad + lbl_w,
                 y,
                 inner_w - lbl_w - pct_w,
@@ -4094,6 +4124,35 @@ impl AppState {
             self.theme.text,
             &format!("{}%", self.config.brightness),
             &pct_rc,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        let contrast_lbl = RECT {
+            left: self.contrast_row_rect.left,
+            top: self.contrast_row_rect.top,
+            right: self.contrast_row_rect.left + self.s(90),
+            bottom: self.contrast_row_rect.bottom,
+        };
+        draw_text(
+            hdc,
+            self.font_regular,
+            self.theme.text,
+            "Contrast",
+            &contrast_lbl,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let contrast_pct_rc = RECT {
+            left: self.contrast_row_rect.right - self.s(50),
+            top: self.contrast_row_rect.top,
+            right: self.contrast_row_rect.right,
+            bottom: self.contrast_row_rect.bottom,
+        };
+        draw_text(
+            hdc,
+            self.font_bold,
+            self.theme.text,
+            &format!("{}%", self.config.contrast),
+            &contrast_pct_rc,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
 
@@ -6690,6 +6749,14 @@ unsafe extern "system" fn wnd_proc(
                     st.config.brightness as LPARAM,
                 );
             }
+            if !st.contrast_slider.is_null() {
+                SendMessageW(
+                    st.contrast_slider,
+                    TBM_SETPOS,
+                    1,
+                    st.config.contrast as LPARAM,
+                );
+            }
             if !st.mode_combo.is_null() {
                 if let Some(idx) = st
                     .controller_info
@@ -7204,6 +7271,14 @@ unsafe extern "system" fn wnd_proc(
                     InvalidateRect(hwnd, null(), 0);
                     st.schedule_live_preview(hwnd);
                 }
+            } else if src == st.contrast_slider {
+                let pos = SendMessageW(st.contrast_slider, TBM_GETPOS, 0, 0) as i32;
+                let clamped = pos.clamp(0, 100) as u8;
+                if clamped != st.config.contrast {
+                    st.config.contrast = clamped;
+                    InvalidateRect(hwnd, null(), 0);
+                    st.schedule_live_preview(hwnd);
+                }
             } else if src == st.light_music_gain_slider || src == st.set_music_gain_slider {
                 let pos = SendMessageW(src, TBM_GETPOS, 0, 0) as i32;
                 let clamped = pos.clamp(MIN_MUSIC_GAIN as i32, MAX_MUSIC_GAIN as i32) as u16;
@@ -7388,6 +7463,28 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         TBM_SETPOS,
         1,
         st.config.brightness as LPARAM,
+    );
+
+    st.contrast_slider = CreateWindowExW(
+        0,
+        TRACKBAR_CLASSW,
+        null(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+        0,
+        0,
+        200,
+        26,
+        hwnd,
+        ID_CONTRAST_SLIDER as _,
+        hinst,
+        null(),
+    );
+    SendMessageW(st.contrast_slider, TBM_SETRANGE, 1, (100 << 16) as LPARAM);
+    SendMessageW(
+        st.contrast_slider,
+        TBM_SETPOS,
+        1,
+        st.config.contrast as LPARAM,
     );
 
     st.light_music_gain_slider = CreateWindowExW(
@@ -8550,6 +8647,7 @@ fn control_plate(st: &AppState, ctrl: HWND) -> Option<(COLORREF, u8)> {
     let on_panel = [
         st.save_custom_btn,
         st.bright_slider,
+        st.contrast_slider,
         st.light_music_gain_slider,
         st.power_btn,
         st.pos_kind_combo,
@@ -8594,6 +8692,7 @@ fn control_on_card(st: &AppState, ctrl: HWND) -> bool {
 }
 fn is_trackbar_ctrl(st: &AppState, ctrl: HWND) -> bool {
     ctrl == st.bright_slider
+        || ctrl == st.contrast_slider
         || ctrl == st.light_music_gain_slider
         || ctrl == st.set_music_gain_slider
 }

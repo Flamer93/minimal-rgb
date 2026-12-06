@@ -38,6 +38,31 @@ impl Rgb {
         format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
     }
 
+    /// Push the colour away from mid-grey and mildly boost saturation (`0..=100`).
+    /// `0` is a no-op (identity); `100` is maximum punch. Does not change overall
+    /// brightness — pair with [`Self::scale_gamma`] for that.
+    pub fn apply_contrast(self, contrast_pct: u8) -> Self {
+        let pct = contrast_pct.min(100);
+        if pct == 0 {
+            return self;
+        }
+        // Mid-grey expansion: 0% → 1.0×, 100% → 2.0× around 128.
+        let expand = 1.0 + f32::from(pct) / 100.0;
+        let channel = |c: u8| -> u8 {
+            ((128.0 + (f32::from(c) - 128.0) * expand).round()).clamp(0.0, 255.0) as u8
+        };
+        let punched = Self {
+            r: channel(self.r),
+            g: channel(self.g),
+            b: channel(self.b),
+        };
+        // Saturation punch on top (up to +50% at full contrast).
+        let mut hsv = punched.to_hsv();
+        let sat_boost = 1.0 + f32::from(pct) / 200.0;
+        hsv.s = (hsv.s * sat_boost).clamp(0.0, 1.0);
+        hsv.to_rgb()
+    }
+
     /// Apply perceptual brightness scaling (`0..=100`) using gamma 2.2 so low
     /// brightness levels look visually smooth on LEDs instead of washed out.
     pub fn scale_gamma(self, brightness_pct: u8) -> Self {
@@ -292,6 +317,18 @@ mod tests {
         assert_eq!(Rgb::from_hex("#FFF"), None);
         assert_eq!(Rgb::from_hex("#GGGGGG"), None);
         assert_eq!(Rgb::from_hex("#1234567"), None);
+    }
+
+    #[test]
+    fn contrast_expands_from_mid_grey_and_is_identity_at_zero() {
+        let muted = Rgb::new(160, 140, 120);
+        assert_eq!(muted.apply_contrast(0), muted);
+        let hard = muted.apply_contrast(100);
+        // Farther from mid-grey on each channel that wasn't already mid.
+        assert!((hard.r as i16 - 128).abs() >= (muted.r as i16 - 128).abs());
+        assert!(hard.to_hsv().s + 1e-4 >= muted.to_hsv().s);
+        // Pure mid-grey stays mid-grey under expansion (sat punch still no-ops on grey).
+        assert_eq!(Rgb::new(128, 128, 128).apply_contrast(100), Rgb::new(128, 128, 128));
     }
 
     #[test]
