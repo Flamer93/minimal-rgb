@@ -3068,35 +3068,42 @@ impl AppState {
         }
 
         // ==================== TAB 3: SETTINGS ====================
-        let mut sy = content_y;
         let show_settings_amp = self.config.mode == HardwareMode::MusicSync;
 
-        // Two columns of cards. Every card shares one grid: content between `card_l` and
-        // `card_r`, controls from `ctl_x`, and the first row `card_head` below the card top
-        // (title + rule + gap).
-        let pad = left_x;
-        let inner_w = left_w;
-        let card_l = pad + self.s(space::LG);
-        let card_r = pad + inner_w - self.s(space::LG);
-        let ctl_x = pad + self.s(140);
+        // Equal-width columns spanning the full page (unlike Lighting/Position's fixed right
+        // column). Same gutter as the shared grid. Card heights are equal within each column;
+        // left (2 cards) vs right (3 cards) heights differ by design (>10px), never near-miss.
+        let set_gap = col_gap;
+        let set_col_w = (page_w - set_gap) / 2;
+        let set_left_x = page_pad;
+        let set_right_x = set_left_x + set_col_w + set_gap;
+        let card_gap = self.s(12);
         let card_head = self.s(CARD_HEAD_H);
         let field_h = self.s(FIELD_H);
         let btn_h = self.s(32);
         // Buttons are taller than the row they share, so centre them on the row's axis.
         let btn_dy = (btn_h - field_h) / 2;
-        let card_gap = self.s(12);
+        let quit_h_pref = self.s(36);
+        let quit_reserve = quit_h_pref + self.s(space::SM);
+        let stack_top = content_y;
+        let stack_h = (bottom_y - quit_reserve - stack_top).max(self.s(320));
+        // Left: two equal cards. Right: three equal cards. Both stacks share stack_h + gutters.
+        let left_card_h = (stack_h - card_gap) / 2;
+        let right_card_h = (stack_h - card_gap * 2) / 3;
 
-        // Left card 1: Lighting Mode (Mode + 2-color + Mode Colors + LEDs/fan + optional Music Amp)
-        let card0_h = if show_settings_amp {
-            self.s(228)
-        } else {
-            self.s(192)
-        };
+        // Left column: Lighting Mode, then Windows App & Hardware.
+        let pad = set_left_x;
+        let inner_w = set_col_w;
+        let card_l = pad + self.s(space::LG);
+        let card_r = pad + inner_w - self.s(space::LG);
+        let ctl_x = pad + self.s(140);
+        let mut sy = stack_top;
+
         self.set_card_appear_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
-            bottom: sy + card0_h,
+            bottom: sy + left_card_h,
         };
         let combo_x = ctl_x;
         // Size the checkbox to its label so its text ends on the card's right content edge.
@@ -3189,16 +3196,14 @@ impl AppState {
             self.set_music_gain_row_rect = zero_rect();
         }
 
-        sy += card0_h + card_gap;
+        sy += left_card_h + card_gap;
 
         // Left card 2: App Integration & Hardware Info
-        // Title, install row, then five hardware rows.
-        let card3_h = card_head - btn_dy + btn_h + self.s(LABEL_GAP) + self.s(HARDWARE_ROW_H) * 5 + self.s(space::MD);
         self.set_card_app_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
-            bottom: sy + card3_h,
+            bottom: sy + left_card_h,
         };
         let inst_w = self.s(188);
         unsafe {
@@ -3212,43 +3217,41 @@ impl AppState {
             );
         }
 
-        // Right column: Appearance, System Tray & Startup, GPU RGB Sync.
-        let pad = right_x;
-        let inner_w = right_w;
+        // Right column: Appearance, System Tray & Startup, GPU RGB Sync — equal card heights.
+        let pad = set_right_x;
+        let inner_w = set_col_w;
         let card_l = pad + self.s(space::LG);
         let card_r = pad + inner_w - self.s(space::LG);
-        let mut sy = content_y;
+        let ctl_x = pad + self.s(140);
+        let mut sy = stack_top;
 
-        // Right card 1: Appearance (App Theme)
-        // Combo, then a one-line hint, so both columns' cards end on the same line.
-        let card_theme_h = card_head + field_h + self.s(34);
         self.set_card_theme_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
-            bottom: sy + card_theme_h,
+            bottom: sy + right_card_h,
         };
-        let theme_x = pad + self.s(124);
         unsafe {
             MoveWindow(
                 self.theme_combo,
-                theme_x,
+                ctl_x,
                 sy + card_head,
-                card_r - theme_x,
+                (card_r - ctl_x).max(self.s(160)),
                 self.s(160),
                 1,
             );
         }
-        sy += card_theme_h + card_gap;
+        sy += right_card_h + card_gap;
 
-        // Right card 2: System Tray & Startup
-        let card1_h = self.s(116);
         self.set_card_bg_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
-            bottom: sy + card1_h,
+            bottom: sy + right_card_h,
         };
+        // Spread the two tray checkboxes evenly under the card head (taller equal cards).
+        let tray_span = (right_card_h - card_head - field_h).max(field_h);
+        let tray_gap = ((tray_span - field_h).max(self.s(8))).min(self.s(20));
         unsafe {
             MoveWindow(
                 self.set_bg_chk,
@@ -3261,21 +3264,19 @@ impl AppState {
             MoveWindow(
                 self.set_startup_chk,
                 card_l,
-                sy + card_head + field_h + self.s(2),
+                sy + card_head + field_h + tray_gap,
                 card_r - card_l,
                 field_h,
                 1,
             );
         }
-        sy += card1_h + card_gap;
+        sy += right_card_h + card_gap;
 
-        // Right card 3: GPU RGB Sync
-        let card2_h = self.s(108);
         self.set_card_gpu_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
-            bottom: sy + card2_h,
+            bottom: sy + right_card_h,
         };
         let rescan_w = self.s(160);
         unsafe {
@@ -3283,7 +3284,7 @@ impl AppState {
                 self.set_gpu_chk,
                 card_l,
                 sy + card_head,
-                card_r - card_l - rescan_w - self.s(space::MD),
+                (card_r - card_l - rescan_w - self.s(space::MD)).max(self.s(120)),
                 field_h,
                 1,
             );
@@ -3296,19 +3297,19 @@ impl AppState {
                 1,
             );
         }
-        sy += card2_h + self.s(space::MD);
+        sy += right_card_h + self.s(space::SM);
 
         // Shared footer on every tab: status under the left column, Apply & Save primary
         // button on the right.
         let apply_x = page_r - apply_w;
 
-        // Quit sits under the right column's cards. When they run too close to the footer, it
-        // joins the footer row rather than overlap a card.
+        // Quit sits under the right column's cards (`sy` already includes one SM gap). When
+        // too close to the footer, it joins the footer row rather than overlap a card.
         let quit_w = self.s(180);
-        let quit_fits = sy + self.s(36) + self.s(space::SM) <= bottom_y;
+        let quit_fits = sy + quit_h_pref <= bottom_y;
         // In the footer row it takes the row's height so status, Quit and Apply share edges.
         let (quit_x, quit_y, quit_h) = if quit_fits {
-            (page_r - quit_w, sy, self.s(36))
+            (pad + inner_w - quit_w, sy, quit_h_pref)
         } else {
             (apply_x - self.s(12) - quit_w, bottom_y, apply_h)
         };
@@ -3318,9 +3319,9 @@ impl AppState {
         }
 
         self.status_bar_rect = RECT {
-            left: left_x,
+            left: set_left_x,
             top: bottom_y,
-            right: left_r,
+            right: set_left_x + set_col_w,
             bottom: bottom_y + apply_h,
         };
         unsafe {
