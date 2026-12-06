@@ -692,6 +692,8 @@ struct AppState {
     resize_start_scale_y: f32,
     pos_canvas_rect: RECT,
     pos_toolbar_rect: RECT,
+    /// Useful layout summary / tip / quick-action hints under the header reset row.
+    pos_help_rect: RECT,
     pos_w_val_rect: RECT,
     pos_h_val_rect: RECT,
     pos_sweep_combo: HWND,
@@ -1028,6 +1030,7 @@ impl AppState {
             resize_start_scale_y: DEFAULT_LAYOUT_SCALE,
             pos_canvas_rect: zero_rect(),
             pos_toolbar_rect: zero_rect(),
+            pos_help_rect: zero_rect(),
             pos_w_val_rect: zero_rect(),
             pos_h_val_rect: zero_rect(),
             pos_sweep_combo: null_mut(),
@@ -2111,6 +2114,7 @@ impl AppState {
         unsafe {
             InvalidateRect(hwnd, &self.pos_canvas_rect, 0);
             InvalidateRect(hwnd, &self.pos_toolbar_rect, 0);
+            InvalidateRect(hwnd, &self.pos_help_rect, 0);
         }
         if self.needs_effect_engine() {
             let _ = self.sync_effect_engine(hwnd);
@@ -2974,9 +2978,14 @@ impl AppState {
         }
 
         let mut hy = self.pos_toolbar_rect.bottom + self.s(28);
-        // Rows share the column height left over: roomy with a few headers, tight with many.
+        // Rows share leftover height; reserve reset buttons + a useful help panel below them
+        // so Position never ends in empty black under Reset All / Reset Names.
         let hdr_reset_h = self.s(28);
-        let hdr_rows_avail = content_bottom - hy - self.s(8) - hdr_reset_h;
+        let reset_gap = self.s(8);
+        let help_gap = self.s(10);
+        let help_min = self.s(152);
+        let hdr_rows_avail =
+            content_bottom - hy - reset_gap - hdr_reset_h - help_gap - help_min;
         let hdr_row_step = (hdr_rows_avail / self.header_rows.len().max(1) as i32)
             .clamp(self.s(ROW_HEIGHT_HEADER_MIN), self.s(ROW_HEIGHT_HEADER_MAX));
         let hdr_box_h = hdr_row_step - self.s(4);
@@ -3055,11 +3064,12 @@ impl AppState {
             }
             hy += hdr_row_step;
         }
+        let reset_y = hy + reset_gap;
         unsafe {
             MoveWindow(
                 self.hdr_reset_btn,
                 pad,
-                hy + self.s(8),
+                reset_y,
                 self.s(170),
                 hdr_reset_h,
                 1,
@@ -3067,20 +3077,26 @@ impl AppState {
             MoveWindow(
                 self.hdr_reset_names_btn,
                 pad + self.s(182),
-                hy + self.s(8),
+                reset_y,
                 self.s(146),
                 hdr_reset_h,
                 1,
             );
         }
+        let help_top = reset_y + hdr_reset_h + help_gap;
+        self.pos_help_rect = RECT {
+            left: pad,
+            top: help_top,
+            right: pad + inner_w,
+            bottom: content_bottom.max(help_top + help_min),
+        };
 
         // ==================== TAB 3: SETTINGS ====================
         let show_settings_amp = self.config.mode == HardwareMode::MusicSync;
 
-        // Equal-width columns + even gutters. Right column is three equal cards; left
-        // Lighting spans Appearance+Tray, and the bottom row (Hardware / GPU) shares that
-        // same card height so peer boxes match (≤10% — here identical). Ref:
-        // settings-uniform-ref.png — move bottom cards up, shrink oversized gaps.
+        // Equal-width columns + even gutters. Right column stays three equal cards.
+        // Left: Lighting Mode is content-sized (no empty middle hole); leftover height
+        // goes to Windows App & Hardware. Ref: settings-hole-ref.png.
         let set_gap = col_gap;
         let set_col_w = (page_w - set_gap) / 2;
         let set_left_x = page_pad;
@@ -3089,17 +3105,18 @@ impl AppState {
         let field_h = self.s(FIELD_H);
         let btn_h = self.s(32);
         let btn_dy = (btn_h - field_h) / 2;
+        let status_h = self.s(20);
+        let status_gap = self.s(4);
+        let bottom_pad = self.s(space::SM);
         let card_gap = self.s(12);
         let stack_top = content_y;
         let stack_h = (content_bottom - stack_top).max(self.s(320));
         let unit_h = (stack_h - card_gap * 2) / 3;
-        let lighting_h = unit_h * 2 + card_gap;
-        let hardware_h = unit_h;
         let appear_h = unit_h;
         let tray_h = unit_h;
         let gpu_h = unit_h;
 
-        // Left column: Lighting Mode (spans two right units), then Hardware (= GPU height).
+        // Left column: content-sized Lighting, then Hardware takes the rest of the stack.
         let pad = set_left_x;
         let inner_w = set_col_w;
         let card_l = pad + self.s(space::LG);
@@ -3168,7 +3185,7 @@ impl AppState {
         let amp_val_w = self.s(50);
         let row_step = field_h + self.s(8);
         let amp_y = fan_y + row_step;
-        if show_settings_amp {
+        let lighting_body_bot = if show_settings_amp {
             self.set_music_gain_row_rect = RECT {
                 left: card_l,
                 top: amp_y,
@@ -3186,9 +3203,19 @@ impl AppState {
                     1,
                 );
             }
+            amp_y + field_h
         } else {
             self.set_music_gain_row_rect = zero_rect();
-        }
+            fan_y + field_h
+        };
+        // Tight to controls + two status lines — no empty middle stretch.
+        let lighting_h = (lighting_body_bot - sy)
+            + self.s(8)
+            + status_h
+            + status_gap
+            + status_h
+            + bottom_pad;
+        let hardware_h = (stack_h - lighting_h - card_gap).max(self.s(160));
 
         self.set_card_appear_rect = RECT {
             left: pad,
@@ -6173,6 +6200,149 @@ impl AppState {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
         }
+
+        // Useful panel under Reset All / Reset Names (layout summary, selection tip, quick actions).
+        let hr = self.pos_help_rect;
+        if hr.bottom > hr.top + self.s(40) {
+            self.paint_card(hdc, &hr, "Layout");
+            let pad_x = self.s(space::LG);
+            let line_h = self.s(20);
+            let gap = self.s(4);
+            let mut ly = hr.top + self.s(CARD_HEAD_H);
+            let text_r = hr.right - pad_x;
+            let text_l = hr.left + pad_x;
+
+            let devices = self.visible_layout_items().len();
+            let enabled = self.config.headers.iter().filter(|h| h.enabled).count();
+            let overrides = self
+                .config
+                .headers
+                .iter()
+                .filter(|h| h.color_override.is_some())
+                .count();
+            let hubs = self
+                .config
+                .layout
+                .items
+                .iter()
+                .filter(|it| it.is_hub_fan())
+                .count();
+            let summary = format!(
+                "{devices} on case · {enabled} header{} on · Sweep {} · {overrides} override{}",
+                if enabled == 1 { "" } else { "s" },
+                self.config.layout.sweep_direction.display_name(),
+                if overrides == 1 { "" } else { "s" },
+            );
+            let summary2 = if hubs > 0 {
+                format!(
+                    "{hubs} hub fan{} · Add Fan stacks more on a header · Remove Fan drops one",
+                    if hubs == 1 { "" } else { "s" }
+                )
+            } else {
+                "Add Fan creates hub fans on a header · drag anything on the case to place it"
+                    .to_string()
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.muted,
+                &summary,
+                &RECT {
+                    left: text_l,
+                    top: ly,
+                    right: text_r,
+                    bottom: ly + line_h,
+                },
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            ly += line_h + gap;
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.muted,
+                &summary2,
+                &RECT {
+                    left: text_l,
+                    top: ly,
+                    right: text_r,
+                    bottom: ly + line_h,
+                },
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            ly += line_h + self.s(8);
+
+            let tip = if let Some(item) = self.config.layout.item(&self.selected_layout_id) {
+                let name = self.layout_item_display_name(&self.selected_layout_id);
+                let active = self.layout_item_is_active(&self.selected_layout_id);
+                let on_off = if active { "lit" } else { "off" };
+                match item.kind {
+                    LayoutItemKind::Fan if item.is_hub_fan() => format!(
+                        "Selected {name} · hub fan is {on_off} · follows its header color"
+                    ),
+                    LayoutItemKind::Fan => format!(
+                        "Selected {name} · {} fan{} · {on_off} · Rotate sets airflow axis",
+                        item.effective_fan_count(),
+                        if item.effective_fan_count() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    ),
+                    LayoutItemKind::Aio => format!(
+                        "Selected {name} · AIO · {} fan{} · match fan count to your rad",
+                        item.effective_fan_count(),
+                        if item.effective_fan_count() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    ),
+                    LayoutItemKind::Strip => {
+                        format!("Selected {name} · LED strip · drag edges to resize length")
+                    }
+                    LayoutItemKind::Ram => {
+                        format!("Selected {name} · RAM · place near the DIMM slots")
+                    }
+                    LayoutItemKind::Gpu => {
+                        format!("Selected {name} · GPU tile · sync lives under Settings")
+                    }
+                }
+            } else if self.visible_layout_items().is_empty() {
+                "No devices yet · Re-scan Hardware in Settings, then place them here".to_string()
+            } else {
+                "Click a device on the case for size, rotate, flip, and fan-count controls"
+                    .to_string()
+            };
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.text,
+                &tip,
+                &RECT {
+                    left: text_l,
+                    top: ly,
+                    right: text_r,
+                    bottom: ly + line_h,
+                },
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            ly += line_h + self.s(8);
+
+            let actions = "Quick · Reset All restores synced colors · Reset Names restores labels · Reset Layout clears placement";
+            draw_text(
+                hdc,
+                self.font_small,
+                self.theme.muted,
+                actions,
+                &RECT {
+                    left: text_l,
+                    top: ly,
+                    right: text_r,
+                    bottom: (ly + line_h).min(hr.bottom - self.s(space::SM)),
+                },
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
     }
 
     unsafe fn paint_settings_tab(&self, hdc: HDC) {
@@ -6347,7 +6517,7 @@ impl AppState {
             );
         }
 
-        // Two useful status lines anchored near the card bottom (equal-height grid).
+        // Two useful status lines packed directly under the last control (no empty hole).
         let status_h = self.s(20);
         let status_gap = self.s(4);
         let bottom_pad = self.s(space::SM);
@@ -6375,8 +6545,14 @@ impl AppState {
             "Applies to {enabled_headers} enabled header{} · GPU sync {gpu_sync_bit}",
             if enabled_headers == 1 { "" } else { "s" }
         );
-        let light_line2_top = self.set_card_appear_rect.bottom - bottom_pad - status_h;
-        let light_line1_top = light_line2_top - status_gap - status_h;
+        let light_after = if self.set_music_gain_row_rect.bottom > self.set_music_gain_row_rect.top
+        {
+            self.set_music_gain_row_rect.bottom
+        } else {
+            fan_rc.bottom
+        };
+        let light_line1_top = light_after + self.s(8);
+        let light_line2_top = light_line1_top + status_h + status_gap;
         draw_text(
             hdc,
             self.font_small,
