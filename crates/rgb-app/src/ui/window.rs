@@ -2378,9 +2378,13 @@ impl AppState {
                     ShowWindow(h, show_light);
                 }
             }
-            // Apply & Save stays visible on every tab so demos always have a clear primary action.
+            // Apply & Save + Quit share the footer on every tab (Quit stays secondary/dark).
+            let show_footer = if splash { SW_HIDE } else { SW_SHOW };
             if !self.apply_save_btn.is_null() {
-                ShowWindow(self.apply_save_btn, if splash { SW_HIDE } else { SW_SHOW });
+                ShowWindow(self.apply_save_btn, show_footer);
+            }
+            if !self.set_quit_btn.is_null() {
+                ShowWindow(self.set_quit_btn, show_footer);
             }
             if !self.light_music_gain_slider.is_null() {
                 let show_gain = if !splash
@@ -2480,7 +2484,6 @@ impl AppState {
                 self.set_gpu_chk,
                 self.set_rescan_btn,
                 self.set_install_btn,
-                self.set_quit_btn,
             ] {
                 if !h.is_null() {
                     ShowWindow(h, show_set);
@@ -3083,7 +3086,6 @@ impl AppState {
         let btn_dy = (btn_h - field_h) / 2;
         let status_h = self.s(20);
         let bottom_pad = self.s(space::MD);
-        let quit_h_pref = self.s(36);
         let stack_top = content_y;
 
         // Left column: Lighting Mode, then Windows App & Hardware.
@@ -3304,28 +3306,16 @@ impl AppState {
                 1,
             );
         }
-        sy += gpu_h + self.s(space::SM);
+        let _ = sy; // settings stack ends above the shared footer
 
+        // Shared footer: status | Quit (dark secondary) | Apply & Save (primary).
         let apply_x = page_r - apply_w;
         let quit_w = self.s(180);
-        let quit_fits = sy + quit_h_pref <= bottom_y;
-        let (quit_x, quit_y, quit_h) = if quit_fits {
-            (pad + inner_w - quit_w, sy, quit_h_pref)
-        } else {
-            (apply_x - self.s(12) - quit_w, bottom_y, apply_h)
-        };
-        self.quit_footer_x = if quit_fits { None } else { Some(quit_x) };
+        let quit_gap = self.s(12);
+        let quit_x = apply_x - quit_gap - quit_w;
+        self.quit_footer_x = Some(quit_x);
         unsafe {
-            MoveWindow(self.set_quit_btn, quit_x, quit_y, quit_w, quit_h, 1);
-        }
-
-        self.status_bar_rect = RECT {
-            left: set_left_x,
-            top: bottom_y,
-            right: set_left_x + set_col_w,
-            bottom: bottom_y + apply_h,
-        };
-        unsafe {
+            MoveWindow(self.set_quit_btn, quit_x, bottom_y, quit_w, apply_h, 1);
             MoveWindow(
                 self.apply_save_btn,
                 apply_x,
@@ -3335,6 +3325,13 @@ impl AppState {
                 1,
             );
         }
+
+        self.status_bar_rect = RECT {
+            left: page_pad,
+            top: bottom_y,
+            right: (quit_x - quit_gap).max(page_pad + self.s(160)),
+            bottom: bottom_y + apply_h,
+        };
 
         // Resize outer window frame cleanly for current DPI (centered inside work area on first layout)
         let client_w = self.s(BASE_WIDTH);
@@ -4800,10 +4797,9 @@ impl AppState {
 
     unsafe fn paint_status_footer(&self, hdc: HDC) {
         let mut bar = self.status_bar_rect;
-        if self.active_tab == ActiveTab::Settings {
-            if let Some(quit_x) = self.quit_footer_x {
-                bar.right = bar.right.min(quit_x - self.s(12));
-            }
+        // Quit sits in the footer beside Apply & Save on every tab.
+        if let Some(quit_x) = self.quit_footer_x {
+            bar.right = bar.right.min(quit_x - self.s(12));
         }
         // Frosted status pill on the shared footer for crisp legibility over the backdrop.
         draw_frosted_box(
