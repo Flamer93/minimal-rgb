@@ -21,6 +21,8 @@ pub const DEFAULT_ACCENT_COLOR: Rgb = Rgb::new(96, 165, 250);
 pub struct ModePalette {
     pub mode: HardwareMode,
     pub colors: Vec<Rgb>,
+    /// Per-colour contrast punch (`0..=100`), parallel to `colors`.
+    pub contrasts: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -69,8 +71,6 @@ pub struct AppConfig {
     pub two_color_mode: bool,
     pub secondary_color: Rgb,
     pub brightness: u8,
-    /// Output contrast punch (`0..=100`, `0` = off). Applied to RGB before brightness scaling.
-    pub contrast: u8,
     /// Number of addressable LEDs per individual fan ring (used to combine & rotate multi-color palettes on each fan).
     pub leds_per_fan: u16,
     /// Music Sync amplifier gain as a percentage (`25..=500`, where `100` = 1.0x).
@@ -94,7 +94,7 @@ impl Default for AppConfig {
             two_color_mode: false,
             secondary_color: Rgb::new(0, 212, 255),
             brightness: 75,
-            contrast: 0,
+            
             leds_per_fan: DEFAULT_LEDS_PER_FAN,
             music_gain: DEFAULT_MUSIC_GAIN,
             mode: HardwareMode::Static,
@@ -183,6 +183,50 @@ impl AppConfig {
 
     /// Update the colour at `slot` in the active mode's palette (0-based, up to
     /// `MAX_MODE_COLORS - 1`). Slots 0 and 1 also mirror onto `color` / `secondary_color`.
+    /// Per-colour contrasts for `mode`, padded to match `colors_for_mode(mode)`.
+    pub fn contrasts_for_mode(&self, mode: HardwareMode) -> Vec<u8> {
+        let n = self.colors_for_mode(mode).len();
+        let mut out = self
+            .mode_palettes
+            .iter()
+            .find(|p| p.mode == mode)
+            .map(|p| p.contrasts.clone())
+            .unwrap_or_default();
+        sync_contrast_len(&mut out, n);
+        out
+    }
+
+    pub fn active_slot_contrast(&self, slot: usize) -> u8 {
+        self.contrasts_for_mode(self.mode)
+            .get(slot)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Set contrast for one swatch in the active mode (creates a mode palette if needed).
+    pub fn set_active_slot_contrast(&mut self, slot: usize, value: u8) {
+        let value = value.min(100);
+        let mut colors = self.colors_for_mode(self.mode);
+        if colors.is_empty() {
+            colors.push(self.color);
+        }
+        if slot >= colors.len() || slot >= MAX_MODE_COLORS {
+            return;
+        }
+        let mut contrasts = self.contrasts_for_mode(self.mode);
+        sync_contrast_len(&mut contrasts, colors.len());
+        contrasts[slot] = value;
+        if let Some(existing) = self.mode_palettes.iter_mut().find(|p| p.mode == self.mode) {
+            existing.colors = colors;
+            existing.contrasts = contrasts;
+        } else {
+            self.mode_palettes.push(ModePalette {
+                mode: self.mode,
+                colors,
+                contrasts,
+            });
+        }
+    }
     pub fn set_active_slot_color(&mut self, slot: usize, color: Rgb) {
         if slot == 0 {
             self.color = color;
@@ -270,6 +314,11 @@ impl AppConfig {
         if index >= pal.len() || pal.len() <= 1 {
             return false;
         }
+        if let Some(existing) = self.mode_palettes.iter_mut().find(|p| p.mode == mode) {
+            if index < existing.contrasts.len() {
+                existing.contrasts.remove(index);
+            }
+        }
         pal.remove(index);
         self.set_mode_colors(mode, pal.clone());
         if mode == self.mode {
@@ -299,8 +348,14 @@ impl AppConfig {
         }
         if let Some(existing) = self.mode_palettes.iter_mut().find(|p| p.mode == mode) {
             existing.colors = colors;
+            sync_contrast_len(&mut existing.contrasts, existing.colors.len());
         } else {
-            self.mode_palettes.push(ModePalette { mode, colors });
+            let n = colors.len();
+            self.mode_palettes.push(ModePalette {
+                mode,
+                colors,
+                contrasts: vec![0; n],
+            });
         }
     }
 
@@ -309,14 +364,17 @@ impl AppConfig {
     }
 
     pub fn to_apply_request(&self, save_to_flash: bool) -> ApplyRequest {
-        let contrast = self.contrast.min(100);
-        let punch = |c: Rgb| c.apply_contrast(contrast);
+        let contrasts = self.contrasts_for_mode(self.mode);
         let mode_colors: Vec<Rgb> = self
             .colors_for_mode(self.mode)
             .into_iter()
-            .map(punch)
+            .enumerate()
+            .map(|(i, c)| c.apply_contrast(contrasts.get(i).copied().unwrap_or(0)))
             .collect();
-        let primary = mode_colors.first().copied().unwrap_or_else(|| punch(self.color));
+        let primary = mode_colors
+            .first()
+            .copied()
+            .unwrap_or_else(|| self.color.apply_contrast(contrasts.first().copied().unwrap_or(0)));
         let fan_led_colors = if self.mode == HardwareMode::Static && mode_colors.len() > 1 {
             build_rotating_fan_ring(
                 &mode_colors,
@@ -326,21 +384,13 @@ impl AppConfig {
         } else {
             Vec::new()
         };
-        let headers: Vec<HeaderConfig> = self
-            .headers
-            .iter()
-            .map(|h| HeaderConfig {
-                color_override: h.color_override.map(punch),
-                ..h.clone()
-            })
-            .collect();
         ApplyRequest {
             power_on: self.power_on,
             color: primary,
             brightness: self.brightness.min(100),
             mode: self.mode,
             save_to_flash,
-            headers,
+            headers: self.headers.clone(),
             zone_colors: Vec::new(),
             fan_led_colors,
             header_led_colors: Vec::new(),
@@ -360,7 +410,6 @@ impl AppConfig {
             self.secondary_color.to_hex()
         ));
         out.push_str(&format!("brightness = {}\n", self.brightness.min(100)));
-        out.push_str(&format!("contrast = {}\n", self.contrast.min(100)));
         out.push_str(&format!(
             "leds_per_fan = {}\n",
             self.leds_per_fan.clamp(MIN_LEDS_PER_FAN, MAX_LEDS_PER_FAN)
@@ -402,6 +451,12 @@ impl AppConfig {
             out.push_str("\n[[mode_colors]]\n");
             out.push_str(&format!("mode = \"{}\"\n", p.mode.as_str()));
             out.push_str(&format!("colors = [{}]\n", items.join(", ")));
+            let mut contrasts = p.contrasts.clone();
+            sync_contrast_len(&mut contrasts, items.len());
+            if contrasts.iter().any(|&c| c > 0) {
+                let citems: Vec<String> = contrasts.iter().map(|c| c.to_string()).collect();
+                out.push_str(&format!("contrasts = [{}]\n", citems.join(", ")));
+            }
         }
 
         for h in &self.headers {
@@ -458,7 +513,7 @@ impl AppConfig {
         enum Section {
             Root,
             Header(HeaderConfig),
-            ModePalette(Option<HardwareMode>, Vec<Rgb>),
+            ModePalette(Option<HardwareMode>, Vec<Rgb>, Vec<u8>),
             Layout(LayoutItem),
             Unknown,
         }
@@ -469,9 +524,13 @@ impl AppConfig {
                     cfg.headers.push(h);
                 }
             }
-            Section::ModePalette(Some(mode), colors) => {
+            Section::ModePalette(Some(mode), colors, contrasts) => {
                 if !colors.is_empty() {
-                    cfg.set_mode_colors(mode, colors);
+                    cfg.set_mode_colors(mode, colors.clone());
+                    if let Some(existing) = cfg.mode_palettes.iter_mut().find(|p| p.mode == mode) {
+                        existing.contrasts = contrasts;
+                        sync_contrast_len(&mut existing.contrasts, existing.colors.len());
+                    }
                 }
             }
             Section::Layout(item) => {
@@ -484,6 +543,7 @@ impl AppConfig {
 
         let mut cfg = Self::default();
         let mut section = Section::Root;
+        let mut legacy_contrast: Option<u8> = None;
 
         for raw_line in input.lines() {
             let line = strip_comment(raw_line).trim();
@@ -508,7 +568,7 @@ impl AppConfig {
             if line == "[[mode_colors]]" {
                 let prev = core::mem::replace(
                     &mut section,
-                    Section::ModePalette(None, Vec::new()),
+                    Section::ModePalette(None, Vec::new(), Vec::new()),
                 );
                 flush_section(prev, &mut cfg);
                 continue;
@@ -565,12 +625,15 @@ impl AppConfig {
                     }
                     _ => {}
                 },
-                Section::ModePalette(mode_opt, colors) => match key {
+                Section::ModePalette(mode_opt, colors, contrasts) => match key {
                     "mode" => {
                         *mode_opt = HardwareMode::parse(&unquote(val));
                     }
                     "colors" => {
                         *colors = parse_rgb_vec(val, MAX_MODE_COLORS);
+                    }
+                    "contrasts" => {
+                        *contrasts = parse_u8_vec(val, MAX_MODE_COLORS);
                     }
                     _ => {}
                 },
@@ -668,7 +731,7 @@ impl AppConfig {
                     }
                     "contrast" => {
                         if let Ok(n) = val.parse::<u8>() {
-                            cfg.contrast = n.min(100);
+                            legacy_contrast = Some(n.min(100));
                         }
                     }
                     "leds_per_fan" => {
@@ -723,8 +786,69 @@ impl AppConfig {
         }
 
         flush_section(section, &mut cfg);
+        apply_legacy_global_contrast(&mut cfg, legacy_contrast);
         cfg
     }
+}
+
+fn sync_contrast_len(contrasts: &mut Vec<u8>, colors_len: usize) {
+    if contrasts.len() < colors_len {
+        contrasts.resize(colors_len, 0);
+    } else {
+        contrasts.truncate(colors_len);
+    }
+    for c in contrasts.iter_mut() {
+        *c = (*c).min(100);
+    }
+}
+
+/// v0.9.17 stored a single root `contrast` that punched every colour. Map it onto slot 0 only.
+fn apply_legacy_global_contrast(cfg: &mut AppConfig, legacy: Option<u8>) {
+    let Some(n) = legacy.filter(|&v| v > 0) else {
+        return;
+    };
+    if cfg.mode_palettes.is_empty() {
+        let colors = cfg.colors_for_mode(cfg.mode);
+        if colors.is_empty() {
+            return;
+        }
+        let mut contrasts = vec![0; colors.len()];
+        contrasts[0] = n;
+        cfg.mode_palettes.push(ModePalette {
+            mode: cfg.mode,
+            colors,
+            contrasts,
+        });
+        return;
+    }
+    for p in &mut cfg.mode_palettes {
+        sync_contrast_len(&mut p.contrasts, p.colors.len());
+        if p.contrasts.iter().all(|&c| c == 0) && !p.contrasts.is_empty() {
+            p.contrasts[0] = n;
+        }
+    }
+}
+
+fn parse_u8_vec(val: &str, max_len: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let trimmed = val.trim();
+    if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
+        return out;
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    for part in inner.split(',') {
+        if out.len() >= max_len {
+            break;
+        }
+        let s = part.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if let Ok(n) = s.parse::<u8>() {
+            out.push(n.min(100));
+        }
+    }
+    out
 }
 
 fn parse_rgb_vec(val: &str, max_len: usize) -> Vec<Rgb> {
@@ -880,7 +1004,7 @@ mod tests {
             two_color_mode: true,
             secondary_color: Rgb::new(0x44, 0x55, 0x66),
             brightness: 64,
-            contrast: 0,
+            
             leds_per_fan: 16,
             music_gain: 240,
             mode: HardwareMode::MusicSync,
@@ -890,14 +1014,8 @@ mod tests {
             sync_gpu: true,
             custom_colors: custom,
             mode_palettes: vec![
-                ModePalette {
-                    mode: HardwareMode::Wave,
-                    colors: vec![Rgb::new(255, 0, 80), Rgb::new(0, 212, 255), Rgb::new(160, 48, 255)],
-                },
-                ModePalette {
-                    mode: HardwareMode::Sweep,
-                    colors: vec![Rgb::new(255, 107, 0), Rgb::new(24, 216, 88)],
-                },
+                ModePalette { mode: HardwareMode::Wave, colors: vec![Rgb::new(255, 0, 80), Rgb::new(0, 212, 255), Rgb::new(160, 48, 255)], contrasts: Vec::new() },
+                ModePalette { mode: HardwareMode::Sweep, colors: vec![Rgb::new(255, 107, 0), Rgb::new(24, 216, 88)], contrasts: Vec::new() },
             ],
             headers: vec![
                 HeaderConfig {
@@ -950,7 +1068,11 @@ mod tests {
 
         let serialized = cfg.to_toml();
         let parsed = AppConfig::parse_toml(&serialized);
-        assert_eq!(parsed, cfg);
+        let mut expected = cfg.clone();
+        for p in &mut expected.mode_palettes {
+            sync_contrast_len(&mut p.contrasts, p.colors.len());
+        }
+        assert_eq!(parsed, expected);
     }
 
     #[test]
@@ -1035,14 +1157,8 @@ mod tests {
             two_color_mode: true,
             mode: HardwareMode::MusicSync,
             mode_palettes: vec![
-                ModePalette {
-                    mode: HardwareMode::Static,
-                    colors: vec![peach],
-                },
-                ModePalette {
-                    mode: HardwareMode::MusicSync,
-                    colors: vec![green, red],
-                },
+                ModePalette { mode: HardwareMode::Static, colors: vec![peach], contrasts: Vec::new() },
+                ModePalette { mode: HardwareMode::MusicSync, colors: vec![green, red], contrasts: Vec::new() },
             ],
             ..AppConfig::default()
         };
@@ -1139,5 +1255,28 @@ mod tests {
         assert!(item.is_hub_fan());
         assert_eq!(item.source_header_id(), "d_led1");
         assert_eq!(item.kind, LayoutItemKind::Fan);
+    }
+
+    #[test]
+    fn contrast_applies_per_slot_only() {
+        let peach = Rgb::new(0xFF, 0xD1, 0x8D);
+        let cyan = Rgb::new(0x00, 0xD4, 0xFF);
+        let mut cfg = AppConfig::default();
+        cfg.set_mode_colors(HardwareMode::Static, vec![peach, cyan]);
+        cfg.set_active_slot_contrast(0, 80);
+        assert_eq!(cfg.active_slot_contrast(0), 80);
+        assert_eq!(cfg.active_slot_contrast(1), 0);
+        let req = cfg.to_apply_request(false);
+        assert_eq!(req.color, peach.apply_contrast(80));
+        assert!(req.fan_led_colors.iter().any(|c| *c == peach.apply_contrast(80)));
+        assert!(req.fan_led_colors.iter().any(|c| *c == cyan));
+        assert!(!req.fan_led_colors.iter().any(|c| *c == cyan.apply_contrast(80)));
+        let toml = cfg.to_toml();
+        assert!(toml.contains("contrasts = [80, 0]"));
+        let parsed = AppConfig::parse_toml(&toml);
+        assert_eq!(parsed.active_slot_contrast(0), 80);
+        assert_eq!(parsed.active_slot_contrast(1), 0);
+        let legacy = AppConfig::parse_toml("contrast = 55\nmode = \"static\"\n");
+        assert_eq!(legacy.active_slot_contrast(0), 55);
     }
 }

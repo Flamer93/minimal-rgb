@@ -1524,8 +1524,23 @@ impl AppState {
         self.active_color_slot = (slot as usize).min(n - 1) as u8;
         self.hsv = self.editing_color().to_hsv();
         self.sync_color_inputs(null_mut());
+        self.sync_contrast_slider();
         unsafe {
             InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    fn sync_contrast_slider(&self) {
+        if self.contrast_slider.is_null() {
+            return;
+        }
+        unsafe {
+            SendMessageW(
+                self.contrast_slider,
+                TBM_SETPOS,
+                1,
+                self.config.active_slot_contrast(self.editing_slot()) as LPARAM,
+            );
         }
     }
 
@@ -1538,6 +1553,7 @@ impl AppState {
         self.active_tab = ActiveTab::Lighting;
         self.sync_tab_visibility();
         self.layout_controls(hwnd);
+        self.sync_contrast_slider();
         unsafe {
             InvalidateRect(hwnd, null(), 0);
         }
@@ -2081,12 +2097,15 @@ impl AppState {
         EffectSnapshot {
             hwnd_raw: hwnd as usize,
             mode: self.config.mode,
-            palette: self
-                .config
-                .active_mode_colors()
-                .into_iter()
-                .map(|c| c.apply_contrast(self.config.contrast))
-                .collect(),
+            palette: {
+                let colors = self.config.active_mode_colors();
+                let contrasts = self.config.contrasts_for_mode(self.config.mode);
+                colors
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, c)| c.apply_contrast(contrasts.get(i).copied().unwrap_or(0)))
+                    .collect()
+            },
             brightness: self.config.brightness,
             leds_per_fan: self.config.leds_per_fan,
             music_gain: self.config.music_gain,
@@ -4151,7 +4170,7 @@ impl AppState {
             hdc,
             self.font_bold,
             self.theme.text,
-            &format!("{}%", self.config.contrast),
+            &format!("{}%", self.config.active_slot_contrast(self.editing_slot())),
             &contrast_pct_rc,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
@@ -6754,7 +6773,7 @@ unsafe extern "system" fn wnd_proc(
                     st.contrast_slider,
                     TBM_SETPOS,
                     1,
-                    st.config.contrast as LPARAM,
+                    st.config.active_slot_contrast(st.editing_slot()) as LPARAM,
                 );
             }
             if !st.mode_combo.is_null() {
@@ -7274,8 +7293,9 @@ unsafe extern "system" fn wnd_proc(
             } else if src == st.contrast_slider {
                 let pos = SendMessageW(st.contrast_slider, TBM_GETPOS, 0, 0) as i32;
                 let clamped = pos.clamp(0, 100) as u8;
-                if clamped != st.config.contrast {
-                    st.config.contrast = clamped;
+                if clamped != st.config.active_slot_contrast(st.editing_slot()) {
+                    st.config
+                        .set_active_slot_contrast(st.editing_slot(), clamped);
                     InvalidateRect(hwnd, null(), 0);
                     st.schedule_live_preview(hwnd);
                 }
@@ -7484,7 +7504,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         st.contrast_slider,
         TBM_SETPOS,
         1,
-        st.config.contrast as LPARAM,
+        st.config.active_slot_contrast(st.editing_slot()) as LPARAM,
     );
 
     st.light_music_gain_slider = CreateWindowExW(
