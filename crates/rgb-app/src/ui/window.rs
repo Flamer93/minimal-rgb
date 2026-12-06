@@ -3070,9 +3070,8 @@ impl AppState {
         // ==================== TAB 3: SETTINGS ====================
         let show_settings_amp = self.config.mode == HardwareMode::MusicSync;
 
-        // Equal-width columns spanning the full page (unlike Lighting/Position's fixed right
-        // column). Same gutter as the shared grid. Card heights are equal within each column;
-        // left (2 cards) vs right (3 cards) heights differ by design (>10px), never near-miss.
+        // Equal-width columns; each card sizes to its content (plus a real status line). Heights
+        // match or differ by >10px — never near-miss empty padding from equal-stretch.
         let set_gap = col_gap;
         let set_col_w = (page_w - set_gap) / 2;
         let set_left_x = page_pad;
@@ -3081,15 +3080,11 @@ impl AppState {
         let card_head = self.s(CARD_HEAD_H);
         let field_h = self.s(FIELD_H);
         let btn_h = self.s(32);
-        // Buttons are taller than the row they share, so centre them on the row's axis.
         let btn_dy = (btn_h - field_h) / 2;
+        let status_h = self.s(20);
+        let bottom_pad = self.s(space::MD);
         let quit_h_pref = self.s(36);
-        let quit_reserve = quit_h_pref + self.s(space::SM);
         let stack_top = content_y;
-        let stack_h = (bottom_y - quit_reserve - stack_top).max(self.s(320));
-        // Left: two equal cards. Right: three equal cards. Both stacks share stack_h + gutters.
-        let left_card_h = (stack_h - card_gap) / 2;
-        let right_card_h = (stack_h - card_gap * 2) / 3;
 
         // Left column: Lighting Mode, then Windows App & Hardware.
         let pad = set_left_x;
@@ -3099,14 +3094,7 @@ impl AppState {
         let ctl_x = pad + self.s(140);
         let mut sy = stack_top;
 
-        self.set_card_appear_rect = RECT {
-            left: pad,
-            top: sy,
-            right: pad + inner_w,
-            bottom: sy + left_card_h,
-        };
         let combo_x = ctl_x;
-        // Size the checkbox to its label so its text ends on the card's right content edge.
         let two_w = self.s(1)
             + self.s(16).max(13)
             + self.s(8)
@@ -3116,12 +3104,10 @@ impl AppState {
         let mode_combo_w = (two_x - combo_x - self.s(space::MD)).max(self.s(200));
         let row1_y = sy + card_head;
         unsafe {
-            // Row 1: Lighting Mode [ dropdown ]  [x] Use 2 colors
             MoveWindow(self.mode_combo, combo_x, row1_y, mode_combo_w, self.s(220), 1);
             MoveWindow(self.set_two_color_chk, two_x, row1_y, two_w, field_h, 1);
         }
 
-        // Row 2: Mode Colors (max 5) — larger swatches + Add/Reset
         let pal_y = row1_y + field_h + self.s(10);
         let pal_sw_sz = btn_h;
         let pal_sw_gap = self.s(space::SM);
@@ -3143,7 +3129,6 @@ impl AppState {
         unsafe {
             MoveWindow(self.set_mode_add_btn, add_x, pal_y, add_w, pal_sw_sz, 1);
             MoveWindow(self.set_mode_reset_btn, reset_x, pal_y, reset_w, pal_sw_sz, 1);
-            // Hide Add once the hard 5-color limit is reached; Reset / remove still available
             ShowWindow(
                 self.set_mode_add_btn,
                 if at_color_limit { SW_HIDE } else { SW_SHOW },
@@ -3151,7 +3136,6 @@ impl AppState {
             EnableWindow(self.set_mode_add_btn, if at_color_limit { 0 } else { 1 });
         }
 
-        // Row 3: LEDs / Fan [ 12 ] — sits below the palette hint line
         let fan_y = pal_y + pal_sw_sz + self.s(26);
         self.set_fan_leds_field_rect = RECT {
             left: ctl_x,
@@ -3168,11 +3152,10 @@ impl AppState {
             );
         }
 
-        // Row 4: Music Sync Amplifier slider (only when Music Sync is the active mode)
         let amp_val_w = self.s(50);
         let row_step = field_h + self.s(8);
         let amp_y = fan_y + row_step;
-        if show_settings_amp {
+        let lighting_body_bot = if show_settings_amp {
             self.set_music_gain_row_rect = RECT {
                 left: card_l,
                 top: amp_y,
@@ -3180,8 +3163,6 @@ impl AppState {
                 bottom: amp_y + field_h,
             };
             unsafe {
-                // The track is drawn TRACK_INSET inside the control; start the control that far
-                // left so the track itself begins on the field column.
                 let track_inset = self.s(TRACK_INSET);
                 MoveWindow(
                     self.set_music_gain_slider,
@@ -3192,18 +3173,37 @@ impl AppState {
                     1,
                 );
             }
+            amp_y + field_h
         } else {
             self.set_music_gain_row_rect = zero_rect();
-        }
+            fan_y + field_h
+        };
+        // Status line + pad after the last control (live mode / brightness / power).
+        let mut lighting_h =
+            (lighting_body_bot - sy) + self.s(8) + status_h + bottom_pad;
 
-        sy += left_card_h + card_gap;
+        // Hardware card content: install row + 6 fact rows (incl. App version).
+        let hw_rows = 6;
+        let mut hardware_h = card_head - btn_dy
+            + btn_h
+            + self.s(LABEL_GAP)
+            + self.s(HARDWARE_ROW_H) * hw_rows
+            + bottom_pad;
+        (lighting_h, hardware_h) = deliberate_card_height(lighting_h, hardware_h);
 
-        // Left card 2: App Integration & Hardware Info
+        self.set_card_appear_rect = RECT {
+            left: pad,
+            top: sy,
+            right: pad + inner_w,
+            bottom: sy + lighting_h,
+        };
+        sy += lighting_h + card_gap;
+
         self.set_card_app_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
-            bottom: sy + left_card_h,
+            bottom: sy + hardware_h,
         };
         let inst_w = self.s(188);
         unsafe {
@@ -3217,7 +3217,7 @@ impl AppState {
             );
         }
 
-        // Right column: Appearance, System Tray & Startup, GPU RGB Sync — equal card heights.
+        // Right column: Appearance, System Tray & Startup, GPU RGB Sync.
         let pad = set_right_x;
         let inner_w = set_col_w;
         let card_l = pad + self.s(space::LG);
@@ -3225,11 +3225,21 @@ impl AppState {
         let ctl_x = pad + self.s(140);
         let mut sy = stack_top;
 
+        let mut appear_h = card_head + field_h + self.s(22) + self.s(6) + status_h + bottom_pad;
+        let tray_chk_gap = self.s(8);
+        let mut tray_h =
+            card_head + field_h + tray_chk_gap + field_h + self.s(8) + status_h + bottom_pad;
+        let mut gpu_h =
+            card_head + btn_h + self.s(4) + status_h + self.s(4) + status_h + bottom_pad;
+        (appear_h, tray_h) = deliberate_card_height(appear_h, tray_h);
+        (tray_h, gpu_h) = deliberate_card_height(tray_h, gpu_h);
+        (appear_h, tray_h) = deliberate_card_height(appear_h, tray_h);
+
         self.set_card_theme_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
-            bottom: sy + right_card_h,
+            bottom: sy + appear_h,
         };
         unsafe {
             MoveWindow(
@@ -3241,17 +3251,14 @@ impl AppState {
                 1,
             );
         }
-        sy += right_card_h + card_gap;
+        sy += appear_h + card_gap;
 
         self.set_card_bg_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
-            bottom: sy + right_card_h,
+            bottom: sy + tray_h,
         };
-        // Spread the two tray checkboxes evenly under the card head (taller equal cards).
-        let tray_span = (right_card_h - card_head - field_h).max(field_h);
-        let tray_gap = ((tray_span - field_h).max(self.s(8))).min(self.s(20));
         unsafe {
             MoveWindow(
                 self.set_bg_chk,
@@ -3264,19 +3271,19 @@ impl AppState {
             MoveWindow(
                 self.set_startup_chk,
                 card_l,
-                sy + card_head + field_h + tray_gap,
+                sy + card_head + field_h + tray_chk_gap,
                 card_r - card_l,
                 field_h,
                 1,
             );
         }
-        sy += right_card_h + card_gap;
+        sy += tray_h + card_gap;
 
         self.set_card_gpu_rect = RECT {
             left: pad,
             top: sy,
             right: pad + inner_w,
-            bottom: sy + right_card_h,
+            bottom: sy + gpu_h,
         };
         let rescan_w = self.s(160);
         unsafe {
@@ -3297,17 +3304,11 @@ impl AppState {
                 1,
             );
         }
-        sy += right_card_h + self.s(space::SM);
+        sy += gpu_h + self.s(space::SM);
 
-        // Shared footer on every tab: status under the left column, Apply & Save primary
-        // button on the right.
         let apply_x = page_r - apply_w;
-
-        // Quit sits under the right column's cards (`sy` already includes one SM gap). When
-        // too close to the footer, it joins the footer row rather than overlap a card.
         let quit_w = self.s(180);
         let quit_fits = sy + quit_h_pref <= bottom_y;
-        // In the footer row it takes the row's height so status, Quit and Apply share edges.
         let (quit_x, quit_y, quit_h) = if quit_fits {
             (pad + inner_w - quit_w, sy, quit_h_pref)
         } else {
@@ -6360,11 +6361,42 @@ impl AppState {
             );
         }
 
+        // Live lighting status sits in the former empty bottom of the card.
+        let power = if self.config.power_on && self.config.mode != HardwareMode::Off {
+            "On"
+        } else {
+            "Off"
+        };
+        let lighting_status = format!(
+            "Live · {} · Brightness {}% · Lights {} · {} color{}",
+            self.config.mode.display_name(),
+            self.config.brightness.min(100),
+            power,
+            active_palette.len(),
+            if active_palette.len() == 1 { "" } else { "s" }
+        );
+        let lighting_status_rc = RECT {
+            left: card_l,
+            top: self.set_card_appear_rect.bottom - self.s(space::MD) - self.s(20),
+            right: card_r,
+            bottom: self.set_card_appear_rect.bottom - self.s(space::MD),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            &lighting_status,
+            &lighting_status_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
         // Right card 1: Appearance
         self.paint_card(hdc, &self.set_card_theme_rect, "Appearance");
+        let theme_card_l = self.set_card_theme_rect.left + self.s(space::LG);
+        let theme_card_r = self.set_card_theme_rect.right - self.s(space::LG);
         let theme_rc = ctrl_client_rect(self.theme_combo);
         let theme_lbl = RECT {
-            left: self.set_card_theme_rect.left + self.s(space::LG),
+            left: theme_card_l,
             top: theme_rc.top,
             right: theme_rc.left - self.s(LABEL_GAP),
             bottom: theme_rc.bottom,
@@ -6391,21 +6423,71 @@ impl AppState {
             &theme_hint_rc,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
+        let resolved = if self.theme.dark { "Dark" } else { "Light" };
+        let theme_status = match self.config.theme {
+            ThemePreference::System => format!("Active: {resolved} (from Windows)"),
+            ThemePreference::Dark | ThemePreference::Light => {
+                format!("Active: {resolved} (forced)")
+            }
+        };
+        let theme_status_rc = RECT {
+            left: theme_card_l,
+            top: self.set_card_theme_rect.bottom - self.s(space::MD) - self.s(20),
+            right: theme_card_r,
+            bottom: self.set_card_theme_rect.bottom - self.s(space::MD),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            &theme_status,
+            &theme_status_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
 
         // Card 2: System Tray & Startup
         self.paint_card(hdc, &self.set_card_bg_rect, "System Tray & Startup");
+        let tray_l = self.set_card_bg_rect.left + self.s(space::LG);
+        let tray_r = self.set_card_bg_rect.right - self.s(space::LG);
+        let close_bit = if self.config.run_in_background {
+            "Close → tray"
+        } else {
+            "Close → quit"
+        };
+        let startup_bit = if is_startup_enabled() {
+            "Startup on in Windows"
+        } else {
+            "Startup off in Windows"
+        };
+        let tray_status = format!("{close_bit} · {startup_bit}");
+        let tray_status_rc = RECT {
+            left: tray_l,
+            top: self.set_card_bg_rect.bottom - self.s(space::MD) - self.s(20),
+            right: tray_r,
+            bottom: self.set_card_bg_rect.bottom - self.s(space::MD),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            &tray_status,
+            &tray_status_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
 
         // Card 3: GPU RGB Sync
         self.paint_card(hdc, &self.set_card_gpu_rect, "GPU RGB Sync");
+        let gpu_l = self.set_card_gpu_rect.left + self.s(space::LG);
+        let gpu_r = self.set_card_gpu_rect.right - self.s(space::LG);
         let gpu_text = match &self.gpu {
             Some(g) => format!("Detected: {}", g.short_label()),
             None => "No supported GPU RGB controller detected via user-mode I2C".into(),
         };
         let gpu_chk_rc = ctrl_client_rect(self.set_gpu_chk);
         let gpu_rc = RECT {
-            left: self.set_card_gpu_rect.left + self.s(space::LG),
+            left: gpu_l,
             top: gpu_chk_rc.bottom + self.s(2),
-            right: self.set_card_gpu_rect.right - self.s(space::LG),
+            right: gpu_r,
             bottom: gpu_chk_rc.bottom + self.s(20),
         };
         draw_text(
@@ -6420,13 +6502,40 @@ impl AppState {
             &gpu_rc,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
+        let sync_bit = if self.config.sync_gpu {
+            "Sync enabled"
+        } else {
+            "Sync disabled"
+        };
+        let gpu_detail = match &self.gpu {
+            Some(g) if g.zone_count > 0 => {
+                format!("{sync_bit} · {} zone{}", g.zone_count, if g.zone_count == 1 { "" } else { "s" })
+            }
+            Some(_) => sync_bit.to_string(),
+            None => format!("{sync_bit} · Re-scan after plugging a supported GPU"),
+        };
+        let gpu_detail_rc = RECT {
+            left: gpu_l,
+            top: self.set_card_gpu_rect.bottom - self.s(space::MD) - self.s(20),
+            right: gpu_r,
+            bottom: self.set_card_gpu_rect.bottom - self.s(space::MD),
+        };
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            &gpu_detail,
+            &gpu_detail_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
 
         // Card 4: App & Hardware Info
         self.paint_card(hdc, &self.set_card_app_rect, "Windows App & Hardware");
-        // The install note shares the Install button's row, centred on the same axis.
+        let app_l = self.set_card_app_rect.left + self.s(space::LG);
+        let app_r = self.set_card_app_rect.right - self.s(space::LG);
         let install_rc = ctrl_client_rect(self.set_install_btn);
         let inst_rc = RECT {
-            left: card_l,
+            left: app_l,
             top: install_rc.top,
             right: install_rc.left - self.s(space::MD),
             bottom: install_rc.bottom,
@@ -6459,9 +6568,8 @@ impl AppState {
         let conflict_summary = self.conflicts.summary_line();
         let has_conflict = conflict_summary.is_some();
         let conflicts = conflict_summary.unwrap_or_else(|| "None detected".into());
+        let app_ver = env!("CARGO_PKG_VERSION");
 
-        // Hardware facts as label / value rows; values share the control column of the card
-        // above, so the two cards read as one grid.
         let value_x = mode_rc.left;
         let row_h = self.s(HARDWARE_ROW_H);
         let rows_top = install_rc.bottom + self.s(LABEL_GAP);
@@ -6471,13 +6579,14 @@ impl AppState {
             ("Controller", controller.as_str(), false),
             ("Graphics card", gpu.as_str(), false),
             ("Conflicts", conflicts.as_str(), has_conflict),
+            ("App", app_ver, false),
         ]
         .into_iter()
         .enumerate()
         {
             let y = rows_top + i as i32 * row_h;
             let label_rc = RECT {
-                left: card_l,
+                left: app_l,
                 top: y,
                 right: value_x - self.s(LABEL_GAP),
                 bottom: y + row_h,
@@ -6493,7 +6602,7 @@ impl AppState {
             let value_rc = RECT {
                 left: value_x,
                 top: y,
-                right: card_r,
+                right: app_r,
                 bottom: y + row_h,
             };
             draw_text(
@@ -10271,6 +10380,18 @@ fn write_wide_slice(dst: &mut [u16], text: &str) {
 
 fn pt_in_rect(x: i32, y: i32, r: &RECT) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// Card heights must match or differ by more than 10px — never near-misses.
+fn deliberate_card_height(a: i32, b: i32) -> (i32, i32) {
+    let d = (a - b).abs();
+    if d == 0 || d > 10 {
+        (a, b)
+    } else if a >= b {
+        (b + 11, b)
+    } else {
+        (a, a + 11)
+    }
 }
 
 fn rgb_to_colorref(c: Rgb) -> COLORREF {
