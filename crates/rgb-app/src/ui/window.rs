@@ -12,9 +12,10 @@ use rgb_core::{
     quantize_scale, sample_fan_center_t, sample_item_center_t, sample_item_led_t,
     sample_spatial_wave_color, AppConfig, ChannelOrder, Controller, ControllerInfo,
     DetectedController, HardwareMode, HeaderConfig, HeaderInfo, HeaderKind, Hsv, LayoutConfig,
-    LayoutItem, LayoutItemKind, Rgb, SweepDirection, ThemePreference, CUSTOM_COLOR_SLOTS,
-    DEFAULT_LAYOUT_SCALE, GPU_LAYOUT_ID, MAX_LAYOUT_FAN_COUNT, MAX_LEDS_PER_FAN, MAX_MODE_COLORS,
-    MAX_MUSIC_GAIN, MIN_LAYOUT_FAN_COUNT, MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN, PRESET_SWATCHES,
+    LayoutItem, LayoutItemKind, RemoveOneFan, Rgb, SweepDirection, ThemePreference,
+    CUSTOM_COLOR_SLOTS, DEFAULT_LAYOUT_SCALE, GPU_LAYOUT_ID, MAX_LAYOUT_FAN_COUNT, MAX_LEDS_PER_FAN,
+    MAX_MODE_COLORS, MAX_MUSIC_GAIN, MIN_LAYOUT_FAN_COUNT, MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN,
+    PRESET_SWATCHES,
 };
 use rgb_drivers::{
     apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, GpuDeviceInfo,
@@ -2050,9 +2051,10 @@ impl AppState {
                     ShowWindow(self.pos_fans_combo, if show { SW_SHOW } else { SW_HIDE });
                 }
                 let is_hub = item.is_hub_fan();
-                let show_hub = self.open_anim_start.is_none()
-                    && self.active_tab == ActiveTab::Position
-                    && is_hub;
+                let on_pos = self.open_anim_start.is_none() && self.active_tab == ActiveTab::Position;
+                let show_hub = on_pos && is_hub;
+                let show_remove =
+                    on_pos && self.config.layout.can_remove_one_fan(&self.selected_layout_id);
                 if !self.pos_hub_hdr_combo.is_null() {
                     SendMessageW(self.pos_hub_hdr_combo, CB_RESETCONTENT, 0, 0);
                     let mut sel_idx: usize = 0;
@@ -2080,12 +2082,12 @@ impl AppState {
                 if !self.pos_remove_fan_btn.is_null() {
                     ShowWindow(
                         self.pos_remove_fan_btn,
-                        if show_hub { SW_SHOW } else { SW_HIDE },
+                        if show_remove { SW_SHOW } else { SW_HIDE },
                     );
                 }
-                let show_resize = self.open_anim_start.is_none()
-                    && self.active_tab == ActiveTab::Position
-                    && !is_hub;
+                // Hub rows keep Header + Remove Fan. Non-hub rows keep Width/Height; Remove Fan
+                // still shows when a multi-fan chain can drop one fan (see layout pass).
+                let show_resize = on_pos && !is_hub;
                 for h in [
                     self.pos_w_dec_btn,
                     self.pos_w_inc_btn,
@@ -2444,8 +2446,16 @@ impl AppState {
             if !self.pos_hub_hdr_combo.is_null() {
                 ShowWindow(self.pos_hub_hdr_combo, show_hub);
             }
+            let show_remove = if !splash
+                && self.active_tab == ActiveTab::Position
+                && self.config.layout.can_remove_one_fan(&self.selected_layout_id)
+            {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            };
             if !self.pos_remove_fan_btn.is_null() {
-                ShowWindow(self.pos_remove_fan_btn, show_hub);
+                ShowWindow(self.pos_remove_fan_btn, show_remove);
             }
             for row in &self.header_rows {
                 ShowWindow(row.check_hwnd, show_hdr);
@@ -2892,22 +2902,25 @@ impl AppState {
         let kind_x = insp_l + insp_lbl_w;
 
         let fans_combo_x = insp_l + insp_lbl_w;
-        let fans_combo_w = self.s(92);
+        let fans_combo_w = self.s(84);
         let btn_w = self.s(24);
         let val_w = self.s(50);
         let size_lbl_w = self.s(SIZE_LABEL_W);
         let lbl_gap = self.s(LABEL_GAP);
-        // Hub tools replace Width/Height on row 3 so the inspector never overflows. Both sets
-        // keep fixed slots; the selection only decides which set is visible, because selecting
-        // an item does not run a layout pass.
-        let rm_btn_w = self.s(84);
-        let rm_btn_x = insp_r - rm_btn_w;
-        let hub_combo_w = self.s(120);
-        let hub_combo_x = rm_btn_x - self.s(8) - hub_combo_w;
+        let gap = self.s(8);
+        // Fixed slots so selection can toggle visibility without a layout pass:
+        // Fans | Remove Fan | (Hub header  —or—  Width/Height).
+        let rm_btn_w = self.s(100);
+        let rm_btn_x = fans_combo_x + fans_combo_w + gap;
+        let right_tools_l = rm_btn_x + rm_btn_w + gap;
+        let hub_combo_x = right_tools_l;
+        let hub_combo_w = (insp_r - hub_combo_x).max(self.s(96));
         let h_inc_x = insp_r - btn_w;
         let h_dec_x = h_inc_x - val_w - btn_w;
         let w_inc_x = h_dec_x - lbl_gap - size_lbl_w - self.s(space::SM) - btn_w;
         let w_dec_x = w_inc_x - val_w - btn_w;
+        // Keep Width/Height from colliding with Remove Fan's reserved slot.
+        let w_dec_x = w_dec_x.max(right_tools_l);
         self.pos_w_val_rect = RECT {
             left: w_dec_x + btn_w,
             top: insp_row3_y,
@@ -2933,19 +2946,19 @@ impl AppState {
                 1,
             );
             MoveWindow(
-                self.pos_hub_hdr_combo,
-                hub_combo_x,
-                insp_row3_y,
-                hub_combo_w,
-                self.s(180),
-                1,
-            );
-            MoveWindow(
                 self.pos_remove_fan_btn,
                 rm_btn_x,
                 insp_row3_y,
                 rm_btn_w,
                 pos_ctrl_h,
+                1,
+            );
+            MoveWindow(
+                self.pos_hub_hdr_combo,
+                hub_combo_x,
+                insp_row3_y,
+                hub_combo_w,
+                self.s(180),
                 1,
             );
             MoveWindow(self.pos_w_dec_btn, w_dec_x, insp_row3_y, btn_w, pos_ctrl_h, 1);
@@ -6669,21 +6682,23 @@ pub fn run_gui(use_mock: bool, start_minimized: bool) -> Result<(), String> {
 }
 
 unsafe fn restore_window(hwnd: HWND) {
-    // Tray restores skip the cold-start splash so demos reopen instantly with full UI,
-    // and always re-scan motherboard + GPU so hardware that woke/replugged is picked up.
+    // Same open splash/fade as a Start Menu cold launch, then re-scan hardware that may
+    // have woken or replugged while we sat in the tray.
     let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
-    if !state_ptr.is_null() {
-        let st = &mut *state_ptr;
-        st.leave_tray_idle(hwnd);
-        if st.open_anim_start.is_some() {
-            st.finish_open_animation(hwnd);
-        }
-        st.rescan_hardware(hwnd);
+    if state_ptr.is_null() {
+        ShowWindow(hwnd, SW_SHOW);
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+        InvalidateRect(hwnd, null(), 0);
+        return;
     }
-    ShowWindow(hwnd, SW_SHOW);
-    ShowWindow(hwnd, SW_RESTORE);
-    SetForegroundWindow(hwnd);
-    InvalidateRect(hwnd, null(), 0);
+    let st = &mut *state_ptr;
+    st.leave_tray_idle(hwnd);
+    if st.open_anim_start.is_some() {
+        st.finish_open_animation(hwnd);
+    }
+    st.rescan_hardware(hwnd);
+    st.start_open_animation(hwnd);
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -7786,11 +7801,11 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
     st.pos_remove_fan_btn = CreateWindowExW(
         0,
         to_wide("BUTTON").as_ptr(),
-        to_wide("Remove").as_ptr(),
+        to_wide("Remove Fan").as_ptr(),
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
         0,
-        64,
+        100,
         24,
         hwnd,
         ID_POS_REMOVE_FAN_BTN as _,
@@ -8420,14 +8435,29 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
                 .item(&sel_id)
                 .map(|it| it.source_header_id().to_string())
                 .unwrap_or_default();
-            if st.config.layout.remove_hub_fan(&sel_id) {
-                st.selected_layout_id = parent_hdr;
-                st.ensure_layout_defaults();
-                st.sync_position_inspector();
-                st.commit_layout_change(hwnd, true);
-                st.status_is_error = false;
-                st.status_line = "Removed added hub fan".into();
-                InvalidateRect(hwnd, null(), 0);
+            // Only the selected item: drop one daisy-chained fan, or delete one hub fan tile.
+            match st.config.layout.remove_one_fan(&sel_id) {
+                Some(RemoveOneFan::Decremented { remaining }) => {
+                    st.sync_position_inspector();
+                    st.commit_layout_change(hwnd, true);
+                    st.status_is_error = false;
+                    st.status_line = if remaining == 1 {
+                        "Removed one fan · 1 fan left on this item".into()
+                    } else {
+                        format!("Removed one fan · {remaining} fans left on this item")
+                    };
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                Some(RemoveOneFan::RemovedHubItem) => {
+                    st.selected_layout_id = parent_hdr;
+                    st.ensure_layout_defaults();
+                    st.sync_position_inspector();
+                    st.commit_layout_change(hwnd, true);
+                    st.status_is_error = false;
+                    st.status_line = "Removed selected hub fan".into();
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                None => {}
             }
         }
         ID_POS_HUB_HDR_COMBO if code == CBN_SELCHANGE => {

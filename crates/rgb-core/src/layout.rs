@@ -158,6 +158,15 @@ pub const fn normalize_rotation(deg: u16) -> u16 {
     (snapped * 90) as u16
 }
 
+/// Result of [`LayoutConfig::remove_one_fan`] — always scoped to one selected layout item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoveOneFan {
+    /// Daisy-chain count on the selected Fan/AIO dropped by one.
+    Decremented { remaining: u8 },
+    /// The selected user-added hub fan item was deleted from the canvas.
+    RemovedHubItem,
+}
+
 /// A single positioned hardware target (motherboard header or synced GPU) on the 2D layout canvas.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutItem {
@@ -417,6 +426,46 @@ impl LayoutConfig {
         let before = self.items.len();
         self.items.retain(|it| !(it.id == id && it.is_hub_fan()));
         self.items.len() != before
+    }
+
+    /// Whether the Position "Remove Fan" control should offer to act on `id`.
+    ///
+    /// True for a daisy-chain with more than one fan, or for a user-added hub fan item.
+    pub fn can_remove_one_fan(&self, id: &str) -> bool {
+        let Some(item) = self.item(id) else {
+            return false;
+        };
+        if item.is_hub_fan() {
+            return true;
+        }
+        item.kind.supports_fan_count() && item.effective_fan_count() > MIN_LAYOUT_FAN_COUNT
+    }
+
+    /// Remove one fan from the selected layout item only.
+    ///
+    /// - Fan/AIO with `fan_count > 1`: decrement count (other canvas items unchanged).
+    /// - Hub fan at count 1: delete that hub item (parent header / siblings stay).
+    /// - Never deletes a primary motherboard header or the GPU.
+    pub fn remove_one_fan(&mut self, id: &str) -> Option<RemoveOneFan> {
+        let (is_hub, count, supports) = {
+            let item = self.item(id)?;
+            (
+                item.is_hub_fan(),
+                item.effective_fan_count(),
+                item.kind.supports_fan_count(),
+            )
+        };
+        if supports && count > MIN_LAYOUT_FAN_COUNT {
+            let item = self.item_mut(id)?;
+            item.set_fan_count(count - 1);
+            return Some(RemoveOneFan::Decremented {
+                remaining: item.effective_fan_count(),
+            });
+        }
+        if is_hub && self.remove_hub_fan(id) {
+            return Some(RemoveOneFan::RemovedHubItem);
+        }
+        None
     }
 
     /// Ensure every detected motherboard header and (when `include_gpu`) the GPU entry have
@@ -916,5 +965,44 @@ mod tests {
         // Hub fan removes cleanly
         assert!(layout.remove_hub_fan(&hub1));
         assert_eq!(layout.items_for_header("d_led1").len(), 2);
+    }
+
+    #[test]
+    fn remove_one_fan_decrements_chain_then_deletes_hub_only() {
+        let mut layout = LayoutConfig::default();
+        layout.items.push(
+            LayoutItem::new("d_led1", 0.5, 0.85, LayoutItemKind::Fan, 0, false).with_fan_count(3),
+        );
+        assert!(layout.can_remove_one_fan("d_led1"));
+        assert_eq!(
+            layout.remove_one_fan("d_led1"),
+            Some(RemoveOneFan::Decremented { remaining: 2 })
+        );
+        assert_eq!(layout.item("d_led1").unwrap().effective_fan_count(), 2);
+        assert_eq!(
+            layout.remove_one_fan("d_led1"),
+            Some(RemoveOneFan::Decremented { remaining: 1 })
+        );
+        // Primary at 1 fan is not removable.
+        assert!(!layout.can_remove_one_fan("d_led1"));
+        assert_eq!(layout.remove_one_fan("d_led1"), None);
+        assert!(layout.item("d_led1").is_some());
+
+        let hub = layout.add_hub_fan("d_led1");
+        layout
+            .item_mut(&hub)
+            .unwrap()
+            .set_fan_count(2);
+        assert_eq!(
+            layout.remove_one_fan(&hub),
+            Some(RemoveOneFan::Decremented { remaining: 1 })
+        );
+        assert_eq!(
+            layout.remove_one_fan(&hub),
+            Some(RemoveOneFan::RemovedHubItem)
+        );
+        assert!(layout.item(&hub).is_none());
+        assert!(layout.item("d_led1").is_some());
+        assert_eq!(layout.items_for_header("d_led1").len(), 1);
     }
 }
