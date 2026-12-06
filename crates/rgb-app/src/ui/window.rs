@@ -593,6 +593,10 @@ struct AppState {
     tab_rects: [RECT; 3],
     /// One pill per active mode colour on the Lighting tab (up to `MAX_MODE_COLORS`).
     mode_slot_rects: [RECT; MAX_MODE_COLORS],
+    /// "+" pill after the last colour slot; empty when the 5-colour cap is reached.
+    mode_add_rect: RECT,
+    /// Per-pill close (×) hit targets; empty when only one colour remains.
+    mode_slot_close_rects: [RECT; MAX_MODE_COLORS],
     wheel_rect: RECT,
     value_rect: RECT,
     preview_swatch_rect: RECT,
@@ -932,6 +936,8 @@ impl AppState {
             effect_engine: None,
             tab_rects: [zero_rect(); 3],
             mode_slot_rects: [zero_rect(); MAX_MODE_COLORS],
+            mode_add_rect: zero_rect(),
+            mode_slot_close_rects: [zero_rect(); MAX_MODE_COLORS],
             wheel_rect: zero_rect(),
             value_rect: zero_rect(),
             preview_swatch_rect: zero_rect(),
@@ -1518,6 +1524,60 @@ impl AppState {
         unsafe {
             InvalidateRect(hwnd, null(), 0);
         }
+    }
+
+    /// Append a mode colour (copy of the current one), select it, and edit it on the wheel.
+    fn add_mode_colour_on_lighting(&mut self, hwnd: HWND) {
+        let pal = self.config.active_mode_colors();
+        if pal.len() >= MAX_MODE_COLORS {
+            return;
+        }
+        let seed = self.editing_color();
+        if !self.config.add_mode_color(self.config.mode, seed) {
+            return;
+        }
+        if self.config.active_mode_colors().len() >= 2 && !self.config.two_color_mode {
+            self.config.set_two_color_mode(true);
+            unsafe {
+                SendMessageW(self.set_two_color_chk, BM_SETCHECK, 1, 0);
+            }
+        }
+        self.config.power_on = true;
+        self.sync_power_button();
+        self.save_config_silent();
+        let new_slot = self.config.active_mode_colors().len().saturating_sub(1);
+        self.edit_mode_colour_on_lighting(hwnd, new_slot);
+        self.send_apply(hwnd, false);
+    }
+
+    /// Remove one mode colour from the Lighting pills and select a neighbour on the wheel.
+    fn remove_mode_colour_on_lighting(&mut self, hwnd: HWND, slot: usize) {
+        let before = self.config.active_mode_colors().len();
+        if before <= 1 {
+            return;
+        }
+        if !self.config.remove_mode_color_at(self.config.mode, slot) {
+            return;
+        }
+        unsafe {
+            SendMessageW(
+                self.set_two_color_chk,
+                BM_SETCHECK,
+                if self.config.two_color_mode { 1 } else { 0 },
+                0,
+            );
+        }
+        let after = self.config.active_mode_colors().len().max(1);
+        let next = if slot >= after { after - 1 } else { slot };
+        self.active_color_slot = next as u8;
+        self.hsv = self.editing_color().to_hsv();
+        self.sync_color_inputs(null_mut());
+        self.layout_controls(hwnd);
+        self.save_config_silent();
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+        self.send_apply(hwnd, false);
     }
 
     fn tray_tooltip_text(&self) -> String {
@@ -2285,32 +2345,65 @@ impl AppState {
         // Left column: the picker. Right column: color controls, then the device readout.
         let mut y = content_y;
 
-        // One pill per colour in the active mode palette (2 to 5). A single-colour mode needs
-        // no selector: the wheel alone edits that colour.
+        // Colour pills for every mode colour, plus a "+" to add another (hidden at the 5-colour
+        // cap). Always shown so adding a second colour is available from Lighting itself.
         let mode_pal = self.config.active_mode_colors();
         let slot_count = mode_pal.len().clamp(0, MAX_MODE_COLORS);
-        if slot_count >= 2 {
-            let pill_h = self.s(30);
-            let pill_gap = self.s(10);
-            let n = slot_count as i32;
-            let pill_w = ((left_w - pill_gap * (n - 1)) / n).max(self.s(72));
-            for i in 0..MAX_MODE_COLORS {
-                if i < slot_count {
-                    let left = left_x + i as i32 * (pill_w + pill_gap);
-                    self.mode_slot_rects[i] = RECT {
-                        left,
+        let show_add = slot_count < MAX_MODE_COLORS;
+        let pill_h = self.s(30);
+        let pill_gap = self.s(10);
+        let add_w = self.s(36);
+        let colour_budget = if show_add {
+            (left_w - add_w - pill_gap).max(self.s(72))
+        } else {
+            left_w
+        };
+        let pill_w = if slot_count > 0 {
+            ((colour_budget - pill_gap * (slot_count as i32 - 1).max(0)) / slot_count as i32)
+                .max(self.s(92))
+        } else {
+            self.s(92)
+        };
+        let close_w = self.s(22);
+        let show_close = slot_count >= 2;
+        for i in 0..MAX_MODE_COLORS {
+            if i < slot_count {
+                let left = left_x + i as i32 * (pill_w + pill_gap);
+                self.mode_slot_rects[i] = RECT {
+                    left,
+                    top: y,
+                    right: left + pill_w,
+                    bottom: y + pill_h,
+                };
+                if show_close {
+                    self.mode_slot_close_rects[i] = RECT {
+                        left: left + pill_w - close_w,
                         top: y,
                         right: left + pill_w,
                         bottom: y + pill_h,
                     };
                 } else {
-                    self.mode_slot_rects[i] = zero_rect();
+                    self.mode_slot_close_rects[i] = zero_rect();
                 }
+            } else {
+                self.mode_slot_rects[i] = zero_rect();
+                self.mode_slot_close_rects[i] = zero_rect();
             }
-            y += pill_h + self.s(10);
-        } else {
-            self.mode_slot_rects = [zero_rect(); MAX_MODE_COLORS];
         }
+        if show_add {
+            let left = left_x + slot_count as i32 * (pill_w + pill_gap);
+            // When there are no colour pills yet, the add pill still sits at the left edge.
+            let left = if slot_count == 0 { left_x } else { left };
+            self.mode_add_rect = RECT {
+                left,
+                top: y,
+                right: left + add_w,
+                bottom: y + pill_h,
+            };
+        } else {
+            self.mode_add_rect = zero_rect();
+        }
+        y += pill_h + self.s(10);
 
         let is_music_mode = self.config.mode == HardwareMode::MusicSync;
         // Circular hue/saturation wheel, sized to the square that fits the left column, with a
@@ -3577,10 +3670,16 @@ impl AppState {
                     self.theme.border,
                 );
 
+                let close = self.mode_slot_close_rects[slot_idx];
+                let label_right = if close.right > close.left {
+                    close.left
+                } else {
+                    rect.right - self.s(8)
+                };
                 let txt_rc = RECT {
                     left: dot_rc.right + self.s(7),
                     top: rect.top,
-                    right: rect.right - self.s(8),
+                    right: label_right,
                     bottom: rect.bottom,
                 };
                 draw_text(
@@ -3594,6 +3693,36 @@ impl AppState {
                     &label,
                     &txt_rc,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                if close.right > close.left {
+                    draw_text(
+                        hdc,
+                        self.font_regular,
+                        self.theme.muted,
+                        "\u{00D7}",
+                        &close,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                }
+            }
+
+            // "+" to append another mode colour, edited on the circular wheel.
+            if self.mode_add_rect.right > self.mode_add_rect.left {
+                draw_frosted_box(
+                    hdc,
+                    &self.mode_add_rect,
+                    self.s(radii::concentric(radii::XS, 8)),
+                    self.theme.surface,
+                    self.theme.card_alpha,
+                    self.theme.border,
+                );
+                draw_text(
+                    hdc,
+                    self.font_bold,
+                    self.theme.text,
+                    "+",
+                    &self.mode_add_rect,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
             }
         }
@@ -6464,11 +6593,23 @@ unsafe extern "system" fn wnd_proc(
             }
 
             if st.active_tab == ActiveTab::Lighting {
+                for (i, close) in st.mode_slot_close_rects.iter().enumerate() {
+                    if close.right > close.left && pt_in_rect(x, y, close) {
+                        st.remove_mode_colour_on_lighting(hwnd, i);
+                        return 0;
+                    }
+                }
                 for (i, rect) in st.mode_slot_rects.iter().enumerate() {
                     if rect.right > rect.left && pt_in_rect(x, y, rect) {
                         st.select_color_slot(hwnd, i as u8);
                         return 0;
                     }
+                }
+                if st.mode_add_rect.right > st.mode_add_rect.left
+                    && pt_in_rect(x, y, &st.mode_add_rect)
+                {
+                    st.add_mode_colour_on_lighting(hwnd);
+                    return 0;
                 }
                 if pt_in_rect(x, y, &st.wheel_rect) {
                     st.drag = DragTarget::ColorWheel;
@@ -6655,6 +6796,12 @@ unsafe extern "system" fn wnd_proc(
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
 
             if st.active_tab == ActiveTab::Lighting {
+                for (i, rect) in st.mode_slot_rects.iter().enumerate() {
+                    if rect.right > rect.left && pt_in_rect(x, y, rect) {
+                        st.remove_mode_colour_on_lighting(hwnd, i);
+                        return 0;
+                    }
+                }
                 for i in 0..CUSTOM_COLOR_SLOTS {
                     if pt_in_rect(x, y, &st.custom_rects[i]) {
                         let cur = st.editing_color();
@@ -7827,25 +7974,7 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             st.send_apply(hwnd, false);
         }
         ID_SET_MODE_ADD_BTN => {
-            let pal = st.config.active_mode_colors();
-            if pal.len() < MAX_MODE_COLORS {
-                let seed = PRESET_SWATCHES[pal.len() % PRESET_SWATCHES.len()].1;
-                if st.config.add_mode_color(st.config.mode, seed) {
-                    if st.config.active_mode_colors().len() >= 2 && !st.config.two_color_mode {
-                        st.config.set_two_color_mode(true);
-                        unsafe {
-                            SendMessageW(st.set_two_color_chk, BM_SETCHECK, 1, 0);
-                        }
-                    }
-                    st.config.power_on = true;
-                    st.sync_power_button();
-                    st.save_config_silent();
-                    let new_slot = st.config.active_mode_colors().len().saturating_sub(1);
-                    // Open the circular picker on the new colour instead of the Windows dialog.
-                    st.edit_mode_colour_on_lighting(hwnd, new_slot);
-                    st.send_apply(hwnd, false);
-                }
-            }
+            st.add_mode_colour_on_lighting(hwnd);
         }
         ID_SET_MODE_RESET_BTN => {
             st.config.clear_mode_colors(st.config.mode);
