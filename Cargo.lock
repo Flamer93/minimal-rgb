@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "minimal-rgb"
-version = "0.9.26"
+version = "0.9.27"
 dependencies = [
  "rgb-core",
  "rgb-drivers",
@@ -15,11 +15,11 @@ dependencies = [
 
 [[package]]
 name = "rgb-core"
-version = "0.9.26"
+version = "0.9.27"
 
 [[package]]
 name = "rgb-drivers"
-version = "0.9.26"
+version = "0.9.27"
 dependencies = [
  "rgb-core",
  "rgb-hid",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "rgb-hid"
-version = "0.9.26"
+version = "0.9.27"
 dependencies = [
  "rgb-core",
  "windows-sys",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "rgb-platform"
-version = "0.9.26"
+version = "0.9.27"
 dependencies = [
  "windows-sys",
 ]

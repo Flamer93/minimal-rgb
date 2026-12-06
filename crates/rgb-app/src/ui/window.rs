@@ -150,6 +150,8 @@ const SELECTED_ROW_ALPHA: u8 = 240;
 const CARD_HEAD_H: i32 = 50;
 /// Gap between a slider control's edge and its painted track.
 const TRACK_INSET: i32 = 10;
+/// Space under the shared footer (Quit / Apply & Save) above the window edge (~12–16px).
+const FOOTER_BOTTOM_PAD: i32 = 16;
 
 const TIMER_DEBOUNCE_PREVIEW: usize = 1;
 const TIMER_AUDIO_METER: usize = 2;
@@ -2548,9 +2550,11 @@ impl AppState {
         }
 
         // Shared footer row; tab content runs from `content_y` down to `content_bottom`.
+        // Footer sits above a modest bottom pad so Quit / Apply aren't flush with the edge.
         let apply_w = self.s(160);
         let apply_h = self.s(40);
-        let bottom_y = self.s(BASE_HEIGHT) - self.s(58);
+        let footer_bottom_pad = self.s(FOOTER_BOTTOM_PAD);
+        let bottom_y = self.s(BASE_HEIGHT) - footer_bottom_pad - apply_h;
         let content_bottom = bottom_y - self.s(space::MD);
 
         // ==================== TAB 1: LIGHTING ====================
