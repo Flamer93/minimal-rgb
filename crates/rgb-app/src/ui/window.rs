@@ -2981,17 +2981,29 @@ impl AppState {
         }
 
         let mut hy = self.pos_toolbar_rect.bottom + self.s(28);
-        // Rows share leftover height; reserve reset buttons + a useful help panel below them
-        // so Position never ends in empty black under Reset All / Reset Names.
+        // Anchor Layout help to content_bottom (same 16px band above the footer as other tabs).
+        // Previous `.max(help_top + help_min)` let the box grow into Quit/Apply when many
+        // headers ate the reserved space — that is why the box was touching the footer.
         let hdr_reset_h = self.s(28);
         let reset_gap = self.s(BOX_GAP);
         let help_gap = self.s(BOX_GAP);
-        let help_min = self.s(152);
-        let hdr_rows_avail =
-            content_bottom - hy - reset_gap - hdr_reset_h - help_gap - help_min;
-        let hdr_row_step = (hdr_rows_avail / self.header_rows.len().max(1) as i32)
-            .clamp(self.s(ROW_HEIGHT_HEADER_MIN), self.s(ROW_HEIGHT_HEADER_MAX));
-        let hdr_box_h = hdr_row_step - self.s(4);
+        // CARD_HEAD + 4 status lines + pads — enough for tip + quick actions without "...".
+        let help_h = self.s(152);
+        let help_bottom = content_bottom;
+        let help_top = (help_bottom - help_h).max(hy + reset_gap + hdr_reset_h + help_gap);
+        let reset_y = help_top - help_gap - hdr_reset_h;
+        let hdr_rows_bottom = (reset_y - reset_gap).max(hy);
+        let hdr_rows_avail = (hdr_rows_bottom - hy).max(self.s(28));
+        let n_hdr = self.header_rows.len().max(1) as i32;
+        let ideal_step = hdr_rows_avail / n_hdr;
+        // Prefer the usual min/max band; if many headers would overflow the Layout box
+        // reservation, shrink below MIN so Reset + Layout stay above the footer gap.
+        let hdr_row_step = if ideal_step < self.s(ROW_HEIGHT_HEADER_MIN) {
+            ideal_step.max(self.s(28))
+        } else {
+            ideal_step.min(self.s(ROW_HEIGHT_HEADER_MAX))
+        };
+        let hdr_box_h = (hdr_row_step - self.s(4)).max(self.s(24));
         let hdr_ctrl_h = pos_ctrl_h;
         // Every control is centred on the row, on the same axis as the color swatch.
         let hdr_cy_off = (hdr_box_h - hdr_ctrl_h) / 2;
@@ -3067,7 +3079,6 @@ impl AppState {
             }
             hy += hdr_row_step;
         }
-        let reset_y = hy + reset_gap;
         unsafe {
             MoveWindow(
                 self.hdr_reset_btn,
@@ -3086,12 +3097,11 @@ impl AppState {
                 1,
             );
         }
-        let help_top = reset_y + hdr_reset_h + help_gap;
         self.pos_help_rect = RECT {
             left: pad,
             top: help_top,
             right: pad + inner_w,
-            bottom: content_bottom.max(help_top + help_min),
+            bottom: help_bottom,
         };
 
         // ==================== TAB 3: SETTINGS ====================
@@ -6232,12 +6242,11 @@ impl AppState {
             );
             let summary2 = if hubs > 0 {
                 format!(
-                    "{hubs} hub fan{} · Add Fan stacks more on a header · Remove Fan drops one",
+                    "{hubs} hub fan{} · Add Fan stacks · Remove Fan drops one",
                     if hubs == 1 { "" } else { "s" }
                 )
             } else {
-                "Add Fan creates hub fans on a header · drag anything on the case to place it"
-                    .to_string()
+                "Add Fan creates hub fans · drag devices on the case to place them".to_string()
             };
             draw_text(
                 hdc,
@@ -6273,11 +6282,11 @@ impl AppState {
                 let active = self.layout_item_is_active(&self.selected_layout_id);
                 let on_off = if active { "lit" } else { "off" };
                 match item.kind {
-                    LayoutItemKind::Fan if item.is_hub_fan() => format!(
-                        "Selected {name} · hub fan is {on_off} · follows its header color"
-                    ),
+                    LayoutItemKind::Fan if item.is_hub_fan() => {
+                        format!("Selected {name} · hub {on_off} · follows header color")
+                    }
                     LayoutItemKind::Fan => format!(
-                        "Selected {name} · {} fan{} · {on_off} · Rotate sets airflow axis",
+                        "Selected {name} · {} fan{} · {on_off} · Rotate sets airflow",
                         item.effective_fan_count(),
                         if item.effective_fan_count() == 1 {
                             ""
@@ -6286,7 +6295,7 @@ impl AppState {
                         }
                     ),
                     LayoutItemKind::Aio => format!(
-                        "Selected {name} · AIO · {} fan{} · match fan count to your rad",
+                        "Selected {name} · AIO · {} fan{} · match rad fan count",
                         item.effective_fan_count(),
                         if item.effective_fan_count() == 1 {
                             ""
@@ -6295,13 +6304,13 @@ impl AppState {
                         }
                     ),
                     LayoutItemKind::Strip => {
-                        format!("Selected {name} · LED strip · drag edges to resize length")
+                        format!("Selected {name} · LED strip · drag edges to resize")
                     }
                     LayoutItemKind::Ram => {
                         format!("Selected {name} · RAM · place near the DIMM slots")
                     }
                     LayoutItemKind::Gpu => {
-                        format!("Selected {name} · GPU tile · sync lives under Settings")
+                        format!("Selected {name} · GPU · sync lives under Settings")
                     }
                 }
             } else if self.visible_layout_items().is_empty() {
@@ -6325,7 +6334,7 @@ impl AppState {
             );
             ly += line_h + self.s(8);
 
-            let actions = "Quick · Reset All restores synced colors · Reset Names restores labels · Reset Layout clears placement";
+            let actions = "Quick · Reset All · Reset Names · Reset Layout";
             draw_text(
                 hdc,
                 self.font_small,
@@ -6337,7 +6346,7 @@ impl AppState {
                     right: text_r,
                     bottom: (ly + line_h).min(hr.bottom - self.s(space::SM)),
                 },
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
         }
     }
@@ -6775,7 +6784,7 @@ impl AppState {
             }
         };
 
-        // Fit all facts inside the equal-height bottom card: two columns × four rows.
+        // One column: label then value across the full card width (spare height absorbs 8 rows).
         let facts: [(&str, &str, bool); 8] = [
             ("Board", self.board_label.as_str(), false),
             ("BIOS", bios.as_str(), false),
@@ -6789,22 +6798,17 @@ impl AppState {
         let rows_top = install_rc.bottom + self.s(LABEL_GAP);
         let rows_bot = self.set_card_app_rect.bottom - self.s(space::SM);
         let avail = (rows_bot - rows_top).max(self.s(48));
-        let n_rows = 4;
+        let n_rows = facts.len() as i32;
         let row_h = (avail / n_rows)
-            .min(self.s(HARDWARE_ROW_H))
+            .min(self.s(HARDWARE_ROW_H + 4))
             .max(self.s(14));
-        let col_gap = self.s(space::MD);
-        let col_w = ((app_r - app_l - col_gap) / 2).max(self.s(120));
-        let label_w = self.s(72);
+        let label_w = self.s(88);
         for (i, (label, value, warn)) in facts.into_iter().enumerate() {
-            let col = i % 2;
-            let row = i / 2;
-            let x0 = app_l + col as i32 * (col_w + col_gap);
-            let y = rows_top + row as i32 * row_h;
+            let y = rows_top + i as i32 * row_h;
             let label_rc = RECT {
-                left: x0,
+                left: app_l,
                 top: y,
-                right: x0 + label_w,
+                right: app_l + label_w,
                 bottom: y + row_h,
             };
             draw_text(
@@ -6816,9 +6820,9 @@ impl AppState {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
             let value_rc = RECT {
-                left: x0 + label_w + self.s(4),
+                left: app_l + label_w + self.s(6),
                 top: y,
-                right: x0 + col_w,
+                right: app_r,
                 bottom: y + row_h,
             };
             draw_text(
