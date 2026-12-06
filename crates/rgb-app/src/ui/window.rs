@@ -50,7 +50,7 @@ use windows_sys::Win32::UI::Controls::{
     CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, EM_SETMARGINS, ICC_BAR_CLASSES, ICC_STANDARD_CLASSES,
     INITCOMMONCONTROLSEX,
     MEASUREITEMSTRUCT, NMCUSTOMDRAW, NMHDR, NM_CUSTOMDRAW, ODS_COMBOBOXEDIT, ODS_DISABLED,
-    ODS_SELECTED, ODT_COMBOBOX, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_GETTHUMBRECT,
+    ODS_SELECTED, ODT_COMBOBOX, TBM_GETRANGEMAX, TBM_GETRANGEMIN,
     TBM_SETPOS,
     TBM_SETRANGE, TBS_AUTOTICKS, TBS_HORZ, TRACKBAR_CLASSW,
 };
@@ -1541,6 +1541,8 @@ impl AppState {
                 1,
                 self.config.active_slot_contrast(self.editing_slot()) as LPARAM,
             );
+            // Force a full custom-draw so fill tracks GETPOS (SETPOS redraw can lag the thumb rect).
+            InvalidateRect(self.contrast_slider, null(), 1);
         }
     }
 
@@ -1634,6 +1636,7 @@ impl AppState {
         self.active_color_slot = next as u8;
         self.hsv = self.editing_color().to_hsv();
         self.sync_color_inputs(null_mut());
+        self.sync_contrast_slider();
         self.layout_controls(hwnd);
         let add_after = if self.mode_add_rect.right > self.mode_add_rect.left {
             Some(self.mode_add_rect)
@@ -9239,19 +9242,15 @@ unsafe fn handle_custom_draw(
         };
         paint_control_backdrop(st, parent, ctrl, mem_dc, &local_rc);
 
+        // Drive fill + thumb from TBM_GETPOS only. Preferring TBM_GETTHUMBRECT let a stale
+        // thumb (e.g. another colour still at 100%) paint a full accent fill after SETPOS
+        // moved the selected slot to 0% — readout/GETPOS were right, fill was not.
         let min_v = SendMessageW(ctrl, TBM_GETRANGEMIN, 0, 0) as i32;
         let max_v = SendMessageW(ctrl, TBM_GETRANGEMAX, 0, 0) as i32;
         let pos_v = SendMessageW(ctrl, TBM_GETPOS, 0, 0) as i32;
         let span = (max_v - min_v).max(1) as f32;
         let frac = ((pos_v - min_v) as f32 / span).clamp(0.0, 1.0);
 
-        let mut thumb_native: RECT = zeroed();
-        SendMessageW(
-            ctrl,
-            TBM_GETTHUMBRECT,
-            0,
-            &mut thumb_native as *mut RECT as LPARAM,
-        );
         let pad_x = st.s(TRACK_INSET);
         let track_l = pad_x;
         let track_r = (cw - pad_x).max(track_l + 4);
@@ -9260,11 +9259,7 @@ unsafe fn handle_custom_draw(
         let track_t = mid_y - track_h / 2;
         let track_b = track_t + track_h;
 
-        let thumb_cx = if thumb_native.right > thumb_native.left {
-            ((thumb_native.left + thumb_native.right) / 2).clamp(track_l, track_r)
-        } else {
-            track_l + ((track_r - track_l) as f32 * frac).round() as i32
-        };
+        let thumb_cx = track_l + ((track_r - track_l) as f32 * frac).round() as i32;
 
         let bg_track_col = st.theme.surface_alt;
         let track_border = st.theme.border;
