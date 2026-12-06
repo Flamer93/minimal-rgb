@@ -3073,8 +3073,8 @@ impl AppState {
         // ==================== TAB 3: SETTINGS ====================
         let show_settings_amp = self.config.mode == HardwareMode::MusicSync;
 
-        // Equal-width columns; each card sizes to its content (plus a real status line). Heights
-        // match or differ by >10px — never near-miss empty padding from equal-stretch.
+        // Equal-width columns; each card sizes tightly to controls + useful status lines
+        // (no equal-height stretch, no empty bottom padding).
         let set_gap = col_gap;
         let set_col_w = (page_w - set_gap) / 2;
         let set_left_x = page_pad;
@@ -3085,7 +3085,9 @@ impl AppState {
         let btn_h = self.s(32);
         let btn_dy = (btn_h - field_h) / 2;
         let status_h = self.s(20);
-        let bottom_pad = self.s(space::MD);
+        let status_gap = self.s(4);
+        // Tight edge margin only — dead space is filled with another status line, not padding.
+        let bottom_pad = self.s(space::SM);
         let stack_top = content_y;
 
         // Left column: Lighting Mode, then Windows App & Hardware.
@@ -3180,18 +3182,21 @@ impl AppState {
             self.set_music_gain_row_rect = zero_rect();
             fan_y + field_h
         };
-        // Status line + pad after the last control (live mode / brightness / power).
-        let mut lighting_h =
-            (lighting_body_bot - sy) + self.s(8) + status_h + bottom_pad;
+        // Two status lines under the last control (live summary + apply targets).
+        let lighting_h = (lighting_body_bot - sy)
+            + self.s(8)
+            + status_h
+            + status_gap
+            + status_h
+            + bottom_pad;
 
-        // Hardware card content: install row + 6 fact rows (incl. App version).
-        let hw_rows = 6;
-        let mut hardware_h = card_head - btn_dy
+        // Hardware: install row + fact rows (incl. App, Config, Install path).
+        let hw_rows = 8;
+        let hardware_h = card_head - btn_dy
             + btn_h
             + self.s(LABEL_GAP)
             + self.s(HARDWARE_ROW_H) * hw_rows
             + bottom_pad;
-        (lighting_h, hardware_h) = deliberate_card_height(lighting_h, hardware_h);
 
         self.set_card_appear_rect = RECT {
             left: pad,
@@ -3227,15 +3232,34 @@ impl AppState {
         let ctl_x = pad + self.s(140);
         let mut sy = stack_top;
 
-        let mut appear_h = card_head + field_h + self.s(22) + self.s(6) + status_h + bottom_pad;
+        // Each right card: controls + two useful status lines (no empty stretch).
+        let appear_h = card_head
+            + field_h
+            + self.s(22)
+            + self.s(6)
+            + status_h
+            + status_gap
+            + status_h
+            + bottom_pad;
         let tray_chk_gap = self.s(8);
-        let mut tray_h =
-            card_head + field_h + tray_chk_gap + field_h + self.s(8) + status_h + bottom_pad;
-        let mut gpu_h =
-            card_head + btn_h + self.s(4) + status_h + self.s(4) + status_h + bottom_pad;
-        (appear_h, tray_h) = deliberate_card_height(appear_h, tray_h);
-        (tray_h, gpu_h) = deliberate_card_height(tray_h, gpu_h);
-        (appear_h, tray_h) = deliberate_card_height(appear_h, tray_h);
+        let tray_h = card_head
+            + field_h
+            + tray_chk_gap
+            + field_h
+            + self.s(8)
+            + status_h
+            + status_gap
+            + status_h
+            + bottom_pad;
+        let gpu_h = card_head
+            + btn_h
+            + self.s(4)
+            + status_h
+            + self.s(4)
+            + status_h
+            + status_gap
+            + status_h
+            + bottom_pad;
 
         self.set_card_theme_rect = RECT {
             left: pad,
@@ -6357,7 +6381,9 @@ impl AppState {
             );
         }
 
-        // Live lighting status sits in the former empty bottom of the card.
+        // Two useful status lines packed directly under the last control.
+        let status_h = self.s(20);
+        let status_gap = self.s(4);
         let power = if self.config.power_on && self.config.mode != HardwareMode::Off {
             "On"
         } else {
@@ -6371,18 +6397,49 @@ impl AppState {
             active_palette.len(),
             if active_palette.len() == 1 { "" } else { "s" }
         );
-        let lighting_status_rc = RECT {
-            left: card_l,
-            top: self.set_card_appear_rect.bottom - self.s(space::MD) - self.s(20),
-            right: card_r,
-            bottom: self.set_card_appear_rect.bottom - self.s(space::MD),
+        let enabled_headers = self
+            .config
+            .headers
+            .iter()
+            .filter(|h| h.enabled)
+            .count();
+        let gpu_sync_bit = if self.config.sync_gpu { "on" } else { "off" };
+        let lighting_apply = format!(
+            "Applies to {enabled_headers} enabled header{} · GPU sync {gpu_sync_bit}",
+            if enabled_headers == 1 { "" } else { "s" }
+        );
+        let light_after = if self.set_music_gain_row_rect.bottom > self.set_music_gain_row_rect.top
+        {
+            self.set_music_gain_row_rect.bottom
+        } else {
+            fan_rc.bottom
         };
+        let light_line1_top = light_after + self.s(8);
+        let light_line2_top = light_line1_top + status_h + status_gap;
         draw_text(
             hdc,
             self.font_small,
             self.theme.muted,
             &lighting_status,
-            &lighting_status_rc,
+            &RECT {
+                left: card_l,
+                top: light_line1_top,
+                right: card_r,
+                bottom: light_line1_top + status_h,
+            },
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            &lighting_apply,
+            &RECT {
+                left: card_l,
+                top: light_line2_top,
+                right: card_r,
+                bottom: light_line2_top + status_h,
+            },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
@@ -6426,18 +6483,34 @@ impl AppState {
                 format!("Active: {resolved} (forced)")
             }
         };
-        let theme_status_rc = RECT {
-            left: theme_card_l,
-            top: self.set_card_theme_rect.bottom - self.s(space::MD) - self.s(20),
-            right: theme_card_r,
-            bottom: self.set_card_theme_rect.bottom - self.s(space::MD),
-        };
+        let scale_pct = ((self.dpi as f32 / 96.0) * 100.0).round() as i32;
+        let theme_display = format!("Display · {} DPI · UI scale {scale_pct}%", self.dpi);
+        let theme_line1_top = theme_hint_rc.bottom + self.s(6);
+        let theme_line2_top = theme_line1_top + status_h + status_gap;
         draw_text(
             hdc,
             self.font_small,
             self.theme.muted,
             &theme_status,
-            &theme_status_rc,
+            &RECT {
+                left: theme_card_l,
+                top: theme_line1_top,
+                right: theme_card_r,
+                bottom: theme_line1_top + status_h,
+            },
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            &theme_display,
+            &RECT {
+                left: theme_card_l,
+                top: theme_line2_top,
+                right: theme_card_r,
+                bottom: theme_line2_top + status_h,
+            },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
@@ -6456,18 +6529,34 @@ impl AppState {
             "Startup off in Windows"
         };
         let tray_status = format!("{close_bit} · {startup_bit}");
-        let tray_status_rc = RECT {
-            left: tray_l,
-            top: self.set_card_bg_rect.bottom - self.s(space::MD) - self.s(20),
-            right: tray_r,
-            bottom: self.set_card_bg_rect.bottom - self.s(space::MD),
-        };
+        let tray_extra = "Lighting keeps running in the tray · Open uses the same splash";
+        let startup_rc = ctrl_client_rect(self.set_startup_chk);
+        let tray_line1_top = startup_rc.bottom + self.s(8);
+        let tray_line2_top = tray_line1_top + status_h + status_gap;
         draw_text(
             hdc,
             self.font_small,
             self.theme.muted,
             &tray_status,
-            &tray_status_rc,
+            &RECT {
+                left: tray_l,
+                top: tray_line1_top,
+                right: tray_r,
+                bottom: tray_line1_top + status_h,
+            },
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            tray_extra,
+            &RECT {
+                left: tray_l,
+                top: tray_line2_top,
+                right: tray_r,
+                bottom: tray_line2_top + status_h,
+            },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
@@ -6505,23 +6594,46 @@ impl AppState {
         };
         let gpu_detail = match &self.gpu {
             Some(g) if g.zone_count > 0 => {
-                format!("{sync_bit} · {} zone{}", g.zone_count, if g.zone_count == 1 { "" } else { "s" })
+                format!(
+                    "{sync_bit} · {} zone{}",
+                    g.zone_count,
+                    if g.zone_count == 1 { "" } else { "s" }
+                )
             }
             Some(_) => sync_bit.to_string(),
             None => format!("{sync_bit} · Re-scan after plugging a supported GPU"),
         };
-        let gpu_detail_rc = RECT {
-            left: gpu_l,
-            top: self.set_card_gpu_rect.bottom - self.s(space::MD) - self.s(20),
-            right: gpu_r,
-            bottom: self.set_card_gpu_rect.bottom - self.s(space::MD),
+        let gpu_extra = if self.config.sync_gpu {
+            "Zones follow the motherboard palette while sync is on"
+        } else {
+            "Motherboard lighting stays independent while sync is off"
         };
+        let gpu_line1_top = gpu_rc.bottom + self.s(4);
+        let gpu_line2_top = gpu_line1_top + status_h + status_gap;
         draw_text(
             hdc,
             self.font_small,
             self.theme.muted,
             &gpu_detail,
-            &gpu_detail_rc,
+            &RECT {
+                left: gpu_l,
+                top: gpu_line1_top,
+                right: gpu_r,
+                bottom: gpu_line1_top + status_h,
+            },
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        draw_text(
+            hdc,
+            self.font_small,
+            self.theme.muted,
+            gpu_extra,
+            &RECT {
+                left: gpu_l,
+                top: gpu_line2_top,
+                right: gpu_r,
+                bottom: gpu_line2_top + status_h,
+            },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
@@ -6565,6 +6677,28 @@ impl AppState {
         let has_conflict = conflict_summary.is_some();
         let conflicts = conflict_summary.unwrap_or_else(|| "None detected".into());
         let app_ver = env!("CARGO_PKG_VERSION");
+        let cfg_path = {
+            let p = AppConfig::default_path();
+            let s = p.to_string_lossy();
+            if let Ok(ad) = std::env::var("APPDATA") {
+                s.replacen(&ad, "%APPDATA%", 1)
+            } else {
+                s.into_owned()
+            }
+        };
+        let install_path = {
+            let p = installed_exe_path();
+            if p.exists() {
+                let s = p.to_string_lossy();
+                if let Ok(la) = std::env::var("LOCALAPPDATA") {
+                    s.replacen(&la, "%LOCALAPPDATA%", 1)
+                } else {
+                    s.into_owned()
+                }
+            } else {
+                "Not installed yet — use Install / Update App".into()
+            }
+        };
 
         let value_x = mode_rc.left;
         let row_h = self.s(HARDWARE_ROW_H);
@@ -6576,6 +6710,8 @@ impl AppState {
             ("Graphics card", gpu.as_str(), false),
             ("Conflicts", conflicts.as_str(), has_conflict),
             ("App", app_ver, false),
+            ("Config", cfg_path.as_str(), false),
+            ("Install", install_path.as_str(), false),
         ]
         .into_iter()
         .enumerate()
@@ -10376,18 +10512,6 @@ fn write_wide_slice(dst: &mut [u16], text: &str) {
 
 fn pt_in_rect(x: i32, y: i32, r: &RECT) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
-}
-
-/// Card heights must match or differ by more than 10px — never near-misses.
-fn deliberate_card_height(a: i32, b: i32) -> (i32, i32) {
-    let d = (a - b).abs();
-    if d == 0 || d > 10 {
-        (a, b)
-    } else if a >= b {
-        (b + 11, b)
-    } else {
-        (a, a + 11)
-    }
 }
 
 fn rgb_to_colorref(c: Rgb) -> COLORREF {
