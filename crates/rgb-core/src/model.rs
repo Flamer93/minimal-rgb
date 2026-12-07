@@ -82,6 +82,16 @@ impl HardwareMode {
         }
     }
 
+    /// Compact label for the Lighting mode-pill row under the colour wheel.
+    /// Same meaning as [`display_name`]; only `Music Sync` shortens so five pills fit
+    /// the wheel width without clipping or ellipsis.
+    pub const fn pill_label(self) -> &'static str {
+        match self {
+            Self::MusicSync => "Music",
+            other => other.display_name(),
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "static" => Some(Self::Static),

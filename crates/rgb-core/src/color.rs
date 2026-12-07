@@ -290,24 +290,18 @@ impl ChannelOrder {
     }
 }
 
-/// 8 quick-access swatches: Warm White, Neutral White, Red, Amber, Cyan, Blue, Purple, Green.
-pub const PRESET_SWATCHES: [(&str, Rgb); 8] = [
+/// Quick-access swatches on the Lighting Presets row (Warm / Neutral / Cool whites + accents).
+pub const PRESET_SWATCH_COUNT: usize = 9;
+pub const PRESET_SWATCHES: [(&str, Rgb); PRESET_SWATCH_COUNT] = [
     ("Warm White", Rgb::new(255, 214, 153)),
     ("Neutral White", Rgb::new(255, 248, 240)),
+    ("Cool White", Rgb::new(200, 220, 255)),
     ("Red", Rgb::new(255, 32, 32)),
     ("Amber", Rgb::new(255, 107, 0)),
     ("Cyan", Rgb::new(0, 212, 255)),
     ("Blue", Rgb::new(32, 96, 255)),
     ("Purple", Rgb::new(160, 48, 255)),
     ("Green", Rgb::new(24, 216, 88)),
-];
-
-/// Whites parked under the Lighting colour wheel — the circle cannot hit these cleanly.
-/// Warm / Neutral match the Presets row; Cool is the missing daylight white.
-pub const WHEEL_QUICK_WHITES: [(&str, Rgb); 3] = [
-    ("Warm", Rgb::new(255, 214, 153)),
-    ("Neutral", Rgb::new(255, 248, 240)),
-    ("Cool", Rgb::new(200, 220, 255)),
 ];
 
 #[cfg(test)]

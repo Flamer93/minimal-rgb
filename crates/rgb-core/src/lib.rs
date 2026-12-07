@@ -5,7 +5,7 @@ pub mod layout;
 pub mod model;
 pub mod traits;
 
-pub use color::{ChannelOrder, Hsv, Rgb, PRESET_SWATCHES, WHEEL_QUICK_WHITES};
+pub use color::{ChannelOrder, Hsv, Rgb, PRESET_SWATCH_COUNT, PRESET_SWATCHES};
 pub use config::{
     AppConfig, ModePalette, ThemePreference, CUSTOM_COLOR_SLOTS, DEFAULT_ACCENT_COLOR,
     DEFAULT_LEDS_PER_FAN, DEFAULT_MUSIC_GAIN, MAX_LEDS_PER_FAN, MAX_MODE_COLORS, MAX_MUSIC_GAIN,

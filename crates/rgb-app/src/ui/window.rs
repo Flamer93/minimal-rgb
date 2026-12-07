@@ -15,7 +15,7 @@ use rgb_core::{
     LayoutItem, LayoutItemKind, RemoveOneFan, Rgb, SweepDirection, ThemePreference,
     CUSTOM_COLOR_SLOTS, DEFAULT_LAYOUT_SCALE, GPU_LAYOUT_ID, MAX_LAYOUT_FAN_COUNT, MAX_LEDS_PER_FAN,
     MAX_MODE_COLORS, MAX_MUSIC_GAIN, MIN_LAYOUT_FAN_COUNT, MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN,
-    PRESET_SWATCHES, WHEEL_QUICK_WHITES,
+    PRESET_SWATCH_COUNT, PRESET_SWATCHES,
 };
 use rgb_drivers::{
     apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, GpuDeviceInfo,
@@ -645,10 +645,10 @@ struct AppState {
     pill_anim_fade_out: Option<(RECT, Rgb, String)>,
     pill_anim_add: Option<(RECT, bool)>,
     wheel_rect: RECT,
-    /// Warm / Neutral / Cool white chips under the colour wheel (replaces the old value strip).
-    quick_white_rects: [RECT; 3],
+    /// Lighting mode pills under the colour wheel (same list/order as the Settings dropdown).
+    mode_row_rects: [RECT; 8],
     preview_swatch_rect: RECT,
-    preset_rects: [RECT; 8],
+    preset_rects: [RECT; PRESET_SWATCH_COUNT],
     custom_rects: [RECT; CUSTOM_COLOR_SLOTS],
     brightness_row_rect: RECT,
     contrast_row_rect: RECT,
@@ -997,9 +997,9 @@ impl AppState {
             pill_anim_fade_out: None,
             pill_anim_add: None,
             wheel_rect: zero_rect(),
-            quick_white_rects: [zero_rect(); 3],
+            mode_row_rects: [zero_rect(); 8],
             preview_swatch_rect: zero_rect(),
-            preset_rects: [zero_rect(); 8],
+            preset_rects: [zero_rect(); PRESET_SWATCH_COUNT],
             custom_rects: [zero_rect(); CUSTOM_COLOR_SLOTS],
             brightness_row_rect: zero_rect(),
             contrast_row_rect: zero_rect(),
@@ -2660,10 +2660,10 @@ impl AppState {
 
         let is_music_mode = self.config.mode == HardwareMode::MusicSync;
         // Circular hue/saturation wheel, sized to the square that fits the left column, with
-        // Warm / Neutral / Cool white chips underneath (whites are hard to hit on the circle).
-        let quick_h = self.s(28);
-        let quick_gap = self.s(12);
-        let avail_h = (content_bottom - quick_h - quick_gap - y).max(self.s(120));
+        // Lighting mode pills underneath (same modes as the Settings dropdown).
+        let mode_row_h = self.s(28);
+        let mode_row_gap = self.s(12);
+        let avail_h = (content_bottom - mode_row_h - mode_row_gap - y).max(self.s(120));
         let side = avail_h.min(left_w).max(self.s(120));
         let wheel_x = left_x + (left_w - side) / 2;
         self.wheel_rect = RECT {
@@ -2672,17 +2672,26 @@ impl AppState {
             right: wheel_x + side,
             bottom: y + side,
         };
-        y += side + quick_gap;
+        y += side + mode_row_gap;
 
-        let chip_gap = self.s(8);
-        let chip_w = ((left_w - chip_gap * 2) / 3).max(self.s(56));
-        for i in 0..3 {
-            let left = left_x + i as i32 * (chip_w + chip_gap);
-            self.quick_white_rects[i] = RECT {
+        for r in self.mode_row_rects.iter_mut() {
+            *r = zero_rect();
+        }
+        let mode_n = self
+            .controller_info
+            .supported_modes
+            .len()
+            .min(self.mode_row_rects.len())
+            .max(1);
+        let chip_gap = self.s(6);
+        let chip_w = ((side - chip_gap * (mode_n as i32 - 1).max(0)) / mode_n as i32).max(self.s(40));
+        for i in 0..mode_n {
+            let left = wheel_x + i as i32 * (chip_w + chip_gap);
+            self.mode_row_rects[i] = RECT {
                 left,
                 top: y,
                 right: left + chip_w,
-                bottom: y + quick_h,
+                bottom: y + mode_row_h,
             };
         }
 
@@ -2743,10 +2752,11 @@ impl AppState {
         let save_btn_w = self.s(68);
         let sw_area_x = pad + sw_lbl_w;
         let sw_area_w = inner_w - sw_lbl_w - save_btn_w - self.s(12);
-        let sw_step = sw_area_w / 8;
-        let sw_size = self.s(30).min(sw_step - self.s(6));
+        let preset_n = PRESET_SWATCH_COUNT as i32;
+        let sw_step = sw_area_w / preset_n;
+        let sw_size = self.s(28).min(sw_step - self.s(4)).max(self.s(18));
 
-        for i in 0..8 {
+        for i in 0..PRESET_SWATCH_COUNT {
             let left = sw_area_x + i as i32 * sw_step + (sw_step - sw_size) / 2;
             self.preset_rects[i] = RECT {
                 left,
@@ -4112,14 +4122,17 @@ impl AppState {
             color_picker::wheel_point_from_hsv(&self.wheel_rect, self.hsv.h, self.hsv.s);
         draw_clipped_picker_dot(hdc, dot_x, dot_y, self.s(7), active_col);
 
-        // Warm / Neutral / Cool chips — whites the circle cannot land on cleanly.
-        for (i, &(label, c)) in WHEEL_QUICK_WHITES.iter().enumerate() {
-            let rect = self.quick_white_rects[i];
+        // Lighting mode pills — same list/order as the Settings Lighting Mode dropdown.
+        for (i, mode) in self.controller_info.supported_modes.iter().enumerate() {
+            if i >= self.mode_row_rects.len() {
+                break;
+            }
+            let rect = self.mode_row_rects[i];
             if rect.right <= rect.left {
                 continue;
             }
-            let selected = active_col == c && self.config.power_on;
-            self.paint_quick_white_chip(hdc, &rect, label, c, selected);
+            let selected = self.config.mode == *mode;
+            self.paint_mode_row_pill(hdc, &rect, mode.pill_label(), selected);
         }
 
         // Frosted card behind the Lighting controls, same shell as a Settings card.
@@ -4425,11 +4438,17 @@ impl AppState {
                 right: dots_start - self.s(6),
                 bottom: self.mode_pill_rect.bottom,
             };
+            let n = mode_cols.len();
+            let colour_bit = if n == 1 {
+                "1 colour".to_string()
+            } else {
+                format!("{n} colours")
+            };
             draw_text(
                 hdc,
                 self.font_small,
                 self.theme.muted,
-                &format!("Mode: {} · Edit in Settings", self.config.mode.display_name()),
+                &format!("{} · {}", self.config.mode.display_name(), colour_bit),
                 &txt_rc,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
@@ -4466,47 +4485,68 @@ impl AppState {
         draw_swatch(hdc, rect, corner, fill, ring, ring_px, gap_px);
     }
 
-    /// Labelled white chip under the colour wheel (Warm / Neutral / Cool).
-    unsafe fn paint_quick_white_chip(
-        &self,
-        hdc: HDC,
-        rect: &RECT,
-        label: &str,
-        color: Rgb,
-        selected: bool,
-    ) {
-        let fill = rgb_to_colorref(color);
-        let h = (rect.bottom - rect.top).max(1);
-        let corner = h; // full pill, matching the old value-strip / trackbar language
-        let ring = if selected {
-            if self.theme.dark {
-                0x00FFFFFF
-            } else {
-                self.theme.text
-            }
+    /// Compact Lighting mode pill under the colour wheel (neutral selected style, no accent blue).
+    unsafe fn paint_mode_row_pill(&self, hdc: HDC, rect: &RECT, label: &str, selected: bool) {
+        let fill = if selected {
+            self.theme.surface_alt
+        } else {
+            self.theme.surface
+        };
+        let border = if selected {
+            self.theme.border_strong
         } else {
             self.theme.border
         };
-        let ring_px = if selected {
-            (2 * self.dpi as i32 / 96).max(2)
+        let text = if selected {
+            self.theme.text
         } else {
-            1
+            self.theme.muted
         };
-        let gap_px = if selected && ring_blends_into_fill(ring, fill) {
-            ring_px
-        } else {
-            0
-        };
-        draw_swatch(hdc, rect, corner, fill, ring, ring_px, gap_px);
-        // Whites are light fills — dark ink so Russo stays readable on every chip.
+        let h = (rect.bottom - rect.top).max(1);
+        draw_frosted_box(
+            hdc,
+            rect,
+            h, // full pill
+            fill,
+            self.theme.card_alpha,
+            border,
+        );
         draw_text(
             hdc,
-            self.font_regular,
-            0x0018181C,
+            self.font_small,
+            text,
             label,
             rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
+    }
+
+    /// Switch lighting mode from either the under-wheel pills or the Settings dropdown.
+    fn apply_lighting_mode(&mut self, hwnd: HWND, mode: HardwareMode) {
+        self.config.mode = mode;
+        self.config.power_on = mode != HardwareMode::Off;
+        self.hsv = self.editing_color().to_hsv();
+        if let Some(idx) = self
+            .controller_info
+            .supported_modes
+            .iter()
+            .position(|&m| m == mode)
+        {
+            unsafe {
+                if !self.mode_combo.is_null() {
+                    SendMessageW(self.mode_combo, CB_SETCURSEL, idx, 0);
+                }
+            }
+        }
+        self.sync_color_inputs(null_mut());
+        self.sync_power_button();
+        self.layout_controls(hwnd);
+        self.sync_tab_visibility();
+        self.save_config_silent();
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+        self.send_apply(hwnd, false);
     }
 
     /// One row per lighting target the app drives: each motherboard header, then the GPU.
@@ -7384,9 +7424,11 @@ unsafe extern "system" fn wnd_proc(
                     st.update_from_wheel_point(hwnd, x, y);
                     return 0;
                 }
-                for (i, r) in st.quick_white_rects.iter().enumerate() {
+                for (i, r) in st.mode_row_rects.iter().enumerate() {
                     if r.right > r.left && pt_in_rect(x, y, r) {
-                        st.set_color_and_apply_now(hwnd, WHEEL_QUICK_WHITES[i].1, null_mut());
+                        if let Some(&mode) = st.controller_info.supported_modes.get(i) {
+                            st.apply_lighting_mode(hwnd, mode);
+                        }
                         return 0;
                     }
                 }
@@ -8738,16 +8780,7 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
         ID_MODE_COMBO if code == CBN_SELCHANGE => {
             let sel = SendMessageW(st.mode_combo, CB_GETCURSEL, 0, 0) as usize;
             if let Some(&mode) = st.controller_info.supported_modes.get(sel) {
-                st.config.mode = mode;
-                st.config.power_on = mode != HardwareMode::Off;
-                st.hsv = st.editing_color().to_hsv();
-                st.sync_color_inputs(null_mut());
-                st.sync_power_button();
-                st.layout_controls(hwnd);
-                st.sync_tab_visibility();
-                st.save_config_silent();
-                InvalidateRect(hwnd, null(), 0);
-                st.send_apply(hwnd, false);
+                st.apply_lighting_mode(hwnd, mode);
             }
         }
         ID_SET_FAN_LEDS_EDIT if code == EN_CHANGE && !st.updating_fan_leds => {
