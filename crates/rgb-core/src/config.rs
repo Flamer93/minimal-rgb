@@ -1209,7 +1209,8 @@ mod tests {
 
     #[test]
     fn removed_modes_and_legacy_accent_color_fallback_cleanly_to_static() {
-        for legacy_mode in ["flash", "double_flash", "color_cycle", "strobe", "spectrum"] {
+        // Truly removed modes still fall back to Static. (color_cycle / spectrum are live modes now.)
+        for legacy_mode in ["flash", "double_flash", "strobe"] {
             let toml = format!(
                 r##"
                 power_on = true
@@ -1228,10 +1229,6 @@ mod tests {
                 colors = ["#FF8800"]
 
                 [[mode_colors]]
-                mode = "color_cycle"
-                colors = ["#FF0080", "#00D4FF"]
-
-                [[mode_colors]]
                 mode = "wave"
                 colors = ["#112233", "#445566"]
             "##
@@ -1248,6 +1245,14 @@ mod tests {
                 vec![Rgb::new(0x11, 0x22, 0x33), Rgb::new(0x44, 0x55, 0x66)]
             );
         }
+
+        let cycle = AppConfig::parse_toml("mode = \"color_cycle\"\n");
+        assert_eq!(cycle.mode, HardwareMode::Cycle);
+        let spectrum = AppConfig::parse_toml("mode = \"spectrum\"\n");
+        assert_eq!(spectrum.mode, HardwareMode::Rainbow);
+        // Legacy alias: rainbow still means Wave.
+        let rainbow = AppConfig::parse_toml("mode = \"rainbow\"\n");
+        assert_eq!(rainbow.mode, HardwareMode::Wave);
     }
 
     #[test]

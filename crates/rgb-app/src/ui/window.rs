@@ -646,7 +646,7 @@ struct AppState {
     pill_anim_add: Option<(RECT, bool)>,
     wheel_rect: RECT,
     /// Lighting mode pills under the colour wheel (same list/order as the Settings dropdown).
-    mode_row_rects: [RECT; 8],
+    mode_row_rects: [RECT; 12],
     preview_swatch_rect: RECT,
     preset_rects: [RECT; PRESET_SWATCH_COUNT],
     custom_rects: [RECT; CUSTOM_COLOR_SLOTS],
@@ -997,7 +997,7 @@ impl AppState {
             pill_anim_fade_out: None,
             pill_anim_add: None,
             wheel_rect: zero_rect(),
-            mode_row_rects: [zero_rect(); 8],
+            mode_row_rects: [zero_rect(); 12],
             preview_swatch_rect: zero_rect(),
             preset_rects: [zero_rect(); PRESET_SWATCH_COUNT],
             custom_rects: [zero_rect(); CUSTOM_COLOR_SLOTS],
@@ -2659,11 +2659,21 @@ impl AppState {
         y += pill_h + self.s(10);
 
         let is_music_mode = self.config.mode == HardwareMode::MusicSync;
-        // Circular hue/saturation wheel, sized to the square that fits the left column, with
-        // Lighting mode pills underneath (same modes as the Settings dropdown).
+        // Circular hue/saturation wheel with Lighting mode pills underneath (same modes as
+        // the Settings dropdown). Eight modes → two even rows of four so labels stay readable.
+        let mode_n = self
+            .controller_info
+            .supported_modes
+            .len()
+            .min(self.mode_row_rects.len())
+            .max(1);
+        let mode_rows = if mode_n > 5 { 2 } else { 1 };
         let mode_row_h = self.s(28);
         let mode_row_gap = self.s(12);
-        let avail_h = (content_bottom - mode_row_h - mode_row_gap - y).max(self.s(120));
+        let chip_gap = self.s(6);
+        let mode_block_h =
+            mode_row_h * mode_rows as i32 + chip_gap * (mode_rows as i32 - 1).max(0);
+        let avail_h = (content_bottom - mode_block_h - mode_row_gap - y).max(self.s(120));
         let side = avail_h.min(left_w).max(self.s(120));
         let wheel_x = left_x + (left_w - side) / 2;
         self.wheel_rect = RECT {
@@ -2677,21 +2687,25 @@ impl AppState {
         for r in self.mode_row_rects.iter_mut() {
             *r = zero_rect();
         }
-        let mode_n = self
-            .controller_info
-            .supported_modes
-            .len()
-            .min(self.mode_row_rects.len())
-            .max(1);
-        let chip_gap = self.s(6);
-        let chip_w = ((side - chip_gap * (mode_n as i32 - 1).max(0)) / mode_n as i32).max(self.s(40));
+        let per_row = (mode_n + mode_rows - 1) / mode_rows;
         for i in 0..mode_n {
-            let left = wheel_x + i as i32 * (chip_w + chip_gap);
+            let row = i / per_row;
+            let col = i % per_row;
+            let cols_this_row = if row + 1 == mode_rows {
+                mode_n - row * per_row
+            } else {
+                per_row
+            };
+            let chip_w = ((side - chip_gap * (cols_this_row as i32 - 1).max(0))
+                / cols_this_row as i32)
+                .max(self.s(48));
+            let left = wheel_x + col as i32 * (chip_w + chip_gap);
+            let top = y + row as i32 * (mode_row_h + chip_gap);
             self.mode_row_rects[i] = RECT {
                 left,
-                top: y,
+                top,
                 right: left + chip_w,
-                bottom: y + mode_row_h,
+                bottom: top + mode_row_h,
             };
         }
 

@@ -303,6 +303,9 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo, chip: IteChip) -> Control
             HardwareMode::Wave,
             HardwareMode::Sweep,
             HardwareMode::MusicSync,
+            HardwareMode::Cycle,
+            HardwareMode::Rainbow,
+            HardwareMode::Comet,
         ],
         supports_flash_save: true,
     }
@@ -334,7 +337,7 @@ pub fn encode_zone_packet(
     }
 
     match mode {
-        HardwareMode::Static | HardwareMode::MusicSync => {
+        HardwareMode::Static | HardwareMode::MusicSync | HardwareMode::Cycle | HardwareMode::Rainbow | HardwareMode::Comet => {
             pkt[11] = 0x01;
             pkt[12] = max_bri;
             pkt[13] = 0x00;

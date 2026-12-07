@@ -77,6 +77,9 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo) -> ControllerInfo {
             HardwareMode::Wave,
             HardwareMode::Sweep,
             HardwareMode::MusicSync,
+            HardwareMode::Cycle,
+            HardwareMode::Rainbow,
+            HardwareMode::Comet,
         ],
         supports_flash_save: true,
     }
@@ -98,7 +101,7 @@ fn mode_to_msi_byte(mode: HardwareMode, enabled: bool) -> u8 {
     }
     match mode {
         HardwareMode::Off => 0x00,
-        HardwareMode::Static | HardwareMode::MusicSync => 0x01,
+        HardwareMode::Static | HardwareMode::MusicSync | HardwareMode::Cycle | HardwareMode::Rainbow | HardwareMode::Comet => 0x01,
         HardwareMode::Breathing => 0x02,
         HardwareMode::Wave | HardwareMode::Sweep => 0x1B,
     }

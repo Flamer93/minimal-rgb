@@ -47,7 +47,7 @@ impl HeaderKind {
     }
 }
 
-/// Lighting modes (hardware-offloaded MCU modes plus optional spatial & WASAPI Music Sync).
+/// Lighting modes (hardware-offloaded MCU modes plus software-engine effects & WASAPI Music Sync).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HardwareMode {
     #[default]
@@ -56,6 +56,12 @@ pub enum HardwareMode {
     Wave,
     Sweep,
     MusicSync,
+    /// Cross-fade through the mode's palette colours (whole strip one colour at a time).
+    Cycle,
+    /// Full-spectrum hue chase on ARGB rings (palette optional; spectrum is the point).
+    Rainbow,
+    /// Bright head with fading trail chasing around each fan / strip.
+    Comet,
     Off,
 }
 
@@ -67,6 +73,10 @@ impl HardwareMode {
             Self::Wave => "wave",
             Self::Sweep => "sweep",
             Self::MusicSync => "music_sync",
+            Self::Cycle => "cycle",
+            // Not "rainbow" — legacy configs used that alias for Wave.
+            Self::Rainbow => "spectrum",
+            Self::Comet => "comet",
             Self::Off => "off",
         }
     }
@@ -78,13 +88,14 @@ impl HardwareMode {
             Self::Wave => "Wave",
             Self::Sweep => "Sweep",
             Self::MusicSync => "Music Sync",
+            Self::Cycle => "Cycle",
+            Self::Rainbow => "Rainbow",
+            Self::Comet => "Comet",
             Self::Off => "Off",
         }
     }
 
     /// Compact label for the Lighting mode-pill row under the colour wheel.
-    /// Same meaning as [`display_name`]; only `Music Sync` shortens so five pills fit
-    /// the wheel width without clipping or ellipsis.
     pub const fn pill_label(self) -> &'static str {
         match self {
             Self::MusicSync => "Music",
@@ -92,13 +103,22 @@ impl HardwareMode {
         }
     }
 
+    /// Software-only effects with no dedicated MCU opcode — drivers treat them as Static colour.
+    pub const fn is_software_defined(self) -> bool {
+        matches!(self, Self::Cycle | Self::Rainbow | Self::Comet)
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "static" => Some(Self::Static),
             "breathing" | "pulse" => Some(Self::Breathing),
+            // Keep legacy "rainbow" → Wave so old configs still load as Wave.
             "wave" | "rainbow" | "rainbow_wave" => Some(Self::Wave),
             "sweep" | "wipe" | "scan" => Some(Self::Sweep),
             "music_sync" | "musicsync" | "music" | "audio" => Some(Self::MusicSync),
+            "cycle" | "color_cycle" | "colour_cycle" => Some(Self::Cycle),
+            "spectrum" | "rainbow_spectrum" | "rainbow_cycle" => Some(Self::Rainbow),
+            "comet" | "chase" | "meteor" => Some(Self::Comet),
             "off" => Some(Self::Off),
             _ => None,
         }

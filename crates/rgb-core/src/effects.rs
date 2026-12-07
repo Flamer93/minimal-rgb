@@ -1,4 +1,4 @@
-use crate::color::Rgb;
+use crate::color::{Hsv, Rgb};
 use crate::layout::{
     default_gpu_item, default_item_for_header, sample_item_center_t, sample_item_led_t,
     sample_spatial_sweep_color, sample_spatial_wave_color, spatial_coordinate, LayoutConfig,
@@ -27,9 +27,8 @@ pub struct EffectFrame {
 /// Returns `true` when `mode` with `palette_len` chosen colors should run through the
 /// lightweight software effect engine instead of single-color MCU offload.
 ///
-/// Animated modes (`Breathing`, `Wave`, `Sweep`, `MusicSync`) and multi-color `Static` use the
-/// software engine so colors render identically to Static mode across motherboard headers and GPU
-/// on one synchronized clock without controller-specific hardware effect quirks.
+/// Animated modes and multi-color `Static` use the software engine so colors render identically
+/// across motherboard headers and GPU on one synchronized clock without controller-specific quirks.
 pub const fn mode_uses_software_engine(mode: HardwareMode, palette_len: usize) -> bool {
     match mode {
         HardwareMode::Off => false,
@@ -37,7 +36,10 @@ pub const fn mode_uses_software_engine(mode: HardwareMode, palette_len: usize) -
         HardwareMode::Breathing
         | HardwareMode::Wave
         | HardwareMode::Sweep
-        | HardwareMode::MusicSync => true,
+        | HardwareMode::MusicSync
+        | HardwareMode::Cycle
+        | HardwareMode::Rainbow
+        | HardwareMode::Comet => true,
     }
 }
 
@@ -191,6 +193,75 @@ pub fn evaluate_effect_frame(
             gpu_zone_colors: Vec::new(),
             brightness: max_bri,
         },
+        HardwareMode::Cycle => {
+            // Whole strip one colour, smoothly cross-fading through the mode palette.
+            let period = (palette.len().max(1) as f32) * 2.4;
+            let phase = (t / period).rem_euclid(1.0);
+            let primary = Rgb::sample_palette(palette, phase);
+            EffectFrame {
+                primary_color: primary,
+                zone_colors: Vec::new(),
+                fan_led_colors: Vec::new(),
+                header_led_colors: Vec::new(),
+                gpu_zone_colors: Vec::new(),
+                brightness: max_bri,
+            }
+        }
+        HardwareMode::Rainbow => {
+            // Rotating full-spectrum ring on every fan; 12V / primary follows the head hue.
+            let n = leds_per_fan.clamp(2, 128);
+            let base = (t / 6.0).rem_euclid(1.0) * 360.0;
+            let mut fan_led_colors = Vec::with_capacity(n);
+            for i in 0..n {
+                let hue = (base + i as f32 / n as f32 * 360.0).rem_euclid(360.0);
+                fan_led_colors.push(Hsv::new(hue, 1.0, 1.0).to_rgb());
+            }
+            let primary = fan_led_colors.first().copied().unwrap_or(Rgb::WHITE);
+            EffectFrame {
+                primary_color: primary,
+                zone_colors: Vec::new(),
+                fan_led_colors,
+                header_led_colors: Vec::new(),
+                gpu_zone_colors: Vec::new(),
+                brightness: max_bri,
+            }
+        }
+        HardwareMode::Comet => {
+            // Bright head + fading trail chasing around each fan ring.
+            let n = leds_per_fan.clamp(2, 128);
+            let head = (t / 1.8).rem_euclid(1.0);
+            let head_color = palette[0];
+            let trail_color = if palette.len() > 1 {
+                palette[1]
+            } else {
+                head_color
+            };
+            let trail_len = 0.38f32;
+            let mut fan_led_colors = Vec::with_capacity(n);
+            for i in 0..n {
+                let led_t = i as f32 / n as f32;
+                let dist = (head - led_t).rem_euclid(1.0);
+                let (c, bri_pct) = if dist < trail_len {
+                    let u = 1.0 - dist / trail_len;
+                    let intensity = (u * u).clamp(0.0, 1.0);
+                    let mixed = head_color.lerp(trail_color, 1.0 - intensity);
+                    (mixed, (8.0 + 92.0 * intensity).round() as u8)
+                } else {
+                    (head_color, 6u8)
+                };
+                fan_led_colors.push(c.scale_gamma(bri_pct));
+            }
+            // 12V / primary follows LED 0 — pulses as the head sweeps past.
+            let primary = fan_led_colors.first().copied().unwrap_or(head_color);
+            EffectFrame {
+                primary_color: primary,
+                zone_colors: Vec::new(),
+                fan_led_colors,
+                header_led_colors: Vec::new(),
+                gpu_zone_colors: Vec::new(),
+                brightness: max_bri,
+            }
+        }
     }
 }
 
@@ -387,10 +458,46 @@ mod tests {
         assert!(mode_uses_software_engine(HardwareMode::Wave, 2));
         assert!(mode_uses_software_engine(HardwareMode::Sweep, 1));
         assert!(mode_uses_software_engine(HardwareMode::MusicSync, 1));
+        assert!(mode_uses_software_engine(HardwareMode::Cycle, 1));
+        assert!(mode_uses_software_engine(HardwareMode::Rainbow, 1));
+        assert!(mode_uses_software_engine(HardwareMode::Comet, 2));
         assert!(mode_uses_spatial_layout(HardwareMode::Wave));
         assert!(mode_uses_spatial_layout(HardwareMode::Sweep));
         assert!(!mode_uses_spatial_layout(HardwareMode::Static));
         assert!(!mode_uses_spatial_layout(HardwareMode::Breathing));
+        assert!(!mode_uses_spatial_layout(HardwareMode::Cycle));
+        assert!(!mode_uses_spatial_layout(HardwareMode::Rainbow));
+        assert!(!mode_uses_spatial_layout(HardwareMode::Comet));
+    }
+
+    #[test]
+    fn cycle_crossfades_through_palette_as_a_solid_colour() {
+        let pal = [Rgb::new(255, 0, 0), Rgb::new(0, 0, 255)];
+        let a = evaluate_effect_frame(HardwareMode::Cycle, &pal, 0.0, 100, 12);
+        let b = evaluate_effect_frame(HardwareMode::Cycle, &pal, 2.4, 100, 12);
+        assert!(a.fan_led_colors.is_empty());
+        assert_eq!(a.primary_color, pal[0]);
+        assert_eq!(b.primary_color, pal[1]);
+    }
+
+    #[test]
+    fn rainbow_builds_a_full_spectrum_fan_ring() {
+        let pal = [Rgb::new(255, 255, 255)];
+        let f = evaluate_effect_frame(HardwareMode::Rainbow, &pal, 0.5, 100, 12);
+        assert_eq!(f.fan_led_colors.len(), 12);
+        // Not all LEDs the same — a real spectrum around the ring.
+        assert!(f.fan_led_colors.windows(2).any(|w| w[0] != w[1]));
+    }
+
+    #[test]
+    fn comet_has_a_bright_head_and_dim_trail() {
+        let pal = [Rgb::new(255, 128, 0)];
+        let f = evaluate_effect_frame(HardwareMode::Comet, &pal, 0.0, 100, 16);
+        assert_eq!(f.fan_led_colors.len(), 16);
+        let lum = |c: Rgb| u16::from(c.r) + u16::from(c.g) + u16::from(c.b);
+        let max_l = f.fan_led_colors.iter().copied().map(lum).max().unwrap();
+        let min_l = f.fan_led_colors.iter().copied().map(lum).min().unwrap();
+        assert!(max_l > min_l * 3, "head should outshine the trail ({max_l} vs {min_l})");
     }
 
     #[test]

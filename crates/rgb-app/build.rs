@@ -22,8 +22,8 @@ fn main() {
 1 24 "{manifest_escaped}"
 
 1 VERSIONINFO
-FILEVERSION 0,9,38,0
-PRODUCTVERSION 0,9,38,0
+FILEVERSION 0,9,39,0
+PRODUCTVERSION 0,9,39,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -36,11 +36,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Minimal RGB"
             VALUE "FileDescription", "Minimal RGB - Motherboard & GPU RGB Controller"
-            VALUE "FileVersion", "0.9.38.0"
+            VALUE "FileVersion", "0.9.39.0"
             VALUE "InternalName", "MinimalRGB"
             VALUE "OriginalFilename", "minimal-rgb.exe"
             VALUE "ProductName", "Minimal RGB"
-            VALUE "ProductVersion", "0.9.38.0"
+            VALUE "ProductVersion", "0.9.39.0"
         END
     END
     BLOCK "VarFileInfo"

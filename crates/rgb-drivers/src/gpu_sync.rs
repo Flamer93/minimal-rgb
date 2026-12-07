@@ -83,7 +83,7 @@ pub fn encode_blackwell_zone_packet(
     }
 
     let hw_mode = match mode {
-        HardwareMode::Static | HardwareMode::MusicSync => 0x01,
+        HardwareMode::Static | HardwareMode::MusicSync | HardwareMode::Cycle | HardwareMode::Rainbow | HardwareMode::Comet => 0x01,
         HardwareMode::Breathing => 0x02,
         HardwareMode::Wave | HardwareMode::Sweep => 0x06,
         HardwareMode::Off => 0x00,
@@ -140,7 +140,7 @@ pub fn encode_legacy_gpu_mode_packet(
     color_pkt[3] = b;
 
     let hw_mode = match mode {
-        HardwareMode::Static | HardwareMode::MusicSync => 0x01,
+        HardwareMode::Static | HardwareMode::MusicSync | HardwareMode::Cycle | HardwareMode::Rainbow | HardwareMode::Comet => 0x01,
         HardwareMode::Breathing => 0x02,
         HardwareMode::Wave | HardwareMode::Sweep => 0x06,
         HardwareMode::Off => 0x00,
