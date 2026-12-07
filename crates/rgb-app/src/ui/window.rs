@@ -4099,9 +4099,9 @@ impl AppState {
         let value_w = (self.value_rect.right - self.value_rect.left).max(1);
         let value_h = (self.value_rect.bottom - self.value_rect.top).max(1);
 
-        self.bitmaps.ensure_size(hdc, wheel_side, value_w, value_h);
+        // Value strip is painted as an AA pill below; only the wheel needs a cached DIB.
+        self.bitmaps.ensure_size(hdc, wheel_side);
         self.bitmaps.render_wheel_if_needed(self.hsv.v);
-        self.bitmaps.render_value_if_needed(self.hsv.h, self.hsv.s);
 
         // Circular hue/saturation wheel + picker dot on the selected colour.
         self.bitmaps
@@ -4110,28 +4110,40 @@ impl AppState {
             color_picker::wheel_point_from_hsv(&self.wheel_rect, self.hsv.h, self.hsv.s);
         draw_clipped_picker_dot(hdc, dot_x, dot_y, self.s(7), active_col);
 
-        // Value strip: black on the left to the selected hue/sat at full brightness on the right.
-        self.bitmaps
-            .blit_value(hdc, self.value_rect.left, self.value_rect.top);
-        let saved_value = SaveDC(hdc);
-        IntersectClipRect(
+        // Value strip: pill track (same full-round ends as Brightness/Contrast), black → colour
+        // gradient clipped to the rounded shape, circular white handle that stays inside the ends.
+        let band_n = (value_w as usize).clamp(2, 256);
+        let mut value_bands = Vec::with_capacity(band_n);
+        let denom = (band_n - 1) as f32;
+        for i in 0..band_n {
+            let v = i as f32 / denom;
+            value_bands.push(rgb_to_colorref(Hsv::new(self.hsv.h, self.hsv.s, v).to_rgb()));
+        }
+        aa::round_rect(
             hdc,
-            self.value_rect.left,
-            self.value_rect.top,
-            self.value_rect.right,
-            self.value_rect.bottom,
+            &self.value_rect,
+            value_h, // corner diameter == height → full pill, matching trackbar tracks
+            aa::Fill::Bands(&value_bands),
+            Some((self.theme.border, 1)),
+            0,
         );
-        let vx = color_picker::strip_x_from_value(&self.value_rect, self.hsv.v)
-            .clamp(self.value_rect.left + self.s(3), self.value_rect.right - self.s(4));
-        let thumb_rc = RECT {
-            left: vx - self.s(3),
-            top: self.value_rect.top + 1,
-            right: vx + self.s(4),
-            bottom: self.value_rect.bottom - 1,
-        };
-        draw_rounded_box(hdc, &thumb_rc, self.s(radii::XS), 0x00FFFFFF, 0x00101014);
-        RestoreDC(hdc, saved_value);
-        draw_frame(hdc, &self.value_rect, self.theme.border);
+        let thumb_d = (value_h - self.s(2)).max(self.s(14));
+        let thumb_r = thumb_d / 2;
+        let thumb_cy = (self.value_rect.top + self.value_rect.bottom) / 2;
+        // Keep the disc fully inside the pill at 0%/100%; hit-testing still uses the full rect.
+        let vx = color_picker::strip_x_from_value(&self.value_rect, self.hsv.v).clamp(
+            self.value_rect.left + thumb_r,
+            self.value_rect.right - thumb_r,
+        );
+        aa::ellipse(
+            hdc,
+            vx - thumb_r,
+            thumb_cy - thumb_r,
+            vx + thumb_r,
+            thumb_cy + thumb_r,
+            Some(0x00FFFFFF),
+            Some((0x00101014, self.s(1).max(1))),
+        );
 
         // Frosted card behind the Lighting controls, same shell as a Settings card.
         draw_frosted_box(
@@ -10626,12 +10638,6 @@ unsafe fn set_combo_closed_height(combo: HWND, target_h: i32) {
         item_h = (item_h + target_h - actual).max(8);
     }
 }
-unsafe fn draw_frame(hdc: HDC, rect: &RECT, color: COLORREF) {
-    let br = CreateSolidBrush(color);
-    FrameRect(hdc, rect, br);
-    DeleteObject(br as _);
-}
-
 /// One line of text. GDI's own text is smoothed side to side only and snapped to the pixel
 /// grid, which leaves Russo One's curves blocky; `aa::text` draws it enlarged and averages it
 /// down, at the same position and width `DrawTextW` would use.

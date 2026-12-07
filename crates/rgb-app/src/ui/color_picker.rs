@@ -4,25 +4,19 @@ use core::ptr::null_mut;
 use rgb_core::Hsv;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiAlphaBlend,
-    SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS, HBITMAP, HDC, SRCCOPY,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiAlphaBlend, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+    HBITMAP, HDC,
 };
 
-/// Software 32-bit BGRA DIBs for the circular hue/saturation wheel and the value strip under it.
-/// Pure GDI (`CreateDIBSection` + `BitBlt` / `GdiAlphaBlend`); no Direct2D/Direct3D/DXGI.
+/// Software 32-bit BGRA DIB for the circular hue/saturation wheel.
+/// Pure GDI (`CreateDIBSection` + `GdiAlphaBlend`); no Direct2D/Direct3D/DXGI.
+/// The value strip under the wheel is painted live as an AA pill in `window.rs`.
 pub struct PickerBitmaps {
     wheel_bmp: HBITMAP,
     wheel_bits: *mut u32,
     wheel_side: i32,
     wheel_last_v: f32,
-
-    value_bmp: HBITMAP,
-    value_bits: *mut u32,
-    value_w: i32,
-    value_h: i32,
-    value_last_h: f32,
-    value_last_s: f32,
 }
 
 impl PickerBitmaps {
@@ -32,38 +26,17 @@ impl PickerBitmaps {
             wheel_bits: null_mut(),
             wheel_side: 0,
             wheel_last_v: -1.0,
-            value_bmp: null_mut(),
-            value_bits: null_mut(),
-            value_w: 0,
-            value_h: 0,
-            value_last_h: -1.0,
-            value_last_s: -1.0,
         }
     }
 
-    pub fn ensure_size(&mut self, hdc: HDC, wheel_side: i32, value_w: i32, value_h: i32) {
-        if wheel_side > 0
-            && (wheel_side != self.wheel_side || self.wheel_bmp.is_null())
-        {
+    pub fn ensure_size(&mut self, hdc: HDC, wheel_side: i32) {
+        if wheel_side > 0 && (wheel_side != self.wheel_side || self.wheel_bmp.is_null()) {
             self.free_wheel();
             let (bmp, bits) = create_topdown_dib(hdc, wheel_side, wheel_side);
             self.wheel_bmp = bmp;
             self.wheel_bits = bits;
             self.wheel_side = wheel_side;
             self.wheel_last_v = -1.0;
-        }
-        if value_w > 0
-            && value_h > 0
-            && (value_w != self.value_w || value_h != self.value_h || self.value_bmp.is_null())
-        {
-            self.free_value();
-            let (bmp, bits) = create_topdown_dib(hdc, value_w, value_h);
-            self.value_bmp = bmp;
-            self.value_bits = bits;
-            self.value_w = value_w;
-            self.value_h = value_h;
-            self.value_last_h = -1.0;
-            self.value_last_s = -1.0;
         }
     }
 
@@ -114,34 +87,6 @@ impl PickerBitmaps {
         }
     }
 
-    /// Rebuild the strip when the wheel's hue or saturation changes.
-    pub fn render_value_if_needed(&mut self, hue: f32, sat: f32) {
-        if self.value_bits.is_null() || self.value_w <= 0 || self.value_h <= 0 {
-            return;
-        }
-        if (self.value_last_h - hue).abs() < 0.05 && (self.value_last_s - sat).abs() < 0.004 {
-            return;
-        }
-        self.value_last_h = hue;
-        self.value_last_s = sat;
-
-        let w = self.value_w as usize;
-        let h = self.value_h as usize;
-        let w_denom = (w.saturating_sub(1)).max(1) as f32;
-
-        unsafe {
-            let pixels = core::slice::from_raw_parts_mut(self.value_bits, w * h);
-            for x in 0..w {
-                let value = x as f32 / w_denom;
-                let c = Hsv::new(hue, sat, value).to_rgb();
-                let bgra = (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b);
-                for y in 0..h {
-                    pixels[y * w + x] = bgra;
-                }
-            }
-        }
-    }
-
     pub fn blit_wheel(&self, dst_hdc: HDC, x: i32, y: i32) {
         if self.wheel_bmp.is_null() {
             return;
@@ -173,29 +118,11 @@ impl PickerBitmaps {
         }
     }
 
-    pub fn blit_value(&self, dst_hdc: HDC, x: i32, y: i32) {
-        if self.value_bmp.is_null() {
-            return;
-        }
-        unsafe {
-            let mem = CreateCompatibleDC(dst_hdc);
-            let old = SelectObject(mem, self.value_bmp as _);
-            BitBlt(dst_hdc, x, y, self.value_w, self.value_h, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, old);
-            DeleteDC(mem);
-        }
-    }
-
-    /// Drop wheel/value DIBs so tray-idle holds no picker pixels. Rebuilt on next paint.
+    /// Drop the wheel DIB so tray-idle holds no picker pixels. Rebuilt on next paint.
     pub fn release(&mut self) {
         self.free_wheel();
-        self.free_value();
         self.wheel_side = 0;
         self.wheel_last_v = -1.0;
-        self.value_w = 0;
-        self.value_h = 0;
-        self.value_last_h = -1.0;
-        self.value_last_s = -1.0;
     }
 
     fn free_wheel(&mut self) {
@@ -207,22 +134,11 @@ impl PickerBitmaps {
             self.wheel_bits = null_mut();
         }
     }
-
-    fn free_value(&mut self) {
-        if !self.value_bmp.is_null() {
-            unsafe {
-                DeleteObject(self.value_bmp as _);
-            }
-            self.value_bmp = null_mut();
-            self.value_bits = null_mut();
-        }
-    }
 }
 
 impl Drop for PickerBitmaps {
     fn drop(&mut self) {
         self.free_wheel();
-        self.free_value();
     }
 }
 

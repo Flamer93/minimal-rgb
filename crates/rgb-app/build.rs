@@ -36,11 +36,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Minimal RGB"
             VALUE "FileDescription", "Minimal RGB - Motherboard & GPU RGB Controller"
-            VALUE "FileVersion", "0.9.34.0"
+            VALUE "FileVersion", "0.9.35.0"
             VALUE "InternalName", "MinimalRGB"
             VALUE "OriginalFilename", "minimal-rgb.exe"
             VALUE "ProductName", "Minimal RGB"
-            VALUE "ProductVersion", "0.9.34.0"
+            VALUE "ProductVersion", "0.9.35.0"
         END
     END
     BLOCK "VarFileInfo"
