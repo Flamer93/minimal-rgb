@@ -230,6 +230,7 @@ mod tests {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
+            gpu_steady_brightness: None,
         };
         ctrl.apply(&req).unwrap();
         // 2 RGB zones + 2*(count + zone) + 1 save = 7 packets

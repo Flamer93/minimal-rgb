@@ -284,6 +284,7 @@ mod tests {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
+            gpu_steady_brightness: None,
         };
 
         ctrl.apply(&req).unwrap();
@@ -363,6 +364,7 @@ mod tests {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
+            gpu_steady_brightness: None,
         };
         assert!(matches!(
             short_ctrl.apply(&req),

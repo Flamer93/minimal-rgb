@@ -384,7 +384,7 @@ impl AppConfig {
         } else {
             Vec::new()
         };
-        ApplyRequest {
+        let mut req = ApplyRequest {
             power_on: self.power_on,
             color: primary,
             brightness: self.brightness.min(100),
@@ -396,7 +396,13 @@ impl AppConfig {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
+            gpu_steady_brightness: None,
+        };
+        // 2+ mode colours: GPU holds steady first swatch (contrast already in `primary`).
+        if mode_colors.len() >= 2 {
+            req.lock_gpu_to_steady_color(primary, 1, self.brightness.min(100));
         }
+        req
     }
 
     pub fn to_toml(&self) -> String {
@@ -1271,6 +1277,11 @@ mod tests {
         assert!(req.fan_led_colors.iter().any(|c| *c == peach.apply_contrast(80)));
         assert!(req.fan_led_colors.iter().any(|c| *c == cyan));
         assert!(!req.fan_led_colors.iter().any(|c| *c == cyan.apply_contrast(80)));
+        // 2+ colours: GPU locks to contrast-applied colour 1 at steady config brightness.
+        assert!(req.gpu_holds_steady_first_color());
+        assert_eq!(req.gpu_steady_brightness, Some(cfg.brightness.min(100)));
+        assert_eq!(req.effective_gpu_zone_rgb(0), peach.apply_contrast(80));
+        assert_eq!(req.effective_gpu_zone_rgb(5), peach.apply_contrast(80));
         let toml = cfg.to_toml();
         assert!(toml.contains("contrasts = [80, 0]"));
         let parsed = AppConfig::parse_toml(&toml);
@@ -1278,5 +1289,16 @@ mod tests {
         assert_eq!(parsed.active_slot_contrast(1), 0);
         let legacy = AppConfig::parse_toml("contrast = 55\nmode = \"static\"\n");
         assert_eq!(legacy.active_slot_contrast(0), 55);
+    }
+
+    #[test]
+    fn single_colour_apply_does_not_lock_gpu_steady() {
+        let mut cfg = AppConfig::default();
+        cfg.set_mode_colors(HardwareMode::Breathing, vec![Rgb::new(10, 20, 30)]);
+        cfg.mode = HardwareMode::Breathing;
+        let req = cfg.to_apply_request(false);
+        assert!(!req.gpu_holds_steady_first_color());
+        assert!(req.gpu_zone_colors.is_empty());
+        assert_eq!(req.effective_gpu_brightness(), req.brightness);
     }
 }

@@ -295,6 +295,7 @@ mod tests {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
+            gpu_steady_brightness: None,
         };
         ctrl.apply(&req).unwrap();
         let last = ctrl.transport.writes.last().unwrap();

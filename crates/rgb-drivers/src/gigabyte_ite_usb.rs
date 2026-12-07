@@ -958,6 +958,7 @@ mod tests {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
+            gpu_steady_brightness: None,
         };
 
         ctrl.apply(&req).unwrap();
@@ -1026,6 +1027,7 @@ mod tests {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
+            gpu_steady_brightness: None,
         };
         ctrl.apply(&req).unwrap();
         // Must NEVER send 0x33 during normal channel_order switch
@@ -1106,6 +1108,7 @@ mod tests {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: true,
+            gpu_steady_brightness: None,
         };
 
         ctrl.apply(&req).unwrap();
@@ -1178,6 +1181,7 @@ mod tests {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
+            gpu_steady_brightness: None,
         };
         ctrl.apply(&req).unwrap();
         let sent = &ctrl.transport.features;
@@ -1258,6 +1262,7 @@ mod tests {
             ],
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: true,
+            gpu_steady_brightness: None,
         };
 
         ctrl.apply(&req).unwrap();

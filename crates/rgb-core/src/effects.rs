@@ -298,14 +298,20 @@ pub fn evaluate_spatial_effect_frame(
 
     let mut gpu_zone_colors = Vec::new();
     if gpu_zone_count > 0 {
-        let gpu_item = layout
-            .item(GPU_LAYOUT_ID)
-            .cloned()
-            .unwrap_or_else(default_gpu_item);
-        gpu_zone_colors.reserve(gpu_zone_count);
-        for z in 0..gpu_zone_count {
-            let spatial_t = sample_item_led_t(&gpu_item, z, gpu_zone_count, dir);
-            gpu_zone_colors.push(sample_at(spatial_t));
+        if palette.len() >= 2 {
+            // Multi-colour: GPU holds the first swatch only (steady). Motherboard headers
+            // keep the full spatial palette/animation below.
+            gpu_zone_colors.resize(gpu_zone_count, palette[0]);
+        } else {
+            let gpu_item = layout
+                .item(GPU_LAYOUT_ID)
+                .cloned()
+                .unwrap_or_else(default_gpu_item);
+            gpu_zone_colors.reserve(gpu_zone_count);
+            for z in 0..gpu_zone_count {
+                let spatial_t = sample_item_led_t(&gpu_item, z, gpu_zone_count, dir);
+                gpu_zone_colors.push(sample_at(spatial_t));
+            }
         }
     }
 
@@ -469,6 +475,8 @@ mod tests {
         assert_eq!(sweep.header_led_colors[1].1.len(), 8);
         assert_eq!(sweep.header_led_colors[2].1.len(), 1);
         assert_eq!(sweep.gpu_zone_colors.len(), 6);
+        // 2+ colours: GPU stays on first swatch only; headers still sweep the full palette.
+        assert!(sweep.gpu_zone_colors.iter().all(|c| *c == pal[0]));
         assert_ne!(sweep.header_led_colors[0].1[0], sweep.header_led_colors[1].1[7]);
         assert!(sweep.header_led_colors[0].1[0].b > sweep.header_led_colors[1].1[7].b);
 
@@ -495,6 +503,49 @@ mod tests {
         );
         // Now "right" is at y=0.15 (top) so it receives the incoming blue first!
         assert!(sweep_tb.header_led_colors[1].1[0].b > sweep_tb.header_led_colors[0].1[0].b);
+    }
+
+    #[test]
+    fn multi_colour_spatial_modes_hold_gpu_on_first_swatch_only() {
+        use crate::layout::{LayoutConfig, LayoutItem, LayoutItemKind, SweepDirection};
+
+        let red = Rgb::new(255, 0, 0);
+        let blue = Rgb::new(0, 0, 255);
+        let pal = [red, blue];
+        let headers = vec![HeaderInfo {
+            id: "d_led1".into(),
+            name: "ARGB".into(),
+            kind: HeaderKind::Argb5V,
+            default_led_count: 8,
+            max_led_count: 256,
+        }];
+        let header_cfgs = vec![HeaderConfig {
+            id: "d_led1".into(),
+            custom_name: None,
+            enabled: true,
+            color_override: None,
+            led_count: 8,
+            channel_order: crate::color::ChannelOrder::Rgb,
+        }];
+        let layout = LayoutConfig {
+            sweep_direction: SweepDirection::LeftToRight,
+            items: vec![
+                LayoutItem::new("d_led1", 0.2, 0.5, LayoutItemKind::Strip, 0, false),
+                LayoutItem::new(GPU_LAYOUT_ID, 0.8, 0.5, LayoutItemKind::Gpu, 0, false),
+            ],
+        };
+        for mode in [HardwareMode::Wave, HardwareMode::Sweep] {
+            let a = evaluate_spatial_effect_frame(
+                mode, &pal, 0.2, 100, 8, &layout, &headers, &header_cfgs, 4,
+            );
+            let b = evaluate_spatial_effect_frame(
+                mode, &pal, 1.6, 100, 8, &layout, &headers, &header_cfgs, 4,
+            );
+            assert!(a.gpu_zone_colors.iter().all(|c| *c == red));
+            assert!(b.gpu_zone_colors.iter().all(|c| *c == red));
+            // Headers still animate / differ across time.
+            assert_ne!(a.header_led_colors, b.header_led_colors);
+        }
     }
 
     #[test]

@@ -445,7 +445,7 @@ impl EffectEngine {
                     let send_gpu_this_frame = snap.sync_gpu && (frame_idx % 2 == 0);
                     frame_idx = frame_idx.wrapping_add(1);
 
-                    let req = rgb_core::ApplyRequest {
+                    let mut req = rgb_core::ApplyRequest {
                         power_on: true,
                         color: frame.primary_color,
                         brightness: frame.brightness,
@@ -457,7 +457,17 @@ impl EffectEngine {
                         header_led_colors: frame.header_led_colors,
                         gpu_zone_colors: frame.gpu_zone_colors,
                         smooth_rgb_scaling: true,
+                        gpu_steady_brightness: None,
                     };
+                    // 2+ colours: GPU holds steady first swatch (contrast already in palette[0]).
+                    // Motherboard keeps the full animated/multi palette above.
+                    if snap.palette.len() >= 2 {
+                        req.lock_gpu_to_steady_color(
+                            snap.palette[0],
+                            snap.gpu_zone_count.max(1),
+                            snap.brightness,
+                        );
+                    }
                     if !run_flag.load(Ordering::Acquire) {
                         break;
                     }
@@ -6748,7 +6758,7 @@ impl AppState {
         };
         let gpu_status = match &self.gpu {
             Some(g) if g.zone_count > 0 && self.config.sync_gpu => format!(
-                "{sync_bit} · {} zone{} · Follows motherboard palette",
+                "{sync_bit} · {} zone{} · Colour 1 only when 2+ colours",
                 g.zone_count,
                 if g.zone_count == 1 { "" } else { "s" }
             ),
@@ -6758,7 +6768,7 @@ impl AppState {
                 if g.zone_count == 1 { "" } else { "s" }
             ),
             Some(_) if self.config.sync_gpu => {
-                format!("{sync_bit} · Follows motherboard palette")
+                format!("{sync_bit} · Colour 1 only when 2+ colours")
             }
             Some(_) => format!("{sync_bit} · Motherboard stays independent"),
             None => format!("{sync_bit} · No GPU via I2C · Re-scan after plugging one"),
@@ -10737,6 +10747,7 @@ mod tests {
                 header_led_colors: Vec::new(),
                 gpu_zone_colors: Vec::new(),
                 smooth_rgb_scaling: is_animation_frame,
+                gpu_steady_brightness: None,
             },
             use_mock: true,
             silent_status: is_animation_frame,

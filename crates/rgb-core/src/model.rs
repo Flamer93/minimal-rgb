@@ -186,6 +186,10 @@ pub struct ApplyRequest {
     /// When true, GPU drivers pre-scale RGB smoothly in software at full hardware headroom
     /// (used for custom-colored software animations and Music Sync).
     pub smooth_rgb_scaling: bool,
+    /// When `Some`, GPU sync holds a steady first palette swatch: use this brightness and
+    /// Static mode on the GPU while motherboard headers keep the animated/multi palette.
+    /// Set whenever the active mode has 2+ colours.
+    pub gpu_steady_brightness: Option<u8>,
 }
 
 impl ApplyRequest {
@@ -205,6 +209,25 @@ impl ApplyRequest {
         } else {
             self.effective_zone_rgb(zone_index)
         }
+    }
+
+    /// Brightness (`0..=100`) used for GPU I2C writes.
+    pub fn effective_gpu_brightness(&self) -> u8 {
+        self.gpu_steady_brightness
+            .unwrap_or(self.brightness)
+            .min(100)
+    }
+
+    /// Multi-colour palettes lock the GPU to a steady first swatch (no cycle/breath/blend).
+    pub fn gpu_holds_steady_first_color(&self) -> bool {
+        self.gpu_steady_brightness.is_some()
+    }
+
+    /// Fill `gpu_zone_colors` with `color` and arm the steady-brightness lock.
+    pub fn lock_gpu_to_steady_color(&mut self, color: Rgb, zone_count: usize, brightness: u8) {
+        let n = zone_count.max(1);
+        self.gpu_zone_colors = vec![color; n];
+        self.gpu_steady_brightness = Some(brightness.min(100));
     }
 
     /// Returns `true` when 5V ARGB headers should be driven in per-LED direct mode
@@ -363,6 +386,7 @@ mod tests {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
+            gpu_steady_brightness: None,
         };
 
         let (en1, col1, cnt1, ord1) = req.effective_header_rgb(&argb);

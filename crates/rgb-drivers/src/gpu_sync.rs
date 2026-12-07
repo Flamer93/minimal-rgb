@@ -592,6 +592,21 @@ fn write_with_retry<T: GpuI2cTransport>(
     false
 }
 
+fn effective_gpu_mode(req: &ApplyRequest) -> HardwareMode {
+    if !req.power_on || req.mode == HardwareMode::Off {
+        return req.mode;
+    }
+    // Multi-colour lock: steady Static first swatch — never breathe/cycle/MusicSync on GPU.
+    if req.gpu_holds_steady_first_color() {
+        return HardwareMode::Static;
+    }
+    if req.smooth_rgb_scaling {
+        HardwareMode::MusicSync
+    } else {
+        req.mode
+    }
+}
+
 fn apply_blackwell_pass<T: GpuI2cTransport>(
     transport: &mut T,
     gpu: &GpuDeviceInfo,
@@ -599,14 +614,10 @@ fn apply_blackwell_pass<T: GpuI2cTransport>(
     retry_delays_ms: &[u64],
 ) -> Vec<u8> {
     let mut failed_zones = Vec::new();
+    let brightness = req.effective_gpu_brightness();
+    let effective_mode = effective_gpu_mode(req);
     for zone in 0..gpu.zone_count {
         let zc = req.effective_gpu_zone_rgb(zone as usize);
-        let effective_mode =
-            if req.smooth_rgb_scaling && req.power_on && req.mode != HardwareMode::Off {
-                HardwareMode::MusicSync
-            } else {
-                req.mode
-            };
         let pkt = encode_blackwell_zone_packet(
             zone,
             effective_mode,
@@ -614,7 +625,7 @@ fn apply_blackwell_pass<T: GpuI2cTransport>(
             zc.r,
             zc.g,
             zc.b,
-            req.brightness,
+            brightness,
         );
         if !write_with_retry(
             transport,
@@ -682,12 +693,12 @@ fn apply_to_gpu_with_transport<T: GpuI2cTransport>(
         GpuRgbProtocol::GigabyteFusion2Legacy => {
             let zc = req.effective_gpu_zone_rgb(0);
             let (color_pkt, mode_pkt) = encode_legacy_gpu_mode_packet(
-                req.mode,
+                effective_gpu_mode(req),
                 req.power_on,
                 zc.r,
                 zc.g,
                 zc.b,
-                req.brightness,
+                req.effective_gpu_brightness(),
             );
             let first_ok = write_with_retry(
                 transport,
@@ -843,6 +854,7 @@ mod tests {
             header_led_colors: Vec::new(),
             gpu_zone_colors: Vec::new(),
             smooth_rgb_scaling: false,
+            gpu_steady_brightness: None,
         }
     }
 
@@ -1071,5 +1083,26 @@ mod tests {
         assert_eq!(mock.writes.len(), 6);
         assert_eq!(&mock.writes[0].3[5..8], &[255, 0, 0]);
         assert_eq!(&mock.writes[5].3[5..8], &[0, 255, 0]);
+    }
+
+    #[test]
+    fn multi_colour_steady_lock_forces_static_first_swatch_and_brightness() {
+        let mut mock = MockI2c::new();
+        let gpu = test_gpu();
+        // Animated board frame: breathing-like brightness + smooth scaling would otherwise
+        // push MusicSync mode. The steady lock must win.
+        let mut req = test_req(true, HardwareMode::Breathing, 12);
+        req.smooth_rgb_scaling = true;
+        req.color = Rgb::new(0, 0, 255); // cycling primary on the board
+        req.lock_gpu_to_steady_color(Rgb::new(255, 0, 0), 6, 80);
+        apply_to_gpu_with_transport(&mut mock, &gpu, &req).unwrap();
+        assert_eq!(mock.writes.len(), 6);
+        for w in &mock.writes {
+            let pkt = &w.3;
+            assert_eq!(pkt[2], 0x01, "mode must be Static (0x01)");
+            assert_eq!(&pkt[5..8], &[255, 0, 0], "every zone uses first swatch");
+            // brightness 80% -> hw step 8
+            assert_eq!(pkt[4], 8);
+        }
     }
 }
