@@ -15,7 +15,7 @@ use rgb_core::{
     LayoutItem, LayoutItemKind, RemoveOneFan, Rgb, SweepDirection, ThemePreference,
     CUSTOM_COLOR_SLOTS, DEFAULT_LAYOUT_SCALE, GPU_LAYOUT_ID, MAX_LAYOUT_FAN_COUNT, MAX_LEDS_PER_FAN,
     MAX_MODE_COLORS, MAX_MUSIC_GAIN, MIN_LAYOUT_FAN_COUNT, MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN,
-    PRESET_SWATCHES,
+    PRESET_SWATCHES, WHEEL_QUICK_WHITES,
 };
 use rgb_drivers::{
     apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, GpuDeviceInfo,
@@ -236,7 +236,6 @@ enum ActiveTab {
 enum DragTarget {
     None,
     ColorWheel,
-    ValueBar,
     LayoutItem,
     ResizeLayoutWidth,
     ResizeLayoutHeight,
@@ -646,7 +645,8 @@ struct AppState {
     pill_anim_fade_out: Option<(RECT, Rgb, String)>,
     pill_anim_add: Option<(RECT, bool)>,
     wheel_rect: RECT,
-    value_rect: RECT,
+    /// Warm / Neutral / Cool white chips under the colour wheel (replaces the old value strip).
+    quick_white_rects: [RECT; 3],
     preview_swatch_rect: RECT,
     preset_rects: [RECT; 8],
     custom_rects: [RECT; CUSTOM_COLOR_SLOTS],
@@ -997,7 +997,7 @@ impl AppState {
             pill_anim_fade_out: None,
             pill_anim_add: None,
             wheel_rect: zero_rect(),
-            value_rect: zero_rect(),
+            quick_white_rects: [zero_rect(); 3],
             preview_swatch_rect: zero_rect(),
             preset_rects: [zero_rect(); 8],
             custom_rects: [zero_rect(); CUSTOM_COLOR_SLOTS],
@@ -2659,11 +2659,11 @@ impl AppState {
         y += pill_h + self.s(10);
 
         let is_music_mode = self.config.mode == HardwareMode::MusicSync;
-        // Circular hue/saturation wheel, sized to the square that fits the left column, with a
-        // value (brightness of the colour) strip underneath.
-        let value_h = self.s(24);
-        let value_gap = self.s(12);
-        let avail_h = (content_bottom - value_h - value_gap - y).max(self.s(120));
+        // Circular hue/saturation wheel, sized to the square that fits the left column, with
+        // Warm / Neutral / Cool white chips underneath (whites are hard to hit on the circle).
+        let quick_h = self.s(28);
+        let quick_gap = self.s(12);
+        let avail_h = (content_bottom - quick_h - quick_gap - y).max(self.s(120));
         let side = avail_h.min(left_w).max(self.s(120));
         let wheel_x = left_x + (left_w - side) / 2;
         self.wheel_rect = RECT {
@@ -2672,14 +2672,19 @@ impl AppState {
             right: wheel_x + side,
             bottom: y + side,
         };
-        y += side + value_gap;
+        y += side + quick_gap;
 
-        self.value_rect = RECT {
-            left: left_x,
-            top: y,
-            right: left_r,
-            bottom: y + value_h,
-        };
+        let chip_gap = self.s(8);
+        let chip_w = ((left_w - chip_gap * 2) / 3).max(self.s(56));
+        for i in 0..3 {
+            let left = left_x + i as i32 * (chip_w + chip_gap);
+            self.quick_white_rects[i] = RECT {
+                left,
+                top: y,
+                right: left + chip_w,
+                bottom: y + quick_h,
+            };
+        }
 
         // Controls card. Its content is inset like a Settings card.
         let panel_inset = self.s(space::LG);
@@ -3559,21 +3564,10 @@ impl AppState {
 
     fn update_from_wheel_point(&mut self, hwnd: HWND, x: i32, y: i32) {
         let (h, s) = color_picker::hsv_from_wheel_point(&self.wheel_rect, x, y);
+        // Wheel is always full-value now that the value strip is gone; dimming is Brightness.
         self.hsv.h = h;
         self.hsv.s = s;
-        let rgb = self.hsv.to_rgb();
-        self.set_editing_color(rgb);
-        self.config.power_on = true;
-        self.sync_color_inputs(null_mut());
-        self.sync_power_button();
-        unsafe {
-            InvalidateRect(hwnd, null(), 0);
-        }
-        self.schedule_live_preview(hwnd);
-    }
-
-    fn update_from_value_point(&mut self, hwnd: HWND, x: i32) {
-        self.hsv.v = color_picker::value_from_strip_point(&self.value_rect, x);
+        self.hsv.v = 1.0;
         let rgb = self.hsv.to_rgb();
         self.set_editing_color(rgb);
         self.config.power_on = true;
@@ -4106,12 +4100,10 @@ impl AppState {
         }
 
         let wheel_side = (self.wheel_rect.right - self.wheel_rect.left).max(1);
-        let value_w = (self.value_rect.right - self.value_rect.left).max(1);
-        let value_h = (self.value_rect.bottom - self.value_rect.top).max(1);
 
-        // Value strip is painted as an AA pill below; only the wheel needs a cached DIB.
+        // Wheel is always drawn at full HSV value; Brightness handles dimming.
         self.bitmaps.ensure_size(hdc, wheel_side);
-        self.bitmaps.render_wheel_if_needed(self.hsv.v);
+        self.bitmaps.render_wheel_if_needed(1.0);
 
         // Circular hue/saturation wheel + picker dot on the selected colour.
         self.bitmaps
@@ -4120,40 +4112,15 @@ impl AppState {
             color_picker::wheel_point_from_hsv(&self.wheel_rect, self.hsv.h, self.hsv.s);
         draw_clipped_picker_dot(hdc, dot_x, dot_y, self.s(7), active_col);
 
-        // Value strip: pill track (same full-round ends as Brightness/Contrast), black → colour
-        // gradient clipped to the rounded shape, circular white handle that stays inside the ends.
-        let band_n = (value_w as usize).clamp(2, 256);
-        let mut value_bands = Vec::with_capacity(band_n);
-        let denom = (band_n - 1) as f32;
-        for i in 0..band_n {
-            let v = i as f32 / denom;
-            value_bands.push(rgb_to_colorref(Hsv::new(self.hsv.h, self.hsv.s, v).to_rgb()));
+        // Warm / Neutral / Cool chips — whites the circle cannot land on cleanly.
+        for (i, &(label, c)) in WHEEL_QUICK_WHITES.iter().enumerate() {
+            let rect = self.quick_white_rects[i];
+            if rect.right <= rect.left {
+                continue;
+            }
+            let selected = active_col == c && self.config.power_on;
+            self.paint_quick_white_chip(hdc, &rect, label, c, selected);
         }
-        aa::round_rect(
-            hdc,
-            &self.value_rect,
-            value_h, // corner diameter == height → full pill, matching trackbar tracks
-            aa::Fill::Bands(&value_bands),
-            Some((self.theme.border, 1)),
-            0,
-        );
-        let thumb_d = (value_h - self.s(2)).max(self.s(14));
-        let thumb_r = thumb_d / 2;
-        let thumb_cy = (self.value_rect.top + self.value_rect.bottom) / 2;
-        // Keep the disc fully inside the pill at 0%/100%; hit-testing still uses the full rect.
-        let vx = color_picker::strip_x_from_value(&self.value_rect, self.hsv.v).clamp(
-            self.value_rect.left + thumb_r,
-            self.value_rect.right - thumb_r,
-        );
-        aa::ellipse(
-            hdc,
-            vx - thumb_r,
-            thumb_cy - thumb_r,
-            vx + thumb_r,
-            thumb_cy + thumb_r,
-            Some(0x00FFFFFF),
-            Some((0x00101014, self.s(1).max(1))),
-        );
 
         // Frosted card behind the Lighting controls, same shell as a Settings card.
         draw_frosted_box(
@@ -4497,6 +4464,49 @@ impl AppState {
             0
         };
         draw_swatch(hdc, rect, corner, fill, ring, ring_px, gap_px);
+    }
+
+    /// Labelled white chip under the colour wheel (Warm / Neutral / Cool).
+    unsafe fn paint_quick_white_chip(
+        &self,
+        hdc: HDC,
+        rect: &RECT,
+        label: &str,
+        color: Rgb,
+        selected: bool,
+    ) {
+        let fill = rgb_to_colorref(color);
+        let h = (rect.bottom - rect.top).max(1);
+        let corner = h; // full pill, matching the old value-strip / trackbar language
+        let ring = if selected {
+            if self.theme.dark {
+                0x00FFFFFF
+            } else {
+                self.theme.text
+            }
+        } else {
+            self.theme.border
+        };
+        let ring_px = if selected {
+            (2 * self.dpi as i32 / 96).max(2)
+        } else {
+            1
+        };
+        let gap_px = if selected && ring_blends_into_fill(ring, fill) {
+            ring_px
+        } else {
+            0
+        };
+        draw_swatch(hdc, rect, corner, fill, ring, ring_px, gap_px);
+        // Whites are light fills — dark ink so Russo stays readable on every chip.
+        draw_text(
+            hdc,
+            self.font_regular,
+            0x0018181C,
+            label,
+            rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
     }
 
     /// One row per lighting target the app drives: each motherboard header, then the GPU.
@@ -7374,11 +7384,11 @@ unsafe extern "system" fn wnd_proc(
                     st.update_from_wheel_point(hwnd, x, y);
                     return 0;
                 }
-                if pt_in_rect(x, y, &st.value_rect) {
-                    st.drag = DragTarget::ValueBar;
-                    SetCapture(hwnd);
-                    st.update_from_value_point(hwnd, x);
-                    return 0;
+                for (i, r) in st.quick_white_rects.iter().enumerate() {
+                    if r.right > r.left && pt_in_rect(x, y, r) {
+                        st.set_color_and_apply_now(hwnd, WHEEL_QUICK_WHITES[i].1, null_mut());
+                        return 0;
+                    }
                 }
                 if pt_in_rect(x, y, &st.mode_pill_rect) {
                     st.active_tab = ActiveTab::Settings;
@@ -7674,7 +7684,6 @@ unsafe extern "system" fn wnd_proc(
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 match st.drag {
                     DragTarget::ColorWheel => st.update_from_wheel_point(hwnd, x, y),
-                    DragTarget::ValueBar => st.update_from_value_point(hwnd, x),
                     DragTarget::LayoutItem => {
                         let (ox, oy) = st.drag_layout_offset;
                         let (nx, ny) = st.canvas_point_to_norm(x - ox, y - oy);

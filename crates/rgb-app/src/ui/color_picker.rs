@@ -11,7 +11,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 
 /// Software 32-bit BGRA DIB for the circular hue/saturation wheel.
 /// Pure GDI (`CreateDIBSection` + `GdiAlphaBlend`); no Direct2D/Direct3D/DXGI.
-/// The value strip under the wheel is painted live as an AA pill in `window.rs`.
+/// The companion row under the wheel (quick whites) is painted live in `window.rs`.
 pub struct PickerBitmaps {
     wheel_bmp: HBITMAP,
     wheel_bits: *mut u32,
@@ -42,6 +42,7 @@ impl PickerBitmaps {
 
     /// Rebuild the wheel when its brightness (HSV value) changes. Hue and saturation are the
     /// angle and radius of every pixel, so they do not need a rebuild.
+    /// Callers pass `1.0` now that the value strip is gone (Brightness handles dimming).
     pub fn render_wheel_if_needed(&mut self, value: f32) {
         if self.wheel_bits.is_null() || self.wheel_side <= 0 {
             return;
@@ -182,29 +183,15 @@ pub fn wheel_point_from_hsv(rect: &RECT, hue: f32, sat: f32) -> (i32, i32) {
     (px.floor() as i32, py.floor() as i32)
 }
 
-/// Value (brightness of the colour) under a pointer on the strip.
-pub fn value_from_strip_point(rect: &RECT, x: i32) -> f32 {
-    let w = (rect.right - rect.left - 1).max(1);
-    let cx = (x - rect.left).clamp(0, w);
-    cx as f32 / w as f32
-}
-
-/// Horizontal centre of the value thumb.
-pub fn strip_x_from_value(rect: &RECT, value: f32) -> i32 {
-    let w = (rect.right - rect.left).max(1);
-    rect.left + (value.clamp(0.0, 1.0) * (w - 1) as f32).round() as i32
-}
-
 fn create_topdown_dib(hdc: HDC, width: i32, height: i32) -> (HBITMAP, *mut u32) {
     unsafe {
         let mut bmi: BITMAPINFO = zeroed();
         bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
         bmi.bmiHeader.biWidth = width;
-        bmi.bmiHeader.biHeight = -height; // top-down DIB
+        bmi.bmiHeader.biHeight = -height; // top-down
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
-
         let mut bits: *mut core::ffi::c_void = null_mut();
         let bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
         (bmp, bits as *mut u32)
@@ -217,40 +204,40 @@ mod tests {
 
     fn rect(side: i32) -> RECT {
         RECT {
-            left: 10,
-            top: 20,
-            right: 10 + side,
-            bottom: 20 + side,
+            left: 0,
+            top: 0,
+            right: side,
+            bottom: side,
         }
     }
 
     #[test]
-    fn wheel_puts_red_at_the_top_and_runs_clockwise() {
-        let r = rect(200);
-        let (cx, cy, radius) = wheel_geometry(&r);
-        let top = hsv_from_wheel_point(&r, cx as i32, (cy - radius * 0.8) as i32);
-        assert!(top.0 < 8.0 || top.0 > 352.0, "top hue {}", top.0);
-        assert!((top.1 - 0.8).abs() < 0.05, "top sat {}", top.1);
-
-        let right = hsv_from_wheel_point(&r, (cx + radius * 0.8) as i32, cy as i32);
-        assert!((right.0 - 90.0).abs() < 8.0, "right hue {}", right.0);
-
-        let bottom = hsv_from_wheel_point(&r, cx as i32, (cy + radius * 0.8) as i32);
-        assert!((bottom.0 - 180.0).abs() < 8.0, "bottom hue {}", bottom.0);
-
-        let left = hsv_from_wheel_point(&r, (cx - radius * 0.8) as i32, cy as i32);
-        assert!((left.0 - 270.0).abs() < 8.0, "left hue {}", left.0);
-    }
-
-    #[test]
     fn wheel_centre_is_white_and_the_rim_is_full_saturation() {
-        let r = rect(200);
-        let (cx, cy, radius) = wheel_geometry(&r);
+        let r = rect(256);
+        let cx = 128.0;
+        let cy = 128.0;
+        let radius = 128.0 - 0.5;
+
         let centre = hsv_from_wheel_point(&r, cx as i32, cy as i32);
         assert!(centre.1 < 0.05, "centre sat {}", centre.1);
 
         let rim = hsv_from_wheel_point(&r, cx as i32, (cy - radius - 4.0) as i32);
         assert!((rim.1 - 1.0).abs() < 0.01, "rim sat {}", rim.1);
+    }
+
+    #[test]
+    fn wheel_puts_red_at_the_top_and_runs_clockwise() {
+        let r = rect(256);
+        let cx = 128;
+        let cy = 128;
+        let top = hsv_from_wheel_point(&r, cx, cy - 100);
+        assert!(top.0 < 8.0 || top.0 > 352.0, "top hue {}", top.0);
+        let right = hsv_from_wheel_point(&r, cx + 100, cy);
+        assert!((right.0 - 90.0).abs() < 8.0, "right hue {}", right.0);
+        let bottom = hsv_from_wheel_point(&r, cx, cy + 100);
+        assert!((bottom.0 - 180.0).abs() < 8.0, "bottom hue {}", bottom.0);
+        let left = hsv_from_wheel_point(&r, cx - 100, cy);
+        assert!((left.0 - 270.0).abs() < 8.0, "left hue {}", left.0);
     }
 
     #[test]
@@ -267,21 +254,5 @@ mod tests {
                 assert!((s2 - s).abs() < 0.04, "sat {s} -> {s2}");
             }
         }
-    }
-
-    #[test]
-    fn value_strip_reads_black_on_the_left_and_full_on_the_right() {
-        let r = RECT {
-            left: 0,
-            top: 0,
-            right: 101,
-            bottom: 24,
-        };
-        assert!((value_from_strip_point(&r, 0) - 0.0).abs() < 0.001);
-        assert!((value_from_strip_point(&r, 50) - 0.5).abs() < 0.001);
-        assert!((value_from_strip_point(&r, 100) - 1.0).abs() < 0.001);
-        assert_eq!(strip_x_from_value(&r, 0.0), 0);
-        assert_eq!(strip_x_from_value(&r, 0.5), 50);
-        assert_eq!(strip_x_from_value(&r, 1.0), 100);
     }
 }

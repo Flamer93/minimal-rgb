@@ -302,6 +302,14 @@ pub const PRESET_SWATCHES: [(&str, Rgb); 8] = [
     ("Green", Rgb::new(24, 216, 88)),
 ];
 
+/// Whites parked under the Lighting colour wheel — the circle cannot hit these cleanly.
+/// Warm / Neutral match the Presets row; Cool is the missing daylight white.
+pub const WHEEL_QUICK_WHITES: [(&str, Rgb); 3] = [
+    ("Warm", Rgb::new(255, 214, 153)),
+    ("Neutral", Rgb::new(255, 248, 240)),
+    ("Cool", Rgb::new(200, 220, 255)),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
