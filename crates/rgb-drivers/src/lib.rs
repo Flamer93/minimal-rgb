@@ -9,4 +9,6 @@ pub mod registry;
 
 pub use gpu_sync::{apply_to_gpu, detect_gpu_rgb, GpuDeviceInfo, GpuRgbProtocol};
 pub use mock::MockController;
-pub use registry::{apply_to_detected, detect_controllers, detect_controllers_from_devices};
+pub use registry::{
+    apply_to_detected, detect_controllers, detect_controllers_from_devices, open_controller,
+};

@@ -8,12 +8,13 @@ pub mod traits;
 pub use color::{ChannelOrder, Hsv, Rgb, PRESET_SWATCH_COUNT, PRESET_SWATCHES};
 pub use config::{
     AppConfig, ModePalette, ThemePreference, CUSTOM_COLOR_SLOTS, DEFAULT_ACCENT_COLOR,
-    DEFAULT_LEDS_PER_FAN, DEFAULT_MUSIC_GAIN, MAX_LEDS_PER_FAN, MAX_MODE_COLORS, MAX_MUSIC_GAIN,
-    MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN,
+    DEFAULT_LEDS_PER_FAN, DEFAULT_MODE_SPEED, DEFAULT_MUSIC_GAIN, MAX_LEDS_PER_FAN, MAX_MODE_COLORS,
+    MAX_MODE_SPEED, MAX_MUSIC_GAIN, MIN_LEDS_PER_FAN, MIN_MODE_SPEED, MIN_MUSIC_GAIN,
 };
 pub use effects::{
     build_rotating_fan_ring, evaluate_effect_frame, evaluate_music_palette_frame,
     evaluate_spatial_effect_frame, mode_uses_software_engine, mode_uses_spatial_layout,
+    scale_effect_elapsed,
     EffectFrame,
 };
 pub use layout::{

@@ -66,7 +66,6 @@ pub fn controller_info_for_device(dev: &HidDeviceInfo) -> ControllerInfo {
             HardwareMode::Sweep,
             HardwareMode::MusicSync,
             HardwareMode::Cycle,
-            HardwareMode::Rainbow,
             HardwareMode::Comet,
         ],
         supports_flash_save: true,
@@ -83,7 +82,7 @@ pub fn encode_effect_mode_packet(channel: u8, mode: HardwareMode, enabled: bool)
     } else {
         match mode {
             HardwareMode::Off => 0x00,
-            HardwareMode::Static | HardwareMode::MusicSync | HardwareMode::Cycle | HardwareMode::Rainbow | HardwareMode::Comet => 0x01,
+            HardwareMode::Static | HardwareMode::MusicSync | HardwareMode::Cycle | HardwareMode::Comet => 0x01,
             HardwareMode::Breathing => 0x02,
             HardwareMode::Wave | HardwareMode::Sweep => 0x05,
         }
@@ -206,7 +205,7 @@ impl<T: HidTransport> Controller for AsusAuraController<T> {
                 for pkt in encode_direct_argb_strip_packets(idx as u8, &strip, order) {
                     self.transport.write_output(&pkt)?;
                 }
-            } else if matches!(request.mode, HardwareMode::Static | HardwareMode::MusicSync | HardwareMode::Cycle | HardwareMode::Rainbow | HardwareMode::Comet) || !enabled {
+            } else if matches!(request.mode, HardwareMode::Static | HardwareMode::MusicSync | HardwareMode::Cycle | HardwareMode::Comet) || !enabled {
                 let (r, g, b) = scaled.reorder(order);
                 for pkt in encode_direct_argb_packets(idx as u8, led_count, r, g, b) {
                     self.transport.write_output(&pkt)?;

@@ -9,17 +9,19 @@ use core::mem::{size_of, zeroed};
 use core::ptr::{null, null_mut};
 use rgb_core::{
     evaluate_music_palette_frame, evaluate_spatial_effect_frame, mode_uses_software_engine,
+    scale_effect_elapsed,
     quantize_scale, sample_fan_center_t, sample_item_center_t, sample_item_led_t,
     sample_spatial_wave_color, AppConfig, ChannelOrder, Controller, ControllerInfo,
     DetectedController, HardwareMode, HeaderConfig, HeaderInfo, HeaderKind, Hsv, LayoutConfig,
     LayoutItem, LayoutItemKind, RemoveOneFan, Rgb, SweepDirection, ThemePreference,
     CUSTOM_COLOR_SLOTS, DEFAULT_LAYOUT_SCALE, GPU_LAYOUT_ID, MAX_LAYOUT_FAN_COUNT, MAX_LEDS_PER_FAN,
-    MAX_MODE_COLORS, MAX_MUSIC_GAIN, MIN_LAYOUT_FAN_COUNT, MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN,
+    MAX_MODE_COLORS, MAX_MODE_SPEED, MAX_MUSIC_GAIN, MIN_LAYOUT_FAN_COUNT, MIN_LEDS_PER_FAN,
+    MIN_MODE_SPEED, MIN_MUSIC_GAIN,
     PRESET_SWATCH_COUNT, PRESET_SWATCHES,
 };
 use rgb_drivers::{
-    apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, GpuDeviceInfo,
-    MockController,
+    apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, open_controller,
+    GpuDeviceInfo, MockController,
 };
 use rgb_platform::{
     detect_conflicts, install_windows_app, installed_exe_path, is_startup_enabled,
@@ -177,6 +179,7 @@ const ID_CONTRAST_SLIDER: i32 = 107;
 const ID_POWER_BTN: i32 = 108;
 const ID_APPLY_SAVE_BTN: i32 = 109;
 const ID_LIGHT_MUSIC_GAIN_SLIDER: i32 = 110;
+const ID_LIGHT_SPEED_SLIDER: i32 = 111;
 
 // Control IDs — Position tab (2D layout canvas + header controls)
 const ID_HDR_RESET_BTN: i32 = 201;
@@ -213,6 +216,7 @@ const ID_SET_MODE_ADD_BTN: i32 = 609;
 const ID_SET_MODE_RESET_BTN: i32 = 610;
 const ID_SET_FAN_LEDS_EDIT: i32 = 611;
 const ID_SET_MUSIC_GAIN_SLIDER: i32 = 612;
+const ID_SET_SPEED_SLIDER: i32 = 613;
 
 // Tray popup menu command IDs
 const ID_TRAY_OPEN: usize = 9001;
@@ -283,6 +287,7 @@ struct EffectSnapshot {
     brightness: u8,
     leds_per_fan: u16,
     music_gain: u16,
+    speed: u16,
     headers: Vec<HeaderConfig>,
     controller_headers: Vec<HeaderInfo>,
     layout: LayoutConfig,
@@ -338,6 +343,7 @@ impl EffectEngine {
             let started = Instant::now();
             let mut last_tick = Instant::now();
             let mut rot_phase: f32 = 0.0;
+            let mut last_gpu_steady: Option<(Rgb, u8)> = None;
 
             while run_flag.load(Ordering::Relaxed) {
                 let snap = match snap_ref.lock() {
@@ -409,7 +415,7 @@ impl EffectEngine {
                     evaluate_spatial_effect_frame(
                         snap.mode,
                         &snap.palette,
-                        started.elapsed().as_secs_f32(),
+                        scale_effect_elapsed(started.elapsed().as_secs_f32(), snap.speed),
                         snap.brightness,
                         snap.leds_per_fan as usize,
                         &snap.layout,
@@ -440,8 +446,21 @@ impl EffectEngine {
                         frame.header_led_colors.clone(),
                         frame.gpu_zone_colors.clone(),
                     ));
-                    // Throttle GPU I2C to every 2nd animated frame (~10 Hz) while board runs ~20 Hz.
-                    let send_gpu_this_frame = snap.sync_gpu && (frame_idx % 2 == 0);
+                    // GPU with 2+ colours is locked to colour 1 — write it once, not every frame.
+                    // Single-colour GPU still follows the board at half the ARGB rate.
+                    let gpu_steady_key = if snap.palette.len() >= 2 {
+                        snap.palette.first().copied().map(|c| (c, snap.brightness))
+                    } else {
+                        None
+                    };
+                    let send_gpu_this_frame = snap.sync_gpu
+                        && match gpu_steady_key {
+                            Some(key) => last_gpu_steady != Some(key),
+                            None => frame_idx % 2 == 0,
+                        };
+                    if let Some(key) = gpu_steady_key {
+                        last_gpu_steady = Some(key);
+                    }
                     frame_idx = frame_idx.wrapping_add(1);
 
                     let mut req = rgb_core::ApplyRequest {
@@ -692,6 +711,7 @@ struct AppState {
     bright_slider: HWND,
     contrast_slider: HWND,
     light_music_gain_slider: HWND,
+    light_speed_slider: HWND,
     power_btn: HWND,
     apply_save_btn: HWND,
 
@@ -734,6 +754,7 @@ struct AppState {
     set_mode_add_btn: HWND,
     set_mode_reset_btn: HWND,
     set_music_gain_slider: HWND,
+    set_speed_slider: HWND,
     theme_combo: HWND,
     set_bg_chk: HWND,
     set_startup_chk: HWND,
@@ -802,6 +823,7 @@ impl AppState {
         thread::spawn(move || {
             let mut cached_gpu = initial_gpu;
             let mut last_gpu_redetect: Option<Instant> = None;
+            let mut cached_board: Option<(String, Box<dyn Controller>)> = None;
 
             while let Ok(first) = rx.recv() {
                 let latest_gen = worker_gen.load(Ordering::Acquire);
@@ -832,9 +854,30 @@ impl AppState {
 
                 if !job.use_mock {
                     if let Some(ref target) = job.controller {
-                        match apply_to_detected(target, &job.request) {
-                            Ok(()) => synced_parts.push("Motherboard"),
-                            Err(e) => errors.push(format!("Board: {e}")),
+                        let path = target.info.device_path.clone();
+                        let reuse = cached_board
+                            .as_ref()
+                            .is_some_and(|(p, _)| p == &path);
+                        if !reuse {
+                            cached_board = match open_controller(target) {
+                                Ok(ctrl) => Some((path, ctrl)),
+                                Err(e) => {
+                                    errors.push(format!("Board: {e}"));
+                                    None
+                                }
+                            };
+                        }
+                        if let Some((_, ctrl)) = cached_board.as_mut() {
+                            match ctrl.apply(&job.request) {
+                                Ok(()) => synced_parts.push("Motherboard"),
+                                Err(e) => {
+                                    cached_board = None;
+                                    match apply_to_detected(target, &job.request) {
+                                        Ok(()) => synced_parts.push("Motherboard"),
+                                        Err(_) => errors.push(format!("Board: {e}")),
+                                    }
+                                }
+                            }
                         }
                     }
                     if job.sync_gpu {
@@ -1033,6 +1076,7 @@ impl AppState {
             bright_slider: null_mut(),
             contrast_slider: null_mut(),
             light_music_gain_slider: null_mut(),
+            light_speed_slider: null_mut(),
             power_btn: null_mut(),
             apply_save_btn: null_mut(),
             selected_layout_id,
@@ -1068,6 +1112,7 @@ impl AppState {
             set_mode_add_btn: null_mut(),
             set_mode_reset_btn: null_mut(),
             set_music_gain_slider: null_mut(),
+            set_speed_slider: null_mut(),
             theme_combo: null_mut(),
             set_bg_chk: null_mut(),
             set_startup_chk: null_mut(),
@@ -1593,6 +1638,25 @@ impl AppState {
         }
     }
 
+    fn sync_speed_sliders(&self) {
+        let speed = self.config.speed_for_mode(self.config.mode) as LPARAM;
+        let enabled = if self.config.speed_control_enabled() {
+            1
+        } else {
+            0
+        };
+        unsafe {
+            for h in [self.light_speed_slider, self.set_speed_slider] {
+                if h.is_null() {
+                    continue;
+                }
+                SendMessageW(h, TBM_SETPOS, 1, speed);
+                EnableWindow(h, enabled);
+                InvalidateRect(h, null(), 0);
+            }
+        }
+    }
+
     fn sync_contrast_slider(&self) {
         if self.contrast_slider.is_null() {
             return;
@@ -1642,6 +1706,7 @@ impl AppState {
         }
         self.config.power_on = true;
         self.sync_power_button();
+        self.sync_speed_sliders();
         self.save_config_silent();
         let add_before = if self.mode_add_rect.right > self.mode_add_rect.left {
             Some(self.mode_add_rect)
@@ -1700,6 +1765,7 @@ impl AppState {
         self.hsv = self.editing_color().to_hsv();
         self.sync_color_inputs(null_mut());
         self.sync_contrast_slider();
+        self.sync_speed_sliders();
         self.layout_controls(hwnd);
         let add_after = if self.mode_add_rect.right > self.mode_add_rect.left {
             Some(self.mode_add_rect)
@@ -2177,6 +2243,7 @@ impl AppState {
             brightness: self.config.brightness,
             leds_per_fan: self.config.leds_per_fan,
             music_gain: self.config.music_gain,
+            speed: self.config.speed_for_mode(self.config.mode),
             headers: self.config.headers.clone(),
             controller_headers: self.controller_info.headers.clone(),
             layout: self.config.layout.clone(),
@@ -2435,6 +2502,25 @@ impl AppState {
                 };
                 ShowWindow(self.light_music_gain_slider, show_gain);
             }
+            if !self.light_speed_slider.is_null() {
+                let show_speed = if !splash
+                    && self.active_tab == ActiveTab::Lighting
+                    && self.config.mode != HardwareMode::MusicSync
+                {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                };
+                ShowWindow(self.light_speed_slider, show_speed);
+                EnableWindow(
+                    self.light_speed_slider,
+                    if self.config.speed_control_enabled() {
+                        1
+                    } else {
+                        0
+                    },
+                );
+            }
 
             for h in [
                 self.pos_sweep_combo,
@@ -2537,6 +2623,25 @@ impl AppState {
                     SW_HIDE
                 };
                 ShowWindow(self.set_music_gain_slider, show_amp);
+            }
+            if !self.set_speed_slider.is_null() {
+                let show_speed = if !splash
+                    && self.active_tab == ActiveTab::Settings
+                    && self.config.mode != HardwareMode::MusicSync
+                {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                };
+                ShowWindow(self.set_speed_slider, show_speed);
+                EnableWindow(
+                    self.set_speed_slider,
+                    if self.config.speed_control_enabled() {
+                        1
+                    } else {
+                        0
+                    },
+                );
             }
         }
     }
@@ -2660,7 +2765,8 @@ impl AppState {
 
         let is_music_mode = self.config.mode == HardwareMode::MusicSync;
         // Circular hue/saturation wheel with Lighting mode pills underneath (same modes as
-        // the Settings dropdown). Eight modes → two even rows of four so labels stay readable.
+        // the Settings dropdown). More than five modes → two rows; chip width matches the
+        // fuller row so a 4+3 leftover row stays even and centred.
         let mode_n = self
             .controller_info
             .supported_modes
@@ -2688,6 +2794,7 @@ impl AppState {
             *r = zero_rect();
         }
         let per_row = (mode_n + mode_rows - 1) / mode_rows;
+        let chip_w = ((side - chip_gap * (per_row as i32 - 1).max(0)) / per_row as i32).max(self.s(48));
         for i in 0..mode_n {
             let row = i / per_row;
             let col = i % per_row;
@@ -2696,10 +2803,9 @@ impl AppState {
             } else {
                 per_row
             };
-            let chip_w = ((side - chip_gap * (cols_this_row as i32 - 1).max(0))
-                / cols_this_row as i32)
-                .max(self.s(48));
-            let left = wheel_x + col as i32 * (chip_w + chip_gap);
+            let row_w = cols_this_row as i32 * chip_w + chip_gap * (cols_this_row as i32 - 1).max(0);
+            let row_x = wheel_x + (side - row_w) / 2;
+            let left = row_x + col as i32 * (chip_w + chip_gap);
             let top = y + row as i32 * (mode_row_h + chip_gap);
             self.mode_row_rects[i] = RECT {
                 left,
@@ -2842,17 +2948,22 @@ impl AppState {
         }
         y += self.s(36);
 
-        // Live Music Sync Amplifier slider (shown directly on Lighting tab when Music Sync is active)
-        if is_music_mode {
-            self.music_gain_row_rect = RECT {
-                left: pad,
-                top: y,
-                right: pad + inner_w,
-                bottom: y + self.s(28),
+        // Amp (Music Sync) or Speed (every other mode) — same row, same slider geometry.
+        self.music_gain_row_rect = RECT {
+            left: pad,
+            top: y,
+            right: pad + inner_w,
+            bottom: y + self.s(28),
+        };
+        unsafe {
+            let slider = if is_music_mode {
+                self.light_music_gain_slider
+            } else {
+                self.light_speed_slider
             };
-            unsafe {
+            if !slider.is_null() {
                 MoveWindow(
-                    self.light_music_gain_slider,
+                    slider,
                     pad + lbl_w,
                     y,
                     inner_w - lbl_w - pct_w,
@@ -2860,10 +2971,8 @@ impl AppState {
                     1,
                 );
             }
-            y += self.s(36);
-        } else {
-            self.music_gain_row_rect = zero_rect();
         }
+        y += self.s(36);
 
         // Active Mode readout pill (click to open Settings) + Lights On/Off button
         let power_w = self.s(136);
@@ -3183,6 +3292,7 @@ impl AppState {
 
         // ==================== TAB 3: SETTINGS ====================
         let show_settings_amp = self.config.mode == HardwareMode::MusicSync;
+        let show_settings_rate = true; // Amp or Speed always occupies this row.
 
         // Equal-width columns + even gutters. Right column stays three equal cards.
         // Left: Lighting Mode is content-sized (no empty middle hole); leftover height
@@ -3274,7 +3384,7 @@ impl AppState {
         let amp_val_w = self.s(50);
         let row_step = field_h + self.s(8);
         let amp_y = fan_y + row_step;
-        let lighting_body_bot = if show_settings_amp {
+        let lighting_body_bot = if show_settings_rate {
             self.set_music_gain_row_rect = RECT {
                 left: card_l,
                 top: amp_y,
@@ -3283,14 +3393,21 @@ impl AppState {
             };
             unsafe {
                 let track_inset = self.s(TRACK_INSET);
-                MoveWindow(
-                    self.set_music_gain_slider,
-                    ctl_x - track_inset,
-                    amp_y,
-                    (card_r - ctl_x - amp_val_w + track_inset).max(self.s(180)),
-                    field_h,
-                    1,
-                );
+                let slider = if show_settings_amp {
+                    self.set_music_gain_slider
+                } else {
+                    self.set_speed_slider
+                };
+                if !slider.is_null() {
+                    MoveWindow(
+                        slider,
+                        ctl_x - track_inset,
+                        amp_y,
+                        (card_r - ctl_x - amp_val_w + track_inset).max(self.s(180)),
+                        field_h,
+                        1,
+                    );
+                }
             }
             amp_y + field_h
         } else {
@@ -4137,6 +4254,7 @@ impl AppState {
         draw_clipped_picker_dot(hdc, dot_x, dot_y, self.s(7), active_col);
 
         // Lighting mode pills — same list/order as the Settings Lighting Mode dropdown.
+        // 7 modes sit in two rows (4+3), same chip width, second row centred.
         for (i, mode) in self.controller_info.supported_modes.iter().enumerate() {
             if i >= self.mode_row_rects.len() {
                 break;
@@ -4332,8 +4450,9 @@ impl AppState {
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
 
-        // Live Music Sync Amplifier row (when Music Sync mode is selected)
-        if self.config.mode == HardwareMode::MusicSync && self.music_gain_row_rect.bottom > self.music_gain_row_rect.top {
+        // Live Amp (Music Sync) or Speed (every other mode) in the same row.
+        if self.music_gain_row_rect.bottom > self.music_gain_row_rect.top {
+            let is_music = self.config.mode == HardwareMode::MusicSync;
             let amp_lbl = RECT {
                 left: self.music_gain_row_rect.left,
                 top: self.music_gain_row_rect.top,
@@ -4343,8 +4462,12 @@ impl AppState {
             draw_text(
                 hdc,
                 self.font_regular,
-                self.theme.text,
-                "Music Amp",
+                if is_music || self.config.speed_control_enabled() {
+                    self.theme.text
+                } else {
+                    self.theme.muted
+                },
+                if is_music { "Music Amp" } else { "Speed" },
                 &amp_lbl,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
@@ -4354,11 +4477,22 @@ impl AppState {
                 right: self.music_gain_row_rect.right,
                 bottom: self.music_gain_row_rect.bottom,
             };
+            let val = if is_music {
+                format!("{:.1}x", self.config.music_gain as f32 / 100.0)
+            } else if self.config.speed_control_enabled() {
+                format!("{}%", self.config.speed_for_mode(self.config.mode))
+            } else {
+                "—".into()
+            };
             draw_text(
                 hdc,
                 self.font_bold,
-                self.theme.text,
-                &format!("{:.1}x", self.config.music_gain as f32 / 100.0),
+                if is_music || self.config.speed_control_enabled() {
+                    self.theme.text
+                } else {
+                    self.theme.muted
+                },
+                &val,
                 &amp_val_rc,
                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
             );
@@ -4554,6 +4688,7 @@ impl AppState {
         }
         self.sync_color_inputs(null_mut());
         self.sync_power_button();
+        self.sync_speed_sliders();
         self.layout_controls(hwnd);
         self.sync_tab_visibility();
         self.save_config_silent();
@@ -6622,8 +6757,9 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
-        // Row 4: Music Sync Amplifier (only when Music Sync is active)
+        // Row 4: Music Amp or Speed in the same slot.
         if self.set_music_gain_row_rect.bottom > self.set_music_gain_row_rect.top {
+            let is_music = self.config.mode == HardwareMode::MusicSync;
             let amp_lbl = RECT {
                 left: lbl_x,
                 top: self.set_music_gain_row_rect.top,
@@ -6633,8 +6769,12 @@ impl AppState {
             draw_text(
                 hdc,
                 self.font_regular,
-                self.theme.text,
-                "Music Amp",
+                if is_music || self.config.speed_control_enabled() {
+                    self.theme.text
+                } else {
+                    self.theme.muted
+                },
+                if is_music { "Music Amp" } else { "Speed" },
                 &amp_lbl,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
@@ -6644,11 +6784,22 @@ impl AppState {
                 right: self.set_music_gain_row_rect.right,
                 bottom: self.set_music_gain_row_rect.bottom,
             };
+            let val = if is_music {
+                format!("{:.1}x", self.config.music_gain as f32 / 100.0)
+            } else if self.config.speed_control_enabled() {
+                format!("{}%", self.config.speed_for_mode(self.config.mode))
+            } else {
+                "—".into()
+            };
             draw_text(
                 hdc,
                 self.font_bold,
-                self.theme.text,
-                &format!("{:.1}x", self.config.music_gain as f32 / 100.0),
+                if is_music || self.config.speed_control_enabled() {
+                    self.theme.text
+                } else {
+                    self.theme.muted
+                },
+                &val,
                 &amp_val,
                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
             );
@@ -7342,6 +7493,7 @@ unsafe extern "system" fn wnd_proc(
                     SendMessageW(st.mode_combo, CB_SETCURSEL, idx, 0);
                 }
             }
+            st.sync_speed_sliders();
             if !st.set_gpu_chk.is_null() {
                 SendMessageW(
                     st.set_gpu_chk,
@@ -7602,6 +7754,7 @@ unsafe extern "system" fn wnd_proc(
                                 }
                                 st.config.power_on = true;
                                 st.sync_power_button();
+                                st.sync_speed_sliders();
                                 st.save_config_silent();
                                 let new_slot = st.config.active_mode_colors().len().saturating_sub(1);
                                 st.edit_mode_colour_on_lighting(hwnd, new_slot);
@@ -7670,6 +7823,7 @@ unsafe extern "system" fn wnd_proc(
                             }
                             st.hsv = st.editing_color().to_hsv();
                             st.sync_color_inputs(null_mut());
+                            st.sync_speed_sliders();
                             st.layout_controls(hwnd);
                             st.save_config_silent();
                             InvalidateRect(hwnd, null(), 0);
@@ -7854,6 +8008,29 @@ unsafe extern "system" fn wnd_proc(
                         .set_active_slot_contrast(st.editing_slot(), clamped);
                     InvalidateRect(hwnd, null(), 0);
                     st.schedule_live_preview(hwnd);
+                }
+            } else if src == st.light_speed_slider || src == st.set_speed_slider {
+                if !st.config.speed_control_enabled() {
+                    return 0;
+                }
+                let pos = SendMessageW(src, TBM_GETPOS, 0, 0) as i32;
+                let clamped =
+                    pos.clamp(MIN_MODE_SPEED as i32, MAX_MODE_SPEED as i32) as u16;
+                if clamped != st.config.speed_for_mode(st.config.mode) {
+                    st.config.set_mode_speed(st.config.mode, clamped);
+                    if src != st.light_speed_slider && !st.light_speed_slider.is_null() {
+                        SendMessageW(st.light_speed_slider, TBM_SETPOS, 1, clamped as LPARAM);
+                        InvalidateRect(st.light_speed_slider, null(), 0);
+                    }
+                    if src != st.set_speed_slider && !st.set_speed_slider.is_null() {
+                        SendMessageW(st.set_speed_slider, TBM_SETPOS, 1, clamped as LPARAM);
+                        InvalidateRect(st.set_speed_slider, null(), 0);
+                    }
+                    st.save_config_silent();
+                    InvalidateRect(hwnd, null(), 0);
+                    if st.needs_effect_engine() {
+                        st.sync_effect_engine(hwnd);
+                    }
                 }
             } else if src == st.light_music_gain_slider || src == st.set_music_gain_slider {
                 let pos = SendMessageW(src, TBM_GETPOS, 0, 0) as i32;
@@ -8089,6 +8266,34 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         TBM_SETPOS,
         1,
         st.config.music_gain as LPARAM,
+    );
+
+    st.light_speed_slider = CreateWindowExW(
+        0,
+        TRACKBAR_CLASSW,
+        null(),
+        WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+        0,
+        0,
+        200,
+        26,
+        hwnd,
+        ID_LIGHT_SPEED_SLIDER as _,
+        hinst,
+        null(),
+    );
+    let speed_range = ((MAX_MODE_SPEED as usize) << 16) | (MIN_MODE_SPEED as usize);
+    SendMessageW(
+        st.light_speed_slider,
+        TBM_SETRANGE,
+        1,
+        speed_range as LPARAM,
+    );
+    SendMessageW(
+        st.light_speed_slider,
+        TBM_SETPOS,
+        1,
+        st.config.speed_for_mode(st.config.mode) as LPARAM,
     );
 
     st.power_btn = CreateWindowExW(
@@ -8595,6 +8800,33 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         TBM_SETPOS,
         1,
         st.config.music_gain as LPARAM,
+    );
+
+    st.set_speed_slider = CreateWindowExW(
+        0,
+        TRACKBAR_CLASSW,
+        null(),
+        WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+        0,
+        0,
+        200,
+        26,
+        hwnd,
+        ID_SET_SPEED_SLIDER as _,
+        hinst,
+        null(),
+    );
+    SendMessageW(
+        st.set_speed_slider,
+        TBM_SETRANGE,
+        1,
+        speed_range as LPARAM,
+    );
+    SendMessageW(
+        st.set_speed_slider,
+        TBM_SETPOS,
+        1,
+        st.config.speed_for_mode(st.config.mode) as LPARAM,
     );
 
     st.theme_combo = CreateWindowExW(

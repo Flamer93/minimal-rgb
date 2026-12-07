@@ -1,7 +1,7 @@
 use crate::ui::font::RUSSO_ONE_LICENSE;
 use crate::ui::{WINDOW_CLASS, WM_RELOAD_CONFIG};
 use core::ptr::null;
-use rgb_core::{AppConfig, Controller, HardwareMode, Rgb};
+use rgb_core::{AppConfig, Controller, HardwareMode, Rgb, MAX_MODE_SPEED, MIN_MODE_SPEED};
 use rgb_drivers::{
     apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, MockController,
 };
@@ -30,6 +30,7 @@ pub enum CliCommand {
         color: Option<Rgb>,
         brightness: Option<u8>,
         mode: Option<HardwareMode>,
+        speed: Option<u16>,
         off: bool,
         use_mock: bool,
         save_config: bool,
@@ -55,6 +56,7 @@ pub fn parse_args(args: &[String]) -> Result<CliCommand, String> {
     let mut color: Option<Rgb> = None;
     let mut brightness: Option<u8> = None;
     let mut mode: Option<HardwareMode> = None;
+    let mut speed: Option<u16> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -95,11 +97,25 @@ pub fn parse_args(args: &[String]) -> Result<CliCommand, String> {
             "--mode" => {
                 i += 1;
                 let val = args.get(i).ok_or(
-                    "--mode requires static|breathing|wave|sweep|music_sync|cycle|spectrum|comet|off",
+                    "--mode requires static|breathing|wave|sweep|music_sync|cycle|comet|off",
                 )?;
                 let parsed = HardwareMode::parse(val)
                     .ok_or_else(|| format!("unsupported mode '{val}'"))?;
                 mode = Some(parsed);
+                apply = true;
+            }
+            "--speed" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or("--speed requires 25-250 (100 = default)")?;
+                let parsed: u16 = val
+                    .parse()
+                    .map_err(|_| format!("invalid speed '{val}' (expected 25-250)"))?;
+                if parsed < MIN_MODE_SPEED || parsed > MAX_MODE_SPEED {
+                    return Err("speed must be between 25 and 250".into());
+                }
+                speed = Some(parsed);
                 apply = true;
             }
             other => return Err(format!("unknown argument '{other}'")),
@@ -120,11 +136,13 @@ pub fn parse_args(args: &[String]) -> Result<CliCommand, String> {
         return Ok(CliCommand::Detect);
     }
     if apply {
-        let save_config = color.is_some() || brightness.is_some() || mode.is_some() || off;
+        let save_config =
+            color.is_some() || brightness.is_some() || mode.is_some() || speed.is_some() || off;
         return Ok(CliCommand::Apply {
             color,
             brightness,
             mode,
+            speed,
             off,
             use_mock,
             save_config,
@@ -153,7 +171,8 @@ OPTIONS:
   --apply                Headless: apply saved config.toml to hardware and exit
   --color <#RRGGBB>      Headless: set color (saves config) and exit
   --brightness <0-100>   Headless: set brightness percentage (saves config) and exit
-  --mode <mode>          Headless: static | breathing | wave | sweep | music_sync | cycle | spectrum | comet | off
+  --mode <mode>          Headless: static | breathing | wave | sweep | music_sync | cycle | comet | off
+  --speed <25-250>       Headless: animation speed percent (100 = default; ignored for Music Sync)
   --off                  Headless: turn lighting off and exit
   --install              Install as a per-user Windows app (Start Menu & Installed Apps)
   --uninstall            Remove Windows app registration and Start Menu shortcut
@@ -188,10 +207,11 @@ pub fn execute(cmd: CliCommand) -> i32 {
             color,
             brightness,
             mode,
+            speed,
             off,
             use_mock,
             save_config,
-        } => run_apply(color, brightness, mode, off, use_mock, save_config),
+        } => run_apply(color, brightness, mode, speed, off, use_mock, save_config),
         CliCommand::Gui { .. } => 0,
     }
 }
@@ -365,6 +385,7 @@ fn run_apply(
     color: Option<Rgb>,
     brightness: Option<u8>,
     mode: Option<HardwareMode>,
+    speed: Option<u16>,
     off: bool,
     use_mock: bool,
     save_config: bool,
@@ -386,6 +407,9 @@ fn run_apply(
     }
     if let Some(b) = brightness {
         cfg.brightness = b;
+    }
+    if let Some(s) = speed {
+        cfg.set_mode_speed(cfg.mode, s);
     }
     if off {
         cfg.power_on = false;
@@ -511,6 +535,7 @@ mod tests {
                 color: Some(Rgb::new(255, 107, 0)),
                 brightness: Some(80),
                 mode: Some(HardwareMode::Wave),
+                speed: None,
                 off: false,
                 use_mock: false,
                 save_config: true,
@@ -524,6 +549,7 @@ mod tests {
                 color: None,
                 brightness: None,
                 mode: None,
+                speed: None,
                 off: true,
                 use_mock: true,
                 save_config: true,
@@ -535,6 +561,7 @@ mod tests {
                 color: None,
                 brightness: None,
                 mode: None,
+                speed: None,
                 off: false,
                 use_mock: false,
                 save_config: false,
@@ -558,7 +585,7 @@ mod tests {
         assert!(matches!(
             parse_args(&args(&["--mode", "spectrum"])).unwrap(),
             CliCommand::Apply {
-                mode: Some(HardwareMode::Rainbow),
+                mode: Some(HardwareMode::Cycle),
                 ..
             }
         ));
@@ -569,7 +596,7 @@ mod tests {
                 ..
             }
         ));
-        // Legacy alias still means Wave — not the new Rainbow/spectrum mode.
+        // Legacy alias still means Wave — not Cycle (removed Rainbow / spectrum).
         assert!(matches!(
             parse_args(&args(&["--mode", "rainbow"])).unwrap(),
             CliCommand::Apply {

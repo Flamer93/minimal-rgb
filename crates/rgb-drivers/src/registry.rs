@@ -79,39 +79,39 @@ fn make_detected(dev: &HidDeviceInfo, info: rgb_core::ControllerInfo) -> Detecte
     }
 }
 
-/// Open a short-lived Win32 HID handle for `target`, commit `request`, and close the handle
-/// immediately before returning (zero persistent handles).
-pub fn apply_to_detected(
+/// Open a Win32 HID handle and vendor controller for `target`.
+///
+/// One-shot CLI/`--apply` still drops this immediately. The GUI worker keeps the
+/// returned controller alive so animation frames do not `CreateFile`/`CloseHandle`
+/// on every tick.
+pub fn open_controller(
     target: &DetectedController,
-    request: &ApplyRequest,
-) -> Result<(), DriverError> {
+) -> Result<Box<dyn Controller>, DriverError> {
     let transport = WinHidDevice::open(&target.info.device_path)?;
     match target.info.vendor {
         Vendor::Gigabyte => {
             let chip = gigabyte_ite_usb::IteChip::from_pid(target.info.pid)
                 .ok_or_else(|| DriverError::UnsupportedDevice("unknown ITE PID".into()))?;
-            let mut ctrl = gigabyte_ite_usb::GigabyteIteController::with_shared_cache(
+            Ok(Box::new(gigabyte_ite_usb::GigabyteIteController::with_shared_cache(
                 chip,
                 target.info.clone(),
                 transport,
-            );
-            ctrl.apply(request)
+            )))
         }
-        Vendor::Asus => {
-            let mut ctrl = asus_aura_usb::AsusAuraController::new(target.info.clone(), transport);
-            ctrl.apply(request)
-        }
-        Vendor::Msi => {
-            let mut ctrl = msi_mystic_usb::MsiMysticController::new(target.info.clone(), transport);
-            ctrl.apply(request)
-        }
-        Vendor::AsRock => {
-            let mut ctrl = asrock_polychrome_usb::AsRockPolychromeController::new(
+        Vendor::Asus => Ok(Box::new(asus_aura_usb::AsusAuraController::new(
+            target.info.clone(),
+            transport,
+        ))),
+        Vendor::Msi => Ok(Box::new(msi_mystic_usb::MsiMysticController::new(
+            target.info.clone(),
+            transport,
+        ))),
+        Vendor::AsRock => Ok(Box::new(
+            asrock_polychrome_usb::AsRockPolychromeController::new(
                 target.info.clone(),
                 transport,
-            );
-            ctrl.apply(request)
-        }
+            ),
+        )),
         Vendor::LampArray => {
             let lamp_count = target
                 .info
@@ -119,16 +119,27 @@ pub fn apply_to_detected(
                 .first()
                 .map(|h| h.default_led_count)
                 .unwrap_or(1);
-            let mut ctrl = hid_lamparray::HidLampArrayController::new(
+            Ok(Box::new(hid_lamparray::HidLampArrayController::new(
                 target.info.clone(),
                 target.feature_report_len as usize,
                 lamp_count,
                 transport,
-            );
-            ctrl.apply(request)
+            )))
         }
-        Vendor::Mock => Ok(()),
+        Vendor::Mock => Err(DriverError::UnsupportedDevice(
+            "mock controller has no HID path".into(),
+        )),
     }
+}
+
+/// Open a short-lived Win32 HID handle for `target`, commit `request`, and close the handle
+/// immediately before returning (used by CLI `--apply`).
+pub fn apply_to_detected(
+    target: &DetectedController,
+    request: &ApplyRequest,
+) -> Result<(), DriverError> {
+    let mut ctrl = open_controller(target)?;
+    ctrl.apply(request)
 }
 
 #[cfg(test)]

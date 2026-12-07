@@ -1,4 +1,4 @@
-use crate::color::{Hsv, Rgb};
+use crate::color::Rgb;
 use crate::layout::{
     default_gpu_item, default_item_for_header, sample_item_center_t, sample_item_led_t,
     sample_spatial_sweep_color, sample_spatial_wave_color, spatial_coordinate, LayoutConfig,
@@ -24,6 +24,14 @@ pub struct EffectFrame {
     pub brightness: u8,
 }
 
+/// Scale wall-clock elapsed time by a per-mode speed percentage (`25..=250`, `100` = unchanged).
+pub fn scale_effect_elapsed(elapsed_secs: f32, speed_pct: u16) -> f32 {
+    let speed = (speed_pct.clamp(crate::config::MIN_MODE_SPEED, crate::config::MAX_MODE_SPEED)
+        as f32)
+        / (crate::config::DEFAULT_MODE_SPEED as f32);
+    elapsed_secs.max(0.0) * speed
+}
+
 /// Returns `true` when `mode` with `palette_len` chosen colors should run through the
 /// lightweight software effect engine instead of single-color MCU offload.
 ///
@@ -38,7 +46,6 @@ pub const fn mode_uses_software_engine(mode: HardwareMode, palette_len: usize) -
         | HardwareMode::Sweep
         | HardwareMode::MusicSync
         | HardwareMode::Cycle
-        | HardwareMode::Rainbow
         | HardwareMode::Comet => true,
     }
 }
@@ -202,25 +209,6 @@ pub fn evaluate_effect_frame(
                 primary_color: primary,
                 zone_colors: Vec::new(),
                 fan_led_colors: Vec::new(),
-                header_led_colors: Vec::new(),
-                gpu_zone_colors: Vec::new(),
-                brightness: max_bri,
-            }
-        }
-        HardwareMode::Rainbow => {
-            // Rotating full-spectrum ring on every fan; 12V / primary follows the head hue.
-            let n = leds_per_fan.clamp(2, 128);
-            let base = (t / 6.0).rem_euclid(1.0) * 360.0;
-            let mut fan_led_colors = Vec::with_capacity(n);
-            for i in 0..n {
-                let hue = (base + i as f32 / n as f32 * 360.0).rem_euclid(360.0);
-                fan_led_colors.push(Hsv::new(hue, 1.0, 1.0).to_rgb());
-            }
-            let primary = fan_led_colors.first().copied().unwrap_or(Rgb::WHITE);
-            EffectFrame {
-                primary_color: primary,
-                zone_colors: Vec::new(),
-                fan_led_colors,
                 header_led_colors: Vec::new(),
                 gpu_zone_colors: Vec::new(),
                 brightness: max_bri,
@@ -459,14 +447,12 @@ mod tests {
         assert!(mode_uses_software_engine(HardwareMode::Sweep, 1));
         assert!(mode_uses_software_engine(HardwareMode::MusicSync, 1));
         assert!(mode_uses_software_engine(HardwareMode::Cycle, 1));
-        assert!(mode_uses_software_engine(HardwareMode::Rainbow, 1));
         assert!(mode_uses_software_engine(HardwareMode::Comet, 2));
         assert!(mode_uses_spatial_layout(HardwareMode::Wave));
         assert!(mode_uses_spatial_layout(HardwareMode::Sweep));
         assert!(!mode_uses_spatial_layout(HardwareMode::Static));
         assert!(!mode_uses_spatial_layout(HardwareMode::Breathing));
         assert!(!mode_uses_spatial_layout(HardwareMode::Cycle));
-        assert!(!mode_uses_spatial_layout(HardwareMode::Rainbow));
         assert!(!mode_uses_spatial_layout(HardwareMode::Comet));
     }
 
@@ -478,15 +464,14 @@ mod tests {
         assert!(a.fan_led_colors.is_empty());
         assert_eq!(a.primary_color, pal[0]);
         assert_eq!(b.primary_color, pal[1]);
-    }
-
-    #[test]
-    fn rainbow_builds_a_full_spectrum_fan_ring() {
-        let pal = [Rgb::new(255, 255, 255)];
-        let f = evaluate_effect_frame(HardwareMode::Rainbow, &pal, 0.5, 100, 12);
-        assert_eq!(f.fan_led_colors.len(), 12);
-        // Not all LEDs the same — a real spectrum around the ring.
-        assert!(f.fan_led_colors.windows(2).any(|w| w[0] != w[1]));
+        let doubled = evaluate_effect_frame(
+            HardwareMode::Cycle,
+            &pal,
+            scale_effect_elapsed(1.2, 200),
+            100,
+            12,
+        );
+        assert_eq!(doubled.primary_color, pal[1]);
     }
 
     #[test]

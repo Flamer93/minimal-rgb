@@ -63,7 +63,6 @@ impl MockController {
                     HardwareMode::Sweep,
                     HardwareMode::MusicSync,
                     HardwareMode::Cycle,
-                    HardwareMode::Rainbow,
                     HardwareMode::Comet,
                 ],
                 supports_flash_save: true,

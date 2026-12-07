@@ -14,6 +14,10 @@ pub const MAX_LEDS_PER_FAN: u16 = 64;
 pub const DEFAULT_MUSIC_GAIN: u16 = 100;
 pub const MIN_MUSIC_GAIN: u16 = 25;
 pub const MAX_MUSIC_GAIN: u16 = 500;
+/// Per-mode animation speed percentage. `100` matches the v0.9.39 periods.
+pub const DEFAULT_MODE_SPEED: u16 = 100;
+pub const MIN_MODE_SPEED: u16 = 25;
+pub const MAX_MODE_SPEED: u16 = 250;
 /// Fixed Sky Blue UI accent color.
 pub const DEFAULT_ACCENT_COLOR: Rgb = Rgb::new(96, 165, 250);
 
@@ -23,6 +27,8 @@ pub struct ModePalette {
     pub colors: Vec<Rgb>,
     /// Per-colour contrast punch (`0..=100`), parallel to `colors`.
     pub contrasts: Vec<u8>,
+    /// Animation rate percentage (`25..=250`). `100` is the original speed.
+    pub speed: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -224,6 +230,7 @@ impl AppConfig {
                 mode: self.mode,
                 colors,
                 contrasts,
+                speed: DEFAULT_MODE_SPEED,
             });
         }
     }
@@ -340,6 +347,40 @@ impl AppConfig {
             .any(|p| p.mode == mode && !p.colors.is_empty())
     }
 
+    pub fn speed_for_mode(&self, mode: HardwareMode) -> u16 {
+        self.mode_palettes
+            .iter()
+            .find(|p| p.mode == mode)
+            .map(|p| p.speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED))
+            .unwrap_or(DEFAULT_MODE_SPEED)
+    }
+
+    pub fn set_mode_speed(&mut self, mode: HardwareMode, speed: u16) {
+        let speed = speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+        if let Some(existing) = self.mode_palettes.iter_mut().find(|p| p.mode == mode) {
+            existing.speed = speed;
+            return;
+        }
+        let colors = self.colors_for_mode(mode);
+        let n = colors.len();
+        self.mode_palettes.push(ModePalette {
+            mode,
+            colors,
+            contrasts: vec![0; n],
+            speed,
+        });
+    }
+
+    /// Speed slider is live for every mode except Music Sync / Off. Static with one
+    /// colour has nothing to animate, so the control is shown disabled.
+    pub fn speed_control_enabled(&self) -> bool {
+        match self.mode {
+            HardwareMode::MusicSync | HardwareMode::Off => false,
+            HardwareMode::Static => self.active_mode_colors().len() >= 2,
+            _ => true,
+        }
+    }
+
     pub fn set_mode_colors(&mut self, mode: HardwareMode, mut colors: Vec<Rgb>) {
         colors.truncate(MAX_MODE_COLORS);
         if colors.is_empty() {
@@ -355,6 +396,7 @@ impl AppConfig {
                 mode,
                 colors,
                 contrasts: vec![0; n],
+                speed: DEFAULT_MODE_SPEED,
             });
         }
     }
@@ -463,6 +505,10 @@ impl AppConfig {
                 let citems: Vec<String> = contrasts.iter().map(|c| c.to_string()).collect();
                 out.push_str(&format!("contrasts = [{}]\n", citems.join(", ")));
             }
+            let speed = p.speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+            if speed != DEFAULT_MODE_SPEED {
+                out.push_str(&format!("speed = {speed}\n"));
+            }
         }
 
         for h in &self.headers {
@@ -519,7 +565,7 @@ impl AppConfig {
         enum Section {
             Root,
             Header(HeaderConfig),
-            ModePalette(Option<HardwareMode>, Vec<Rgb>, Vec<u8>),
+            ModePalette(Option<HardwareMode>, Vec<Rgb>, Vec<u8>, u16),
             Layout(LayoutItem),
             Unknown,
         }
@@ -530,13 +576,16 @@ impl AppConfig {
                     cfg.headers.push(h);
                 }
             }
-            Section::ModePalette(Some(mode), colors, contrasts) => {
+            Section::ModePalette(Some(mode), colors, contrasts, speed) => {
                 if !colors.is_empty() {
                     cfg.set_mode_colors(mode, colors.clone());
                     if let Some(existing) = cfg.mode_palettes.iter_mut().find(|p| p.mode == mode) {
                         existing.contrasts = contrasts;
                         sync_contrast_len(&mut existing.contrasts, existing.colors.len());
+                        existing.speed = speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
                     }
+                } else if speed != DEFAULT_MODE_SPEED {
+                    cfg.set_mode_speed(mode, speed);
                 }
             }
             Section::Layout(item) => {
@@ -574,7 +623,7 @@ impl AppConfig {
             if line == "[[mode_colors]]" {
                 let prev = core::mem::replace(
                     &mut section,
-                    Section::ModePalette(None, Vec::new(), Vec::new()),
+                    Section::ModePalette(None, Vec::new(), Vec::new(), DEFAULT_MODE_SPEED),
                 );
                 flush_section(prev, &mut cfg);
                 continue;
@@ -631,7 +680,7 @@ impl AppConfig {
                     }
                     _ => {}
                 },
-                Section::ModePalette(mode_opt, colors, contrasts) => match key {
+                Section::ModePalette(mode_opt, colors, contrasts, speed) => match key {
                     "mode" => {
                         *mode_opt = HardwareMode::parse(&unquote(val));
                     }
@@ -640,6 +689,11 @@ impl AppConfig {
                     }
                     "contrasts" => {
                         *contrasts = parse_u8_vec(val, MAX_MODE_COLORS);
+                    }
+                    "speed" => {
+                        if let Ok(n) = val.parse::<u16>() {
+                            *speed = n.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+                        }
                     }
                     _ => {}
                 },
@@ -824,6 +878,7 @@ fn apply_legacy_global_contrast(cfg: &mut AppConfig, legacy: Option<u8>) {
             mode: cfg.mode,
             colors,
             contrasts,
+            speed: DEFAULT_MODE_SPEED,
         });
         return;
     }
@@ -940,7 +995,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[test]
     fn set_active_slot_color_updates_any_index_in_a_multi_colour_palette() {
         let mut cfg = AppConfig::default();
         cfg.mode = HardwareMode::Sweep;
@@ -1020,8 +1074,8 @@ mod tests {
             sync_gpu: true,
             custom_colors: custom,
             mode_palettes: vec![
-                ModePalette { mode: HardwareMode::Wave, colors: vec![Rgb::new(255, 0, 80), Rgb::new(0, 212, 255), Rgb::new(160, 48, 255)], contrasts: Vec::new() },
-                ModePalette { mode: HardwareMode::Sweep, colors: vec![Rgb::new(255, 107, 0), Rgb::new(24, 216, 88)], contrasts: Vec::new() },
+                ModePalette { mode: HardwareMode::Wave, colors: vec![Rgb::new(255, 0, 80), Rgb::new(0, 212, 255), Rgb::new(160, 48, 255)], contrasts: Vec::new(), speed: DEFAULT_MODE_SPEED },
+                ModePalette { mode: HardwareMode::Sweep, colors: vec![Rgb::new(255, 107, 0), Rgb::new(24, 216, 88)], contrasts: Vec::new(), speed: DEFAULT_MODE_SPEED },
             ],
             headers: vec![
                 HeaderConfig {
@@ -1163,8 +1217,8 @@ mod tests {
             two_color_mode: true,
             mode: HardwareMode::MusicSync,
             mode_palettes: vec![
-                ModePalette { mode: HardwareMode::Static, colors: vec![peach], contrasts: Vec::new() },
-                ModePalette { mode: HardwareMode::MusicSync, colors: vec![green, red], contrasts: Vec::new() },
+                ModePalette { mode: HardwareMode::Static, colors: vec![peach], contrasts: Vec::new(), speed: DEFAULT_MODE_SPEED },
+                ModePalette { mode: HardwareMode::MusicSync, colors: vec![green, red], contrasts: Vec::new(), speed: DEFAULT_MODE_SPEED },
             ],
             ..AppConfig::default()
         };
@@ -1209,7 +1263,7 @@ mod tests {
 
     #[test]
     fn removed_modes_and_legacy_accent_color_fallback_cleanly_to_static() {
-        // Truly removed modes still fall back to Static. (color_cycle / spectrum are live modes now.)
+        // Truly removed modes still fall back to Static. (color_cycle / spectrum now map to Cycle.)
         for legacy_mode in ["flash", "double_flash", "strobe"] {
             let toml = format!(
                 r##"
@@ -1248,11 +1302,22 @@ mod tests {
 
         let cycle = AppConfig::parse_toml("mode = \"color_cycle\"\n");
         assert_eq!(cycle.mode, HardwareMode::Cycle);
+        // Removed Rainbow: saved `spectrum` falls back to Cycle. Legacy `rainbow` still means Wave.
         let spectrum = AppConfig::parse_toml("mode = \"spectrum\"\n");
-        assert_eq!(spectrum.mode, HardwareMode::Rainbow);
-        // Legacy alias: rainbow still means Wave.
+        assert_eq!(spectrum.mode, HardwareMode::Cycle);
         let rainbow = AppConfig::parse_toml("mode = \"rainbow\"\n");
         assert_eq!(rainbow.mode, HardwareMode::Wave);
+
+        let sped = AppConfig::parse_toml(
+            "mode = \"breathing\"\n\n[[mode_colors]]\nmode = \"breathing\"\ncolors = [\"#FF0000\"]\nspeed = 200\n",
+        );
+        assert_eq!(sped.speed_for_mode(HardwareMode::Breathing), 200);
+        assert_eq!(sped.speed_for_mode(HardwareMode::Cycle), DEFAULT_MODE_SPEED);
+        assert!(sped.speed_control_enabled());
+        let mut one_static = AppConfig::default();
+        one_static.mode = HardwareMode::Static;
+        one_static.two_color_mode = false;
+        assert!(!one_static.speed_control_enabled());
     }
 
     #[test]
