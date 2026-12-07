@@ -90,7 +90,7 @@ pub fn evaluate_effect_frame(
     let palette = if colors.is_empty() { &fallback[..] } else { colors };
     let t = elapsed_secs.max(0.0);
 
-    match mode {
+    let mut frame = match mode {
         HardwareMode::Off => EffectFrame {
             primary_color: Rgb::BLACK,
             zone_colors: Vec::new(),
@@ -250,6 +250,25 @@ pub fn evaluate_effect_frame(
                 brightness: max_bri,
             }
         }
+    };
+    hold_gpu_on_first_swatch(&mut frame, palette);
+    frame
+}
+
+/// With 2+ swatches the GPU stays on colour 1 (steady). Motherboard headers keep the
+/// full animated palette. Empty `gpu_zone_colors` still resolves to colour 1 via modulo
+/// once a single slot is filled.
+fn hold_gpu_on_first_swatch(frame: &mut EffectFrame, palette: &[Rgb]) {
+    if palette.len() < 2 {
+        return;
+    }
+    let c = palette[0];
+    if frame.gpu_zone_colors.is_empty() {
+        frame.gpu_zone_colors.push(c);
+    } else {
+        for z in &mut frame.gpu_zone_colors {
+            *z = c;
+        }
     }
 }
 
@@ -377,14 +396,16 @@ pub fn evaluate_spatial_effect_frame(
     let center_t = spatial_coordinate(0.5, 0.5, dir);
     let primary_color = sample_at(center_t);
 
-    EffectFrame {
+    let mut frame = EffectFrame {
         primary_color,
         zone_colors: Vec::new(),
         fan_led_colors: Vec::new(),
         header_led_colors,
         gpu_zone_colors,
         brightness: max_bri,
-    }
+    };
+    hold_gpu_on_first_swatch(&mut frame, palette);
+    frame
 }
 
 /// Evaluate one Music Sync frame strictly within the user's chosen `colors` palette.
@@ -423,14 +444,16 @@ pub fn evaluate_music_palette_frame(
     let fan_led_colors = build_rotating_fan_ring(palette, leds_per_fan, rot_phase);
     let primary = fan_led_colors.first().copied().unwrap_or(palette[0]);
 
-    EffectFrame {
+    let mut frame = EffectFrame {
         primary_color: primary,
         zone_colors: Vec::new(),
         fan_led_colors,
         header_led_colors: Vec::new(),
         gpu_zone_colors: Vec::new(),
         brightness: out_bri,
-    }
+    };
+    hold_gpu_on_first_swatch(&mut frame, palette);
+    frame
 }
 
 #[cfg(test)]
@@ -454,6 +477,28 @@ mod tests {
         assert!(!mode_uses_spatial_layout(HardwareMode::Breathing));
         assert!(!mode_uses_spatial_layout(HardwareMode::Cycle));
         assert!(!mode_uses_spatial_layout(HardwareMode::Comet));
+    }
+
+    #[test]
+    fn three_colour_cycle_and_music_hold_gpu_on_colour_one() {
+        let c1 = Rgb::new(0xE3, 0xBA, 0x7D);
+        let c2 = Rgb::new(255, 0, 0);
+        let c3 = Rgb::new(0, 80, 255);
+        let pal = [c1, c2, c3];
+        for t in [0.0, 1.2, 2.4, 4.8] {
+            let f = evaluate_effect_frame(HardwareMode::Cycle, &pal, t, 100, 12);
+            assert_eq!(f.gpu_zone_colors.first().copied(), Some(c1));
+            assert!(f.gpu_zone_colors.iter().all(|c| *c == c1));
+        }
+        let comet = evaluate_effect_frame(HardwareMode::Comet, &pal, 0.9, 100, 16);
+        assert!(comet.gpu_zone_colors.iter().all(|c| *c == c1));
+        let music = evaluate_music_palette_frame(&pal, 100, 0.8, 0.4, 0.2, 0.3, 12);
+        assert!(!music.gpu_zone_colors.is_empty());
+        assert!(music.gpu_zone_colors.iter().all(|c| *c == c1));
+        assert!(
+            music.fan_led_colors.iter().any(|c| *c != c1),
+            "fans still use the full palette"
+        );
     }
 
     #[test]

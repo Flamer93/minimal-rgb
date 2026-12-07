@@ -371,6 +371,30 @@ impl AppConfig {
         });
     }
 
+    /// Map stored speed (`25..=250`, `100` = original rate) onto a 0–100 slider
+    /// whose midpoint is the default. Slow 0.25× sits at 0, 1.0× at 50, 2.5× at 100.
+    pub fn speed_to_slider(speed: u16) -> i32 {
+        let s = speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+        if s <= DEFAULT_MODE_SPEED {
+            let span = (DEFAULT_MODE_SPEED - MIN_MODE_SPEED).max(1);
+            ((s - MIN_MODE_SPEED) as i32 * 50) / span as i32
+        } else {
+            let span = (MAX_MODE_SPEED - DEFAULT_MODE_SPEED).max(1);
+            50 + ((s - DEFAULT_MODE_SPEED) as i32 * 50) / span as i32
+        }
+    }
+
+    pub fn slider_to_speed(pos: i32) -> u16 {
+        let p = pos.clamp(0, 100);
+        if p <= 50 {
+            let span = (DEFAULT_MODE_SPEED - MIN_MODE_SPEED) as i32;
+            (MIN_MODE_SPEED as i32 + span * p / 50) as u16
+        } else {
+            let span = (MAX_MODE_SPEED - DEFAULT_MODE_SPEED) as i32;
+            (DEFAULT_MODE_SPEED as i32 + span * (p - 50) / 50) as u16
+        }
+    }
+
     /// Speed slider is live for every mode except Music Sync / Off. Static with one
     /// colour has nothing to animate, so the control is shown disabled.
     pub fn speed_control_enabled(&self) -> bool {
@@ -440,9 +464,10 @@ impl AppConfig {
             smooth_rgb_scaling: false,
             gpu_steady_brightness: None,
         };
-        // 2+ mode colours: GPU holds steady first swatch (contrast already in `primary`).
+        // 2+ mode colours: GPU holds steady colour 1 (contrast already in `primary`).
+        // Fill several zone slots so every GPU zone resolves to colour 1, not colour 2/3.
         if mode_colors.len() >= 2 {
-            req.lock_gpu_to_steady_color(primary, 1, self.brightness.min(100));
+            req.lock_gpu_to_steady_color(primary, 8, self.brightness.min(100));
         }
         req
     }
@@ -1318,6 +1343,10 @@ mod tests {
         one_static.mode = HardwareMode::Static;
         one_static.two_color_mode = false;
         assert!(!one_static.speed_control_enabled());
+        assert_eq!(AppConfig::speed_to_slider(DEFAULT_MODE_SPEED), 50);
+        assert_eq!(AppConfig::slider_to_speed(50), DEFAULT_MODE_SPEED);
+        assert_eq!(AppConfig::slider_to_speed(0), MIN_MODE_SPEED);
+        assert_eq!(AppConfig::slider_to_speed(100), MAX_MODE_SPEED);
     }
 
     #[test]
@@ -1359,6 +1388,25 @@ mod tests {
         assert_eq!(parsed.active_slot_contrast(1), 0);
         let legacy = AppConfig::parse_toml("contrast = 55\nmode = \"static\"\n");
         assert_eq!(legacy.active_slot_contrast(0), 55);
+    }
+
+    #[test]
+    fn three_colour_apply_locks_gpu_to_colour_one() {
+        let c1 = Rgb::new(0xE3, 0xBA, 0x7D);
+        let c2 = Rgb::new(255, 0, 0);
+        let c3 = Rgb::new(0, 80, 255);
+        let mut cfg = AppConfig::default();
+        cfg.mode = HardwareMode::Cycle;
+        cfg.set_mode_colors(HardwareMode::Cycle, vec![c1, c2, c3]);
+        cfg.brightness = 80;
+        let req = cfg.to_apply_request(false);
+        assert!(req.gpu_holds_steady_first_color());
+        assert_eq!(req.gpu_steady_brightness, Some(80));
+        for zone in 0..8 {
+            assert_eq!(req.effective_gpu_zone_rgb(zone), c1);
+        }
+        assert_ne!(req.effective_gpu_zone_rgb(0), c2);
+        assert_ne!(req.effective_gpu_zone_rgb(0), c3);
     }
 
     #[test]

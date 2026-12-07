@@ -15,8 +15,7 @@ use rgb_core::{
     DetectedController, HardwareMode, HeaderConfig, HeaderInfo, HeaderKind, Hsv, LayoutConfig,
     LayoutItem, LayoutItemKind, RemoveOneFan, Rgb, SweepDirection, ThemePreference,
     CUSTOM_COLOR_SLOTS, DEFAULT_LAYOUT_SCALE, GPU_LAYOUT_ID, MAX_LAYOUT_FAN_COUNT, MAX_LEDS_PER_FAN,
-    MAX_MODE_COLORS, MAX_MODE_SPEED, MAX_MUSIC_GAIN, MIN_LAYOUT_FAN_COUNT, MIN_LEDS_PER_FAN,
-    MIN_MODE_SPEED, MIN_MUSIC_GAIN,
+    MAX_MODE_COLORS, MAX_MUSIC_GAIN, MIN_LAYOUT_FAN_COUNT, MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN,
     PRESET_SWATCH_COUNT, PRESET_SWATCHES,
 };
 use rgb_drivers::{
@@ -344,12 +343,17 @@ impl EffectEngine {
             let mut last_tick = Instant::now();
             let mut rot_phase: f32 = 0.0;
             let mut last_gpu_steady: Option<(Rgb, u8)> = None;
+            let mut last_snap_gen: u64 = 0;
 
             while run_flag.load(Ordering::Relaxed) {
                 let snap = match snap_ref.lock() {
                     Ok(g) => g.clone(),
                     Err(_) => break,
                 };
+                if snap.generation != last_snap_gen {
+                    last_gpu_steady = None;
+                    last_snap_gen = snap.generation;
+                }
                 let ui_hidden = hidden_ref.load(Ordering::Relaxed);
                 let now = Instant::now();
                 let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.0, 0.25);
@@ -458,8 +462,15 @@ impl EffectEngine {
                             Some(key) => last_gpu_steady != Some(key),
                             None => frame_idx % 2 == 0,
                         };
-                    if let Some(key) = gpu_steady_key {
-                        last_gpu_steady = Some(key);
+                    // Only remember a steady key after we actually queue a GPU write.
+                    // Recording it while sync is off (or a write was skipped) left the card
+                    // stuck on an old colour when the user later turned sync on or added swatches.
+                    if send_gpu_this_frame {
+                        if let Some(key) = gpu_steady_key {
+                            last_gpu_steady = Some(key);
+                        }
+                    } else if gpu_steady_key.is_none() {
+                        last_gpu_steady = None;
                     }
                     frame_idx = frame_idx.wrapping_add(1);
 
@@ -1639,7 +1650,7 @@ impl AppState {
     }
 
     fn sync_speed_sliders(&self) {
-        let speed = self.config.speed_for_mode(self.config.mode) as LPARAM;
+        let pos = AppConfig::speed_to_slider(self.config.speed_for_mode(self.config.mode)) as LPARAM;
         let enabled = if self.config.speed_control_enabled() {
             1
         } else {
@@ -1650,7 +1661,7 @@ impl AppState {
                 if h.is_null() {
                     continue;
                 }
-                SendMessageW(h, TBM_SETPOS, 1, speed);
+                SendMessageW(h, TBM_SETPOS, 1, pos);
                 EnableWindow(h, enabled);
                 InvalidateRect(h, null(), 0);
             }
@@ -4480,7 +4491,10 @@ impl AppState {
             let val = if is_music {
                 format!("{:.1}x", self.config.music_gain as f32 / 100.0)
             } else if self.config.speed_control_enabled() {
-                format!("{}%", self.config.speed_for_mode(self.config.mode))
+                format!(
+                    "{:.1}x",
+                    self.config.speed_for_mode(self.config.mode) as f32 / 100.0
+                )
             } else {
                 "—".into()
             };
@@ -6787,7 +6801,10 @@ impl AppState {
             let val = if is_music {
                 format!("{:.1}x", self.config.music_gain as f32 / 100.0)
             } else if self.config.speed_control_enabled() {
-                format!("{}%", self.config.speed_for_mode(self.config.mode))
+                format!(
+                    "{:.1}x",
+                    self.config.speed_for_mode(self.config.mode) as f32 / 100.0
+                )
             } else {
                 "—".into()
             };
@@ -8014,16 +8031,16 @@ unsafe extern "system" fn wnd_proc(
                     return 0;
                 }
                 let pos = SendMessageW(src, TBM_GETPOS, 0, 0) as i32;
-                let clamped =
-                    pos.clamp(MIN_MODE_SPEED as i32, MAX_MODE_SPEED as i32) as u16;
-                if clamped != st.config.speed_for_mode(st.config.mode) {
-                    st.config.set_mode_speed(st.config.mode, clamped);
+                let speed = AppConfig::slider_to_speed(pos);
+                if speed != st.config.speed_for_mode(st.config.mode) {
+                    st.config.set_mode_speed(st.config.mode, speed);
+                    let slider_pos = AppConfig::speed_to_slider(speed) as LPARAM;
                     if src != st.light_speed_slider && !st.light_speed_slider.is_null() {
-                        SendMessageW(st.light_speed_slider, TBM_SETPOS, 1, clamped as LPARAM);
+                        SendMessageW(st.light_speed_slider, TBM_SETPOS, 1, slider_pos);
                         InvalidateRect(st.light_speed_slider, null(), 0);
                     }
                     if src != st.set_speed_slider && !st.set_speed_slider.is_null() {
-                        SendMessageW(st.set_speed_slider, TBM_SETPOS, 1, clamped as LPARAM);
+                        SendMessageW(st.set_speed_slider, TBM_SETPOS, 1, slider_pos);
                         InvalidateRect(st.set_speed_slider, null(), 0);
                     }
                     st.save_config_silent();
@@ -8244,7 +8261,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         TRACKBAR_CLASSW,
         null(),
-        WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+        WS_CHILD | WS_TABSTOP | TBS_HORZ,
         0,
         0,
         200,
@@ -8272,7 +8289,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         TRACKBAR_CLASSW,
         null(),
-        WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+        WS_CHILD | WS_TABSTOP | TBS_HORZ,
         0,
         0,
         200,
@@ -8282,18 +8299,12 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         hinst,
         null(),
     );
-    let speed_range = ((MAX_MODE_SPEED as usize) << 16) | (MIN_MODE_SPEED as usize);
-    SendMessageW(
-        st.light_speed_slider,
-        TBM_SETRANGE,
-        1,
-        speed_range as LPARAM,
-    );
+    SendMessageW(st.light_speed_slider, TBM_SETRANGE, 1, (100 << 16) as LPARAM);
     SendMessageW(
         st.light_speed_slider,
         TBM_SETPOS,
         1,
-        st.config.speed_for_mode(st.config.mode) as LPARAM,
+        AppConfig::speed_to_slider(st.config.speed_for_mode(st.config.mode)) as LPARAM,
     );
 
     st.power_btn = CreateWindowExW(
@@ -8778,7 +8789,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         TRACKBAR_CLASSW,
         null(),
-        WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+        WS_CHILD | WS_TABSTOP | TBS_HORZ,
         0,
         0,
         200,
@@ -8806,7 +8817,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         0,
         TRACKBAR_CLASSW,
         null(),
-        WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+        WS_CHILD | WS_TABSTOP | TBS_HORZ,
         0,
         0,
         200,
@@ -8816,17 +8827,12 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         hinst,
         null(),
     );
-    SendMessageW(
-        st.set_speed_slider,
-        TBM_SETRANGE,
-        1,
-        speed_range as LPARAM,
-    );
+    SendMessageW(st.set_speed_slider, TBM_SETRANGE, 1, (100 << 16) as LPARAM);
     SendMessageW(
         st.set_speed_slider,
         TBM_SETPOS,
         1,
-        st.config.speed_for_mode(st.config.mode) as LPARAM,
+        AppConfig::speed_to_slider(st.config.speed_for_mode(st.config.mode)) as LPARAM,
     );
 
     st.theme_combo = CreateWindowExW(
@@ -9474,6 +9480,7 @@ fn control_plate(st: &AppState, ctrl: HWND) -> Option<(COLORREF, u8)> {
         st.bright_slider,
         st.contrast_slider,
         st.light_music_gain_slider,
+        st.light_speed_slider,
         st.power_btn,
         st.pos_kind_combo,
         st.pos_rotate_btn,
@@ -9499,6 +9506,7 @@ fn control_plate(st: &AppState, ctrl: HWND) -> Option<(COLORREF, u8)> {
         st.set_mode_add_btn,
         st.set_mode_reset_btn,
         st.set_music_gain_slider,
+        st.set_speed_slider,
         st.set_bg_chk,
         st.set_startup_chk,
         st.set_gpu_chk,
@@ -9517,6 +9525,8 @@ fn is_trackbar_ctrl(st: &AppState, ctrl: HWND) -> bool {
         || ctrl == st.contrast_slider
         || ctrl == st.light_music_gain_slider
         || ctrl == st.set_music_gain_slider
+        || ctrl == st.light_speed_slider
+        || ctrl == st.set_speed_slider
 }
 
 unsafe fn paint_control_backdrop(
@@ -10082,6 +10092,11 @@ unsafe fn handle_custom_draw(
 
         let bg_track_col = st.theme.surface_alt;
         let track_border = st.theme.border;
+        let fill_col = if disabled {
+            st.theme.muted
+        } else {
+            st.theme.accent
+        };
         let track_rc = RECT {
             left: track_l,
             top: track_t,
@@ -10097,7 +10112,7 @@ unsafe fn handle_custom_draw(
                 right: thumb_cx,
                 bottom: track_b,
             };
-            draw_rounded_box(mem_dc, &fill_rc, track_h, st.theme.accent, st.theme.accent);
+            draw_rounded_box(mem_dc, &fill_rc, track_h, fill_col, fill_col);
         }
 
         let thumb_r = if pressed || hot {
@@ -10105,7 +10120,9 @@ unsafe fn handle_custom_draw(
         } else {
             st.s(7).max(6)
         };
-        let outer_col = if pressed {
+        let outer_col = if disabled {
+            st.theme.muted
+        } else if pressed {
             st.theme.accent_pressed
         } else if hot {
             st.theme.accent_hover
