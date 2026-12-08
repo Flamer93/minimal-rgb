@@ -607,16 +607,27 @@ fn effective_gpu_mode(req: &ApplyRequest) -> HardwareMode {
     }
 }
 
+/// How many Blackwell zones to touch for one apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuZoneWriteMode {
+    /// Every zone (default; required for off, distinct zone colours, and periodic latch).
+    AllZones,
+    /// When all zones share one RGB, refresh only zone 0 (animation hot path).
+    /// Callers must still issue [`GpuZoneWriteMode::AllZones`] periodically and on colour changes.
+    SolidLeadZone,
+}
+
 fn apply_blackwell_pass<T: GpuI2cTransport>(
     transport: &mut T,
     gpu: &GpuDeviceInfo,
     req: &ApplyRequest,
     retry_delays_ms: &[u64],
+    zones: &[u8],
 ) -> Vec<u8> {
     let mut failed_zones = Vec::new();
     let brightness = req.effective_gpu_brightness();
     let effective_mode = effective_gpu_mode(req);
-    for zone in 0..gpu.zone_count {
+    for &zone in zones {
         let zc = req.effective_gpu_zone_rgb(zone as usize);
         let pkt = encode_blackwell_zone_packet(
             zone,
@@ -646,23 +657,35 @@ fn apply_to_gpu_with_transport<T: GpuI2cTransport>(
     gpu: &GpuDeviceInfo,
     req: &ApplyRequest,
 ) -> Result<(), String> {
+    apply_to_gpu_with_transport_mode(transport, gpu, req, GpuZoneWriteMode::AllZones)
+}
+
+fn apply_to_gpu_with_transport_mode<T: GpuI2cTransport>(
+    transport: &mut T,
+    gpu: &GpuDeviceInfo,
+    req: &ApplyRequest,
+    zone_mode: GpuZoneWriteMode,
+) -> Result<(), String> {
     let is_off = is_power_off_request(req);
     let retry_delays = if is_off {
         OFF_WRITE_RETRY_MS
     } else {
         LIVE_WRITE_RETRY_MS
     };
+    let solid_lead = matches!(zone_mode, GpuZoneWriteMode::SolidLeadZone);
+    let zones = blackwell_zones_to_write(gpu, req, solid_lead);
 
     match gpu.protocol {
         GpuRgbProtocol::GigabyteBlackwellRdna4 => {
-            let first_failed = apply_blackwell_pass(transport, gpu, req, retry_delays);
+            let first_failed = apply_blackwell_pass(transport, gpu, req, retry_delays, &zones);
 
             // When turning lights off, send a second confirmation pass after a short settle delay
             // so zones exiting an active hardware effect or rapid Music Sync stream reliably latch
             // Static (0, 0, 0).
             let final_failed = if is_off {
                 transport.sleep(BLACKWELL_OFF_CONFIRM_DELAY);
-                apply_blackwell_pass(transport, gpu, req, retry_delays)
+                let all = blackwell_zones_to_write(gpu, req, false);
+                apply_blackwell_pass(transport, gpu, req, retry_delays, &all)
             } else {
                 first_failed
             };
@@ -769,6 +792,69 @@ pub fn apply_to_gpu(gpu: &GpuDeviceInfo, req: &ApplyRequest) -> Result<(), Strin
     let _guard = gpu_i2c_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut adl = AdlSession::open().ok_or_else(|| "atiadlxx.dll unavailable".to_string())?;
     apply_to_gpu_with_transport(&mut adl, gpu, req)
+}
+
+/// Long-lived ADL I2C session for animation ticks. Opening `atiadlxx` every frame was a large
+/// fixed cost on top of per-zone bus time; keep one handle in the apply worker instead.
+pub struct GpuI2cSession {
+    adl: AdlSession,
+}
+
+impl GpuI2cSession {
+    pub fn open() -> Option<Self> {
+        AdlSession::open().map(|adl| Self { adl })
+    }
+
+    pub fn apply(&mut self, gpu: &GpuDeviceInfo, req: &ApplyRequest) -> Result<(), String> {
+        self.apply_mode(gpu, req, GpuZoneWriteMode::AllZones)
+    }
+
+    pub fn apply_mode(
+        &mut self,
+        gpu: &GpuDeviceInfo,
+        req: &ApplyRequest,
+        zone_mode: GpuZoneWriteMode,
+    ) -> Result<(), String> {
+        let _guard = gpu_i2c_lock().lock().unwrap_or_else(|e| e.into_inner());
+        apply_to_gpu_with_transport_mode(&mut self.adl, gpu, req, zone_mode)
+    }
+
+    /// Timing helper: one I2C write of a prebuilt Blackwell zone packet (no retries).
+    pub fn write_raw_blackwell_zone(
+        &mut self,
+        gpu: &GpuDeviceInfo,
+        zone: u8,
+        req: &ApplyRequest,
+    ) -> bool {
+        let _guard = gpu_i2c_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let zc = req.effective_gpu_zone_rgb(zone as usize);
+        let pkt = encode_blackwell_zone_packet(
+            zone,
+            effective_gpu_mode(req),
+            req.power_on,
+            zc.r,
+            zc.g,
+            zc.b,
+            req.effective_gpu_brightness(),
+        );
+        let mut buf = pkt;
+        self.adl
+            .i2c_write(gpu.adapter_idx, gpu.i2c_line, gpu.i2c_addr, &mut buf)
+    }
+}
+
+/// When every GPU zone resolves to the same RGB, Blackwell still needs each zone written once
+/// to latch — but animation ticks can refresh a single "lead" zone after an initial full pass
+/// if `solid_lead_only` is set. Default apply always writes all zones.
+fn blackwell_zones_to_write(gpu: &GpuDeviceInfo, req: &ApplyRequest, solid_lead_only: bool) -> Vec<u8> {
+    let n = gpu.zone_count.max(1);
+    let first = req.effective_gpu_zone_rgb(0);
+    let all_same = (1..n as usize).all(|z| req.effective_gpu_zone_rgb(z) == first);
+    if solid_lead_only && all_same && !is_power_off_request(req) {
+        vec![0]
+    } else {
+        (0..n).collect()
+    }
 }
 
 #[cfg(test)]
@@ -1063,6 +1149,17 @@ mod tests {
         apply_to_gpu_with_transport(&mut mock, &gpu, &req).unwrap();
         assert_eq!(mock.writes.len(), 6);
         assert!(mock.sleeps.is_empty());
+    }
+
+    #[test]
+    fn solid_lead_zone_mode_writes_only_zone_zero_when_colours_match() {
+        let mut mock = MockI2c::new();
+        let gpu = test_gpu();
+        let req = test_req(true, HardwareMode::Static, 80);
+        apply_to_gpu_with_transport_mode(&mut mock, &gpu, &req, GpuZoneWriteMode::SolidLeadZone)
+            .unwrap();
+        assert_eq!(mock.writes.len(), 1);
+        assert_eq!(mock.writes[0].3[9], 0);
     }
 
     #[test]

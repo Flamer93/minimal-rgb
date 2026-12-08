@@ -20,7 +20,7 @@ use rgb_core::{
 };
 use rgb_drivers::{
     apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, open_controller,
-    GpuDeviceInfo, MockController,
+    GpuDeviceInfo, GpuI2cSession, GpuZoneWriteMode, MockController,
 };
 use rgb_platform::{
     detect_conflicts, install_windows_app, installed_exe_path, is_startup_enabled,
@@ -167,6 +167,10 @@ const OPEN_ANIM_FADE_SECS: f32 = 0.18;
 const OPEN_ANIM_TOTAL_SECS: f32 = 1.24;
 const PILL_ANIM_TICK_MS: u32 = 16;
 const PILL_ANIM_SECS: f32 = 0.20;
+/// Full 6-zone GPU I2C is ~54 ms CPU on RX 9060 XT. Tray budget ~5% ⇒ ≤0.9 Hz.
+const GPU_TRAY_MIN_INTERVAL_MS: u64 = 1100;
+/// Window-open target ≥10 GPU updates/sec for 1-colour fades.
+const GPU_UI_MIN_INTERVAL_MS: u64 = 100;
 
 // Control IDs — Lighting tab
 const ID_HEX_EDIT: i32 = 101;
@@ -341,11 +345,11 @@ impl EffectEngine {
             let mut loopback: Option<WasapiLoopback> = None;
             let mut last_sent: Option<(Rgb, u8, Vec<Rgb>, Vec<(String, Vec<Rgb>)>, Vec<Rgb>)> =
                 None;
-            let mut frame_idx: u64 = 0;
             let started = Instant::now();
             let mut last_tick = Instant::now();
             let mut rot_phase: f32 = 0.0;
             let mut last_gpu_steady: Option<(Rgb, u8)> = None;
+            let mut last_gpu_send: Option<Instant> = None;
             let mut last_snap_gen: u64 = 0;
 
             while run_flag.load(Ordering::Relaxed) {
@@ -355,6 +359,7 @@ impl EffectEngine {
                 };
                 if snap.generation != last_snap_gen {
                     last_gpu_steady = None;
+                    last_gpu_send = None;
                     last_snap_gen = snap.generation;
                 }
                 let ui_hidden = hidden_ref.load(Ordering::Relaxed);
@@ -456,8 +461,9 @@ impl EffectEngine {
                         frame.gpu_zone_colors.clone(),
                     ));
                     // GPU with 2+ colours is locked to colour 1 — write it once, not every frame.
-                    // Single-colour GPU follows the board; keep ARGB smooth, but do not I2C
-                    // the card every animation tick when tray-hidden (that spiked tray CPU ~35%).
+                    // Single-colour GPU follows the board with a full 6-zone write (~54 ms CPU on
+                    // this card; lead-zone-only could not be confirmed). Time-based cadence:
+                    // window ≥10 Hz; tray ~0.9 Hz so one-core CPU stays around 5%.
                     let gpu_steady_key = if snap.palette.len() >= 2 {
                         snap.palette.first().copied().map(|c| (c, snap.brightness))
                     } else {
@@ -467,21 +473,27 @@ impl EffectEngine {
                         && match gpu_steady_key {
                             Some(key) => last_gpu_steady != Some(key),
                             None => {
-                                let every = if ui_hidden { 16u64 } else { 2 };
-                                frame_idx % every == 0
+                                let min_ms = if ui_hidden {
+                                    GPU_TRAY_MIN_INTERVAL_MS
+                                } else {
+                                    GPU_UI_MIN_INTERVAL_MS
+                                };
+                                last_gpu_send
+                                    .map(|t| t.elapsed() >= Duration::from_millis(min_ms))
+                                    .unwrap_or(true)
                             }
                         };
                     // Only remember a steady key after we actually queue a GPU write.
                     // Recording it while sync is off (or a write was skipped) left the card
                     // stuck on an old colour when the user later turned sync on or added swatches.
                     if send_gpu_this_frame {
+                        last_gpu_send = Some(Instant::now());
                         if let Some(key) = gpu_steady_key {
                             last_gpu_steady = Some(key);
                         }
                     } else if gpu_steady_key.is_none() {
                         last_gpu_steady = None;
                     }
-                    frame_idx = frame_idx.wrapping_add(1);
 
                     let mut req = rgb_core::ApplyRequest {
                         power_on: true,
@@ -839,6 +851,7 @@ impl AppState {
             let mut cached_gpu = initial_gpu;
             let mut last_gpu_redetect: Option<Instant> = None;
             let mut cached_board: Option<(String, Box<dyn Controller>)> = None;
+            let mut gpu_session: Option<GpuI2cSession> = None;
 
             while let Ok(first) = rx.recv() {
                 let latest_gen = worker_gen.load(Ordering::Acquire);
@@ -913,9 +926,24 @@ impl AppState {
                         }
 
                         if let Some(gpu_dev) = cached_gpu.clone() {
-                            match apply_to_gpu(&gpu_dev, &job.request) {
+                            if gpu_session.is_none() {
+                                gpu_session = GpuI2cSession::open();
+                            }
+                            // Always write every zone — lead-zone-only could not be confirmed on
+                            // this write-only Blackwell protocol (other zones would risk going stale).
+                            let apply_result = if let Some(session) = gpu_session.as_mut() {
+                                session.apply_mode(
+                                    &gpu_dev,
+                                    &job.request,
+                                    GpuZoneWriteMode::AllZones,
+                                )
+                            } else {
+                                apply_to_gpu(&gpu_dev, &job.request)
+                            };
+                            match apply_result {
                                 Ok(()) => synced_parts.push("GPU"),
                                 Err(first_err) => {
+                                    gpu_session = None;
                                     // Recover if ADL adapter index shifted (e.g. display wake/topology change)
                                     let mut recovered = false;
                                     if !job.is_animation_frame {
@@ -927,7 +955,17 @@ impl AppState {
                                             if let Ok(mut g) = gstore.lock() {
                                                 *g = Some(fresh.clone());
                                             }
-                                            if apply_to_gpu(&fresh, &job.request).is_ok() {
+                                            gpu_session = GpuI2cSession::open();
+                                            let ok = if let Some(session) = gpu_session.as_mut() {
+                                                session.apply_mode(
+                                                    &fresh,
+                                                    &job.request,
+                                                    GpuZoneWriteMode::AllZones,
+                                                )
+                                            } else {
+                                                apply_to_gpu(&fresh, &job.request)
+                                            };
+                                            if ok.is_ok() {
                                                 synced_parts.push("GPU");
                                                 recovered = true;
                                             }
