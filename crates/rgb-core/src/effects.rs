@@ -32,6 +32,29 @@ pub fn scale_effect_elapsed(elapsed_secs: f32, speed_pct: u16) -> f32 {
     elapsed_secs.max(0.0) * speed
 }
 
+/// Round a continuous level to `u8` with temporal dither so slow fades do not sit on one
+/// integer for hundreds of milliseconds then jump. `phase` should advance with the engine tick
+/// (e.g. milliseconds of effect time). Does not invent colours — only picks floor vs ceil.
+pub fn dither_u8(value: f32, phase: u32) -> u8 {
+    let v = value.clamp(0.0, 255.0);
+    let lo = v.floor();
+    let frac = v - lo;
+    if frac <= 1e-6 {
+        return lo as u8;
+    }
+    if frac >= 1.0 - 1e-6 {
+        return lo.ceil().min(255.0) as u8;
+    }
+    // Ordered dither from a cheap hash of the phase — stable within a tick, mixes across ticks.
+    let hash = phase.wrapping_mul(2654435761) ^ (phase >> 16);
+    let threshold = (hash & 0xFF) as f32 / 255.0;
+    if frac > threshold {
+        ((lo as u8).saturating_add(1)).min(255)
+    } else {
+        lo as u8
+    }
+}
+
 /// Returns `true` when `mode` with `palette_len` chosen colors should run through the
 /// lightweight software effect engine instead of single-color MCU offload.
 ///
@@ -164,11 +187,15 @@ pub fn evaluate_effect_frame(
         }
         HardwareMode::Breathing => {
             // Smooth 3.0s cosine breath; with 2+ colors, smoothly rotates around every fan ring.
+            // Floor 8% matches Music Sync ambient so gamma+remnant guard does not hold black for
+            // a long stretch then jump to the first visible multi-channel level.
             let breath_period = 3.0f32;
             let u = (t / breath_period).fract();
             let intensity = 0.5 * (1.0 - (u * TAU).cos());
-            let factor = 0.04 + 0.96 * intensity;
-            let bri = ((max_bri as f32) * factor).round().clamp(0.0, 100.0) as u8;
+            let factor = 0.08 + 0.92 * intensity;
+            let bri_f = (max_bri as f32) * factor;
+            let phase = (t * 1000.0).floor() as u32;
+            let bri = dither_u8(bri_f, phase).min(100);
             if palette.len() > 1 {
                 let rot_phase = (t / 4.2).rem_euclid(1.0);
                 let fan_led_colors = build_rotating_fan_ring(palette, leds_per_fan, rot_phase);
@@ -774,10 +801,56 @@ mod tests {
         let peak = evaluate_effect_frame(HardwareMode::Breathing, &pal, 1.5, 100, 12);
         let trough = evaluate_effect_frame(HardwareMode::Breathing, &pal, 0.0, 100, 12);
         assert_eq!(peak.brightness, 100);
-        assert_eq!(trough.brightness, 4);
+        assert_eq!(trough.brightness, 8);
         assert_eq!(peak.fan_led_colors.len(), 12);
         assert!(peak.zone_colors.is_empty());
         assert!(peak.fan_led_colors.iter().all(|c| c.b == 0));
+    }
+
+    #[test]
+    fn dither_u8_picks_floor_or_ceil_only() {
+        for phase in 0..64u32 {
+            let d = dither_u8(10.35, phase);
+            assert!(d == 10 || d == 11, "phase {phase} -> {d}");
+        }
+        assert_eq!(dither_u8(10.0, 0), 10);
+        assert_eq!(dither_u8(0.0, 99), 0);
+    }
+
+    #[test]
+    fn breathing_slow_fade_visits_many_brightness_steps() {
+        // One breath at 0.25× is 12 s of wall time; sample like the engine (45 ms ticks).
+        let pal = [Rgb::new(0xFF, 0xD1, 0x8D)];
+        let mut bri_levels = std::collections::BTreeSet::new();
+        let mut max_step = 0u8;
+        let mut prev: Option<u8> = None;
+        let mut wall = 0.0_f32;
+        while wall < 12.0 {
+            let f = evaluate_effect_frame(
+                HardwareMode::Breathing,
+                &pal,
+                scale_effect_elapsed(wall, 25),
+                100,
+                12,
+            );
+            bri_levels.insert(f.brightness);
+            if let Some(p) = prev {
+                max_step = max_step.max(p.abs_diff(f.brightness));
+            }
+            prev = Some(f.brightness);
+            wall += 0.045;
+        }
+        assert!(
+            bri_levels.len() >= 40,
+            "expected a dense brightness ramp, got {}",
+            bri_levels.len()
+        );
+        assert!(
+            max_step <= 3,
+            "adjacent 45 ms samples should not jump more than a few brightness steps (got {max_step})"
+        );
+        assert!(bri_levels.contains(&8) || bri_levels.iter().any(|&b| b <= 10));
+        assert!(bri_levels.contains(&100) || bri_levels.iter().any(|&b| b >= 95));
     }
 
     #[test]

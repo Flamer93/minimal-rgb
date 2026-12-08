@@ -307,9 +307,11 @@ struct EffectEngine {
 }
 
 fn rgb_slice_changed(a: &[Rgb], b: &[Rgb]) -> bool {
+    // Threshold 1: at slow Speed a 2-step gate held the same frame for hundreds of ms
+    // then jumped, which read as chunky brightness / colour fades.
     a.len() != b.len()
         || a.iter().zip(b.iter()).any(|(x, y)| {
-            x.r.abs_diff(y.r) >= 2 || x.g.abs_diff(y.g) >= 2 || x.b.abs_diff(y.b) >= 2
+            x.r.abs_diff(y.r) >= 1 || x.g.abs_diff(y.g) >= 1 || x.b.abs_diff(y.b) >= 1
         })
 }
 
@@ -433,10 +435,12 @@ impl EffectEngine {
                 let changed = match last_sent {
                     None => true,
                     Some((pr, pb, ref pf, ref ph, ref pg)) => {
-                        pr.r.abs_diff(frame.primary_color.r) >= 2
-                            || pr.g.abs_diff(frame.primary_color.g) >= 2
-                            || pr.b.abs_diff(frame.primary_color.b) >= 2
-                            || pb.abs_diff(frame.brightness) >= 2
+                        // Any 1-level change is a real frame — skipping ±1 at 0.25× made
+                        // Breathing / Cycle sit for ~500 ms then jump several steps.
+                        pr.r.abs_diff(frame.primary_color.r) >= 1
+                            || pr.g.abs_diff(frame.primary_color.g) >= 1
+                            || pr.b.abs_diff(frame.primary_color.b) >= 1
+                            || pb.abs_diff(frame.brightness) >= 1
                             || rgb_slice_changed(pf, &frame.fan_led_colors)
                             || header_strips_changed(ph, &frame.header_led_colors)
                             || rgb_slice_changed(pg, &frame.gpu_zone_colors)
@@ -452,7 +456,8 @@ impl EffectEngine {
                         frame.gpu_zone_colors.clone(),
                     ));
                     // GPU with 2+ colours is locked to colour 1 — write it once, not every frame.
-                    // Single-colour GPU still follows the board at half the ARGB rate.
+                    // Single-colour GPU follows the board; keep ARGB smooth, but do not I2C
+                    // the card every animation tick when tray-hidden (that spiked tray CPU ~35%).
                     let gpu_steady_key = if snap.palette.len() >= 2 {
                         snap.palette.first().copied().map(|c| (c, snap.brightness))
                     } else {
@@ -461,7 +466,10 @@ impl EffectEngine {
                     let send_gpu_this_frame = snap.sync_gpu
                         && match gpu_steady_key {
                             Some(key) => last_gpu_steady != Some(key),
-                            None => frame_idx % 2 == 0,
+                            None => {
+                                let every = if ui_hidden { 16u64 } else { 2 };
+                                frame_idx % every == 0
+                            }
                         };
                     // Only remember a steady key after we actually queue a GPU write.
                     // Recording it while sync is off (or a write was skipped) left the card
@@ -514,15 +522,10 @@ impl EffectEngine {
                     });
                 }
 
-                // Slower ticks when the UI is in the tray, when Static is rotating a
-                // multi-colour ring, or when the last frame did not need a hardware write.
-                let sleep_ms = if !changed {
-                    if ui_hidden {
-                        2_000
-                    } else {
-                        500
-                    }
-                } else if snap.mode == HardwareMode::Static {
+                // Keep a steady tick so Speed only stretches the effect phase, never the
+                // frame interval. Sleeping 500–2000 ms on "unchanged" made slow fades hold
+                // then jump. Writes still only happen when `changed` above.
+                let sleep_ms = if snap.mode == HardwareMode::Static {
                     if ui_hidden {
                         150
                     } else {
