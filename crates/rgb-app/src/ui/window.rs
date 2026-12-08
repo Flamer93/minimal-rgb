@@ -9509,6 +9509,11 @@ fn is_trackbar_ctrl(st: &AppState, ctrl: HWND) -> bool {
 /// Show/hide Amp vs Speed without an intermediate stock-trackbar paint (white channel line).
 /// Hide the outgoing control first (no redraw), enable/position the incoming while hidden,
 /// then show with `SWP_NOREDRAW` and invalidate so only our custom-draw path paints.
+///
+/// Important: do **not** use `IsWindowVisible` to decide whether to clear `WS_VISIBLE`.
+/// While the main window is still hidden (`WM_CREATE` → `start_open_animation`),
+/// `IsWindowVisible(child)` is false even when the child itself has `WS_VISIBLE` —
+/// skipping the hide left Speed painted on top of the open splash.
 unsafe fn swap_rate_sliders(
     amp: HWND,
     speed: HWND,
@@ -9516,8 +9521,11 @@ unsafe fn swap_rate_sliders(
     want_speed: bool,
     speed_enabled: bool,
 ) {
+    let style_visible = |h: HWND| -> bool {
+        !h.is_null() && (GetWindowLongPtrW(h, GWL_STYLE) & WS_VISIBLE as isize) != 0
+    };
     let hide = |h: HWND| {
-        if h.is_null() || IsWindowVisible(h) == 0 {
+        if !style_visible(h) {
             return;
         }
         SetWindowPos(
@@ -9534,7 +9542,7 @@ unsafe fn swap_rate_sliders(
         if h.is_null() {
             return;
         }
-        if IsWindowVisible(h) == 0 {
+        if !style_visible(h) {
             SetWindowPos(
                 h,
                 null_mut(),
