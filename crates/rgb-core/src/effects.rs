@@ -229,15 +229,19 @@ pub fn evaluate_effect_frame(
             for i in 0..n {
                 let led_t = i as f32 / n as f32;
                 let dist = (head - led_t).rem_euclid(1.0);
-                let (c, bri_pct) = if dist < trail_len {
+                let led = if dist < trail_len {
                     let u = 1.0 - dist / trail_len;
                     let intensity = (u * u).clamp(0.0, 1.0);
                     let mixed = head_color.lerp(trail_color, 1.0 - intensity);
-                    (mixed, (8.0 + 92.0 * intensity).round() as u8)
+                    // Trail floor stays high enough that scale_gamma keeps proportion;
+                    // remnant guard still blacks any single-channel collapse.
+                    mixed.scale_gamma((8.0 + 92.0 * intensity).round() as u8)
                 } else {
-                    (head_color, 6u8)
+                    // Background between head/trail is truly off — never a dim floor
+                    // that gamma-rounds warm colours to a red (1,0,0) remnant.
+                    Rgb::BLACK
                 };
-                fan_led_colors.push(c.scale_gamma(bri_pct));
+                fan_led_colors.push(led);
             }
             // 12V / primary follows LED 0 — pulses as the head sweeps past.
             let primary = fan_led_colors.first().copied().unwrap_or(head_color);
@@ -528,6 +532,40 @@ mod tests {
         let max_l = f.fan_led_colors.iter().copied().map(lum).max().unwrap();
         let min_l = f.fan_led_colors.iter().copied().map(lum).min().unwrap();
         assert!(max_l > min_l * 3, "head should outshine the trail ({max_l} vs {min_l})");
+        assert_eq!(min_l, 0, "background LEDs between the trail must be truly off");
+    }
+
+    #[test]
+    fn comet_background_is_black_not_a_red_remnant() {
+        let peach = Rgb::new(0xFF, 0xD1, 0x8D);
+        let orange = Rgb::new(0xFF, 0x6B, 0x00);
+        let pals: [&[Rgb]; 3] = [
+            &[peach],
+            &[orange],
+            &[peach, Rgb::new(0, 80, 255)],
+        ];
+        for pal in pals {
+            for step in 0..12 {
+                let f = evaluate_effect_frame(
+                    HardwareMode::Comet,
+                    pal,
+                    step as f32 * 0.15,
+                    100,
+                    16,
+                );
+                assert!(
+                    f.fan_led_colors.iter().any(|c| *c == Rgb::BLACK),
+                    "comet must keep true-off background LEDs"
+                );
+                for c in &f.fan_led_colors {
+                    let n = u8::from(c.r > 0) + u8::from(c.g > 0) + u8::from(c.b > 0);
+                    assert!(
+                        !(n == 1 && c.r > 0 && c.g == 0 && c.b == 0),
+                        "comet must not emit red remnant {c}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -86,7 +86,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ICON_SMALL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON,
     LR_DEFAULTCOLOR, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG, SM_CXICON, SM_CXSMICON, SM_CYICON,
     SM_CYSMICON,
-    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SW_HIDE, SW_RESTORE, SW_SHOW, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE,
     WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_ENABLE,
@@ -2502,36 +2503,17 @@ impl AppState {
             if !self.set_quit_btn.is_null() {
                 ShowWindow(self.set_quit_btn, show_footer);
             }
-            if !self.light_music_gain_slider.is_null() {
-                let show_gain = if !splash
-                    && self.active_tab == ActiveTab::Lighting
-                    && self.config.mode == HardwareMode::MusicSync
-                {
-                    SW_SHOW
-                } else {
-                    SW_HIDE
-                };
-                ShowWindow(self.light_music_gain_slider, show_gain);
-            }
-            if !self.light_speed_slider.is_null() {
-                let show_speed = if !splash
-                    && self.active_tab == ActiveTab::Lighting
-                    && self.config.mode != HardwareMode::MusicSync
-                {
-                    SW_SHOW
-                } else {
-                    SW_HIDE
-                };
-                ShowWindow(self.light_speed_slider, show_speed);
-                EnableWindow(
-                    self.light_speed_slider,
-                    if self.config.speed_control_enabled() {
-                        1
-                    } else {
-                        0
-                    },
-                );
-            }
+            // Amp ↔ Speed swap must never flash the stock trackbar (white channel line).
+            let lighting_tab = !splash && self.active_tab == ActiveTab::Lighting;
+            let want_amp = lighting_tab && self.config.mode == HardwareMode::MusicSync;
+            let want_speed = lighting_tab && self.config.mode != HardwareMode::MusicSync;
+            swap_rate_sliders(
+                self.light_music_gain_slider,
+                self.light_speed_slider,
+                want_amp,
+                want_speed,
+                self.config.speed_control_enabled(),
+            );
 
             for h in [
                 self.pos_sweep_combo,
@@ -2624,36 +2606,16 @@ impl AppState {
                     ShowWindow(h, show_set);
                 }
             }
-            if !self.set_music_gain_slider.is_null() {
-                let show_amp = if !splash
-                    && self.active_tab == ActiveTab::Settings
-                    && self.config.mode == HardwareMode::MusicSync
-                {
-                    SW_SHOW
-                } else {
-                    SW_HIDE
-                };
-                ShowWindow(self.set_music_gain_slider, show_amp);
-            }
-            if !self.set_speed_slider.is_null() {
-                let show_speed = if !splash
-                    && self.active_tab == ActiveTab::Settings
-                    && self.config.mode != HardwareMode::MusicSync
-                {
-                    SW_SHOW
-                } else {
-                    SW_HIDE
-                };
-                ShowWindow(self.set_speed_slider, show_speed);
-                EnableWindow(
-                    self.set_speed_slider,
-                    if self.config.speed_control_enabled() {
-                        1
-                    } else {
-                        0
-                    },
-                );
-            }
+            let settings_tab = !splash && self.active_tab == ActiveTab::Settings;
+            let want_amp = settings_tab && self.config.mode == HardwareMode::MusicSync;
+            let want_speed = settings_tab && self.config.mode != HardwareMode::MusicSync;
+            swap_rate_sliders(
+                self.set_music_gain_slider,
+                self.set_speed_slider,
+                want_amp,
+                want_speed,
+                self.config.speed_control_enabled(),
+            );
         }
     }
 
@@ -2973,13 +2935,14 @@ impl AppState {
                 self.light_speed_slider
             };
             if !slider.is_null() {
+                // bRepaint=0 — a stock paint here is the white flash Duane saw on Amp↔Speed.
                 MoveWindow(
                     slider,
                     pad + lbl_w,
                     y,
                     inner_w - lbl_w - pct_w,
                     self.s(28),
-                    1,
+                    0,
                 );
             }
         }
@@ -3416,7 +3379,7 @@ impl AppState {
                         amp_y,
                         (card_r - ctl_x - amp_val_w + track_inset).max(self.s(180)),
                         field_h,
-                        1,
+                        0,
                     );
                 }
             }
@@ -8966,6 +8929,17 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         hinst,
         null(),
     );
+
+    for h in [
+        st.bright_slider,
+        st.contrast_slider,
+        st.light_music_gain_slider,
+        st.light_speed_slider,
+        st.set_music_gain_slider,
+        st.set_speed_slider,
+    ] {
+        install_trackbar_chrome(h);
+    }
 }
 
 unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
@@ -9527,6 +9501,126 @@ fn is_trackbar_ctrl(st: &AppState, ctrl: HWND) -> bool {
         || ctrl == st.set_music_gain_slider
         || ctrl == st.light_speed_slider
         || ctrl == st.set_speed_slider
+}
+
+/// Show/hide Amp vs Speed without an intermediate stock-trackbar paint (white channel line).
+/// Hide the outgoing control first (no redraw), enable/position the incoming while hidden,
+/// then show with `SWP_NOREDRAW` and invalidate so only our custom-draw path paints.
+unsafe fn swap_rate_sliders(
+    amp: HWND,
+    speed: HWND,
+    want_amp: bool,
+    want_speed: bool,
+    speed_enabled: bool,
+) {
+    let hide = |h: HWND| {
+        if h.is_null() || IsWindowVisible(h) == 0 {
+            return;
+        }
+        SetWindowPos(
+            h,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_NOREDRAW,
+        );
+    };
+    let show = |h: HWND| {
+        if h.is_null() {
+            return;
+        }
+        if IsWindowVisible(h) == 0 {
+            SetWindowPos(
+                h,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOZORDER
+                    | SWP_NOACTIVATE
+                    | SWP_SHOWWINDOW
+                    | SWP_NOREDRAW,
+            );
+        }
+        InvalidateRect(h, null(), 0);
+    };
+
+    if !want_amp {
+        hide(amp);
+    }
+    if !want_speed {
+        hide(speed);
+    }
+    if !speed.is_null() {
+        EnableWindow(speed, if speed_enabled { 1 } else { 0 });
+    }
+    if want_amp {
+        show(amp);
+    }
+    if want_speed {
+        show(speed);
+    }
+}
+
+fn trackbar_old_proc_prop() -> &'static [u16] {
+    static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    NAME.get_or_init(|| to_wide("MinimalRgbTrackbarProc"))
+}
+
+/// Kill the stock trackbar's white erase/channel flash. Paint still goes through
+/// the parent's `NM_CUSTOMDRAW` (`CDRF_SKIPDEFAULT`).
+unsafe fn install_trackbar_chrome(trackbar: HWND) {
+    if trackbar.is_null() {
+        return;
+    }
+    let prop = trackbar_old_proc_prop().as_ptr();
+    if !GetPropW(trackbar, prop).is_null() {
+        return;
+    }
+    let proc_addr = trackbar_chrome_proc as *const () as isize;
+    let old = SetWindowLongPtrW(trackbar, GWLP_WNDPROC, proc_addr);
+    SetPropW(trackbar, prop, old as _);
+}
+
+unsafe extern "system" fn trackbar_chrome_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let prop = trackbar_old_proc_prop().as_ptr();
+    let old = GetPropW(hwnd, prop);
+    let old_proc: WNDPROC = if old.is_null() {
+        None
+    } else {
+        Some(core::mem::transmute(old))
+    };
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_NCDESTROY => {
+            if let Some(proc) = old_proc {
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc as *const () as isize);
+            }
+            RemovePropW(hwnd, prop);
+            if let Some(proc) = old_proc {
+                CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        _ => {
+            if let Some(proc) = old_proc {
+                CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+    }
 }
 
 unsafe fn paint_control_backdrop(

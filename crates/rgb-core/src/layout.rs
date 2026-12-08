@@ -701,12 +701,7 @@ pub fn sample_spatial_wave_color(palette: &[Rgb], spatial_t: f32, time_phase: f3
             // Single-color spatial wave: travel a smooth brightness crest while preserving exact hue.
             let crest = 0.5 * (1.0 + (phase * core::f32::consts::TAU).cos());
             let factor = 0.22 + 0.78 * crest;
-            let c = palette[0];
-            Rgb::new(
-                (f32::from(c.r) * factor).round().clamp(0.0, 255.0) as u8,
-                (f32::from(c.g) * factor).round().clamp(0.0, 255.0) as u8,
-                (f32::from(c.b) * factor).round().clamp(0.0, 255.0) as u8,
-            )
+            palette[0].scale_linear(factor)
         }
         _ => Rgb::sample_palette_fan(palette, phase),
     }
@@ -736,12 +731,7 @@ pub fn sample_spatial_sweep_color(palette: &[Rgb], spatial_t: f32, elapsed_cycle
                 0.0
             };
             let factor = 0.15 + 0.85 * glow;
-            let c = palette[0];
-            Rgb::new(
-                (f32::from(c.r) * factor).round().clamp(0.0, 255.0) as u8,
-                (f32::from(c.g) * factor).round().clamp(0.0, 255.0) as u8,
-                (f32::from(c.b) * factor).round().clamp(0.0, 255.0) as u8,
-            )
+            palette[0].scale_linear(factor)
         }
         n => {
             let step = (cyc.floor() as usize) % n;

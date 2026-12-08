@@ -65,6 +65,10 @@ impl Rgb {
 
     /// Apply perceptual brightness scaling (`0..=100`) using gamma 2.2 so low
     /// brightness levels look visually smooth on LEDs instead of washed out.
+    ///
+    /// When rounding would collapse a multi-channel colour to a single-channel
+    /// remnant (e.g. warm peach at 6% → `(1,0,0)` red), returns black instead —
+    /// never a false tint on dim floors / troughs / comet background.
     pub fn scale_gamma(self, brightness_pct: u8) -> Self {
         let pct = brightness_pct.min(100);
         if pct == 0 {
@@ -74,10 +78,34 @@ impl Rgb {
             return self;
         }
         let factor = (f64::from(pct) / 100.0).powf(2.2);
-        Self {
+        self.scale_channels(factor)
+    }
+
+    /// Linear `0.0..=1.0` channel scale with the same single-channel-remnant guard
+    /// as [`Self::scale_gamma`] (used by Wave/Sweep spatial troughs).
+    pub fn scale_linear(self, factor: f32) -> Self {
+        let f = f64::from(factor.clamp(0.0, 1.0));
+        if f <= 0.0 {
+            return Self::BLACK;
+        }
+        if f >= 1.0 {
+            return self;
+        }
+        self.scale_channels(f)
+    }
+
+    fn scale_channels(self, factor: f64) -> Self {
+        let out = Self {
             r: scale_channel(self.r, factor),
             g: scale_channel(self.g, factor),
             b: scale_channel(self.b, factor),
+        };
+        let src_n = u8::from(self.r > 0) + u8::from(self.g > 0) + u8::from(self.b > 0);
+        let out_n = u8::from(out.r > 0) + u8::from(out.g > 0) + u8::from(out.b > 0);
+        if src_n >= 2 && out_n == 1 {
+            Self::BLACK
+        } else {
+            out
         }
     }
 
@@ -349,6 +377,31 @@ mod tests {
         // Zero channels stay zero
         let pure_red = Rgb::new(255, 0, 0).scale_gamma(50);
         assert_eq!(pure_red, Rgb::new(55, 0, 0));
+    }
+
+    #[test]
+    fn low_gamma_never_leaves_a_single_channel_remnant() {
+        let peach = Rgb::new(0xFF, 0xD1, 0x8D);
+        let orange = Rgb::new(0xFF, 0x6B, 0x00);
+        let cool = Rgb::new(0xC8, 0xDC, 0xFF);
+        let blue = Rgb::new(0, 80, 255);
+        for pct in [1u8, 2, 4, 6, 8, 10] {
+            for c in [peach, orange, cool, blue] {
+                let out = c.scale_gamma(pct);
+                let src_n = u8::from(c.r > 0) + u8::from(c.g > 0) + u8::from(c.b > 0);
+                let out_n = u8::from(out.r > 0) + u8::from(out.g > 0) + u8::from(out.b > 0);
+                assert!(
+                    !(src_n >= 2 && out_n == 1),
+                    "{c} @{pct}% collapsed to {out}"
+                );
+            }
+        }
+        // Pure single-channel colours may still dim to a single channel.
+        assert_eq!(Rgb::new(255, 0, 0).scale_gamma(6), Rgb::new(1, 0, 0));
+        // Peach / orange at the old Comet / Breathing floor become true off.
+        assert_eq!(peach.scale_gamma(6), Rgb::BLACK);
+        assert_eq!(orange.scale_gamma(6), Rgb::BLACK);
+        assert_eq!(orange.scale_gamma(8), Rgb::BLACK);
     }
 
     #[test]
