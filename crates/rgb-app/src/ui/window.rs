@@ -648,7 +648,7 @@ struct DeviceReadout {
     colors: Vec<Rgb>,
 }
 
-/// Lerp brightness + contrast when switching colour pills.
+/// Lerp brightness + contrast when switching colour pills or Preset/Custom swatches.
 #[derive(Clone, Copy)]
 struct SlotParamAnim {
     start: Instant,
@@ -656,8 +656,17 @@ struct SlotParamAnim {
     to_bri: u8,
     from_contrast: u8,
     to_contrast: u8,
-    /// Slot receiving the animated contrast (destination pill).
+    /// Mode-palette slot receiving the animated contrast (destination).
     slot: usize,
+}
+
+/// Which colour source owns the live Brightness/Contrast sliders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColourSource {
+    /// Mode colour pill (Color 1 / Color 2 / …).
+    ModeSlot,
+    Preset(usize),
+    Custom(usize),
 }
 
 struct AppState {
@@ -731,8 +740,10 @@ struct AppState {
     pill_anim_fade_in: Option<usize>,
     pill_anim_fade_out: Option<(RECT, Rgb, String)>,
     pill_anim_add: Option<(RECT, bool)>,
-    /// Smooth bri/contrast slide when switching colour pills.
+    /// Smooth bri/contrast slide when switching colour pills or Preset/Custom swatches.
     slot_param_anim: Option<SlotParamAnim>,
+    /// Preset/Custom swatch that owns the current bri/contrast memory (if any).
+    colour_source: ColourSource,
     wheel_rect: RECT,
     /// Lighting mode pills under the colour wheel (same list/order as the Settings dropdown).
     mode_row_rects: [RECT; 12],
@@ -1160,6 +1171,7 @@ impl AppState {
             pill_anim_fade_out: None,
             pill_anim_add: None,
             slot_param_anim: None,
+            colour_source: ColourSource::ModeSlot,
             wheel_rect: zero_rect(),
             mode_row_rects: [zero_rect(); 12],
             preview_swatch_rect: zero_rect(),
@@ -1752,20 +1764,50 @@ impl AppState {
     fn select_color_slot(&mut self, hwnd: HWND, slot: u8) {
         let n = self.config.active_mode_colors().len().max(1);
         let new_slot = (slot as usize).min(n - 1);
-        if new_slot == self.active_color_slot as usize {
+        if new_slot == self.active_color_slot as usize
+            && self.colour_source == ColourSource::ModeSlot
+        {
             return;
         }
-        // Capture currently displayed values (mid-anim is fine) before switching.
-        let from_bri = self.displayed_brightness();
-        let from_contrast = self.displayed_contrast();
+        self.colour_source = ColourSource::ModeSlot;
         self.finish_slot_param_anim(hwnd, false);
         self.active_color_slot = new_slot as u8;
         self.hsv = self.editing_color().to_hsv();
         self.sync_color_inputs(null_mut());
         let to_bri = self.config.active_slot_brightness(new_slot);
         let to_contrast = self.config.active_slot_contrast(new_slot);
+        self.start_bri_contrast_anim(hwnd, to_bri, to_contrast);
+    }
+
+    /// Apply a Preset/Custom colour into the active mode slot and restore that swatch's bri/contrast.
+    fn apply_swatch_colour(
+        &mut self,
+        hwnd: HWND,
+        colour: Rgb,
+        to_bri: u8,
+        to_contrast: u8,
+        source: ColourSource,
+    ) {
+        self.finish_slot_param_anim(hwnd, false);
+        self.colour_source = source;
+        self.set_editing_color(colour);
+        self.hsv = colour.to_hsv();
+        self.config.power_on = true;
+        self.sync_color_inputs(null_mut());
+        self.sync_power_button();
+        self.start_bri_contrast_anim(hwnd, to_bri.min(100), to_contrast.min(100));
+        // Live LEDs: colour changes immediately; bri/contrast lerp via the anim timer.
+        self.send_apply(hwnd, false);
+    }
+
+    fn start_bri_contrast_anim(&mut self, hwnd: HWND, to_bri: u8, to_contrast: u8) {
+        let from_bri = self.displayed_brightness();
+        let from_contrast = self.displayed_contrast();
+        let slot = self.editing_slot();
         if from_bri == to_bri && from_contrast == to_contrast {
             self.config.brightness = to_bri;
+            self.config.set_active_slot_contrast(slot, to_contrast);
+            self.config.set_active_slot_brightness(slot, to_bri);
             self.sync_brightness_slider();
             self.sync_contrast_slider();
             unsafe {
@@ -1779,7 +1821,7 @@ impl AppState {
             to_bri,
             from_contrast,
             to_contrast,
-            slot: new_slot,
+            slot,
         });
         self.apply_slot_param_progress(hwnd, 0.0);
         unsafe {
@@ -1790,6 +1832,21 @@ impl AppState {
                 None,
             );
             InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    /// Mirror live bri/contrast onto the focused Preset/Custom swatch (mode slot always updated).
+    fn remember_source_bri_contrast(&mut self, bri: u8, contrast: u8) {
+        match self.colour_source {
+            ColourSource::ModeSlot => {}
+            ColourSource::Preset(i) => {
+                self.config.set_preset_slot_brightness(i, bri);
+                self.config.set_preset_slot_contrast(i, contrast);
+            }
+            ColourSource::Custom(i) => {
+                self.config.set_custom_slot_brightness(i, bri);
+                self.config.set_custom_slot_contrast(i, contrast);
+            }
         }
     }
 
@@ -1905,6 +1962,7 @@ impl AppState {
         if apply_end {
             self.config
                 .set_active_slot_brightness(anim.slot, anim.to_bri);
+            self.remember_source_bri_contrast(anim.to_bri, anim.to_contrast);
             self.sync_brightness_slider();
             self.sync_contrast_slider();
             self.schedule_live_preview(hwnd);
@@ -1926,6 +1984,7 @@ impl AppState {
         let contrast = self.config.active_slot_contrast(anim.slot);
         self.config.set_active_slot_contrast(anim.slot, contrast);
         self.config.set_active_slot_brightness(anim.slot, bri);
+        self.remember_source_bri_contrast(bri, contrast);
     }
 
     fn sync_speed_sliders(&self) {
@@ -4038,6 +4097,7 @@ impl AppState {
         self.hsv.s = s;
         self.hsv.v = 1.0;
         let rgb = self.hsv.to_rgb();
+        self.colour_source = ColourSource::ModeSlot;
         self.set_editing_color(rgb);
         self.config.power_on = true;
         self.sync_color_inputs(null_mut());
@@ -4049,6 +4109,7 @@ impl AppState {
     }
 
     fn set_color_and_apply_now(&mut self, hwnd: HWND, c: Rgb, skip_ctrl: HWND) {
+        self.colour_source = ColourSource::ModeSlot;
         self.set_editing_color(c);
         self.hsv = c.to_hsv();
         self.config.power_on = true;
@@ -4062,14 +4123,26 @@ impl AppState {
 
     fn save_current_to_next_custom_slot(&mut self, hwnd: HWND) {
         let c = self.editing_color();
-        if let Some(empty_idx) = self.config.custom_colors.iter().position(|s| s.is_none()) {
+        let bri = self.config.brightness.min(100);
+        let contrast = self.config.active_slot_contrast(self.editing_slot());
+        let dest = if let Some(empty_idx) = self.config.custom_colors.iter().position(|s| s.is_none())
+        {
             self.config.custom_colors[empty_idx] = Some(c);
+            self.config.set_custom_slot_brightness(empty_idx, bri);
+            self.config.set_custom_slot_contrast(empty_idx, contrast);
+            empty_idx
         } else {
             for i in (1..CUSTOM_COLOR_SLOTS).rev() {
                 self.config.custom_colors[i] = self.config.custom_colors[i - 1];
+                self.config.custom_brightnesses[i] = self.config.custom_brightnesses[i - 1];
+                self.config.custom_contrasts[i] = self.config.custom_contrasts[i - 1];
             }
             self.config.custom_colors[0] = Some(c);
-        }
+            self.config.set_custom_slot_brightness(0, bri);
+            self.config.set_custom_slot_contrast(0, contrast);
+            0
+        };
+        self.colour_source = ColourSource::Custom(dest);
         self.save_config_silent();
         unsafe {
             InvalidateRect(hwnd, null(), 0);
@@ -4428,9 +4501,6 @@ impl AppState {
         );
         let muted = blend_colorref(self.theme.bg, self.theme.muted, opacity);
         let alpha = (self.theme.card_alpha as f32 * opacity).round() as u8;
-        if selected && opacity > 0.85 {
-            draw_soft_glow_ellipse(hdc, rect, col_ref, self.theme.dark, true);
-        }
         let pill_gap = self.s(8);
         draw_frosted_box(
             hdc,
@@ -4578,17 +4648,6 @@ impl AppState {
 
         let wheel_side = (self.wheel_rect.right - self.wheel_rect.left).max(1);
 
-        // Soft colour bloom behind the wheel so the hero picker feels lit.
-        if self.config.power_on {
-            draw_soft_glow_ellipse(
-                hdc,
-                &self.wheel_rect,
-                rgb_to_colorref(active_col),
-                self.theme.dark,
-                true,
-            );
-        }
-
         // Wheel is always drawn at full HSV value; Brightness handles dimming.
         self.bitmaps.ensure_size(hdc, wheel_side);
         self.bitmaps.render_wheel_if_needed(1.0);
@@ -4702,7 +4761,10 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         for (i, &(_name, c)) in PRESET_SWATCHES.iter().enumerate() {
-            let active = active_col == c && self.config.power_on;
+            let active = match self.colour_source {
+                ColourSource::Preset(idx) => idx == i && self.config.power_on,
+                _ => false,
+            };
             self.paint_color_swatch(hdc, &self.preset_rects[i], c, active);
         }
 
@@ -4724,7 +4786,12 @@ impl AppState {
         for (i, slot) in self.config.custom_colors.iter().enumerate() {
             let r = self.custom_rects[i];
             if let Some(c) = *slot {
-                let active = active_col == c && self.config.power_on;
+                let active = match self.colour_source {
+                    ColourSource::Custom(idx) => idx == i && self.config.power_on,
+                    // Fallback ring when editing via wheel/pill and colours match.
+                    ColourSource::ModeSlot => active_col == c && self.config.power_on,
+                    ColourSource::Preset(_) => false,
+                };
                 self.paint_color_swatch(hdc, &r, c, active);
             } else {
                 draw_swatch(hdc, &r, self.s(radii::MD), self.theme.surface, self.theme.border, 1, 0);
@@ -5004,9 +5071,6 @@ impl AppState {
             self.theme.muted
         };
         let h = (rect.bottom - rect.top).max(1);
-        if selected {
-            draw_soft_glow_ellipse(hdc, rect, live, self.theme.dark, false);
-        }
         draw_frosted_box(
             hdc,
             rect,
@@ -8002,16 +8066,37 @@ unsafe extern "system" fn wnd_proc(
                 }
                 for (i, r) in st.preset_rects.iter().enumerate() {
                     if pt_in_rect(x, y, r) {
-                        st.set_color_and_apply_now(hwnd, PRESET_SWATCHES[i].1, null_mut());
+                        let bri = st.config.preset_slot_brightness(i);
+                        let contrast = st.config.preset_slot_contrast(i);
+                        st.apply_swatch_colour(
+                            hwnd,
+                            PRESET_SWATCHES[i].1,
+                            bri,
+                            contrast,
+                            ColourSource::Preset(i),
+                        );
                         return 0;
                     }
                 }
                 for i in 0..CUSTOM_COLOR_SLOTS {
                     if pt_in_rect(x, y, &st.custom_rects[i]) {
                         if let Some(c) = st.config.custom_colors[i] {
-                            st.set_color_and_apply_now(hwnd, c, null_mut());
+                            let bri = st.config.custom_slot_brightness(i);
+                            let contrast = st.config.custom_slot_contrast(i);
+                            st.apply_swatch_colour(
+                                hwnd,
+                                c,
+                                bri,
+                                contrast,
+                                ColourSource::Custom(i),
+                            );
                         } else {
+                            let bri = st.config.brightness.min(100);
+                            let contrast = st.config.active_slot_contrast(st.editing_slot());
                             st.config.custom_colors[i] = Some(st.editing_color());
+                            st.config.set_custom_slot_brightness(i, bri);
+                            st.config.set_custom_slot_contrast(i, contrast);
+                            st.colour_source = ColourSource::Custom(i);
                             st.save_config_silent();
                             InvalidateRect(hwnd, null(), 0);
                         }
@@ -8387,11 +8472,14 @@ unsafe extern "system" fn wnd_proc(
                 let pos = SendMessageW(st.bright_slider, TBM_GETPOS, 0, 0) as i32;
                 let clamped = pos.clamp(0, 100) as u8;
                 st.cancel_slot_param_anim(hwnd);
+                let contrast = st.config.active_slot_contrast(st.editing_slot());
                 if clamped != st.config.brightness
                     || clamped != st.config.active_slot_brightness(st.editing_slot())
                 {
                     st.config
                         .set_active_slot_brightness(st.editing_slot(), clamped);
+                    st.remember_source_bri_contrast(clamped, contrast);
+                    st.save_config_silent();
                     InvalidateRect(hwnd, null(), 0);
                     st.schedule_live_preview(hwnd);
                 }
@@ -8402,6 +8490,8 @@ unsafe extern "system" fn wnd_proc(
                 if clamped != st.config.active_slot_contrast(st.editing_slot()) {
                     st.config
                         .set_active_slot_contrast(st.editing_slot(), clamped);
+                    st.remember_source_bri_contrast(st.config.brightness.min(100), clamped);
+                    st.save_config_silent();
                     InvalidateRect(hwnd, null(), 0);
                     st.schedule_live_preview(hwnd);
                 }
@@ -10704,13 +10794,9 @@ unsafe fn handle_custom_draw(
 
         let bg_track_col = st.theme.surface_alt;
         let track_border = st.theme.border;
-        // Brightness/Contrast follow the live colour; Speed/Amp keep the steel accent.
-        let live = rgb_to_colorref(st.editing_color());
-        let colour_driven = ctrl == st.bright_slider || ctrl == st.contrast_slider;
+        // One solid accent for every track (Brightness / Contrast / Speed / Amp).
         let fill_col = if disabled {
             st.theme.muted
-        } else if colour_driven {
-            blend_colorref(st.theme.accent, live, 0.72)
         } else {
             st.theme.accent
         };
@@ -10739,14 +10825,6 @@ unsafe fn handle_custom_draw(
         };
         let outer_col = if disabled {
             st.theme.muted
-        } else if colour_driven {
-            if pressed {
-                blend_colorref(fill_col, 0x00000000, 0.22)
-            } else if hot {
-                blend_colorref(fill_col, 0x00FFFFFF, 0.18)
-            } else {
-                fill_col
-            }
         } else if pressed {
             st.theme.accent_pressed
         } else if hot {

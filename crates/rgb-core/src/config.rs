@@ -1,4 +1,4 @@
-use crate::color::{ChannelOrder, Rgb};
+use crate::color::{ChannelOrder, Rgb, PRESET_SWATCH_COUNT};
 use crate::effects::build_rotating_fan_ring;
 use crate::layout::{LayoutConfig, LayoutItem, LayoutItemKind, SweepDirection};
 use crate::model::{ApplyRequest, HardwareMode, HeaderConfig};
@@ -90,6 +90,14 @@ pub struct AppConfig {
     pub run_in_background: bool,
     pub sync_gpu: bool,
     pub custom_colors: [Option<Rgb>; CUSTOM_COLOR_SLOTS],
+    /// Per custom-slot brightness (`0..=100`), parallel to `custom_colors`.
+    pub custom_brightnesses: [u8; CUSTOM_COLOR_SLOTS],
+    /// Per custom-slot contrast (`0..=100`), parallel to `custom_colors`.
+    pub custom_contrasts: [u8; CUSTOM_COLOR_SLOTS],
+    /// Per preset-swatch brightness (`0..=100`).
+    pub preset_brightnesses: [u8; PRESET_SWATCH_COUNT],
+    /// Per preset-swatch contrast (`0..=100`).
+    pub preset_contrasts: [u8; PRESET_SWATCH_COUNT],
     pub mode_palettes: Vec<ModePalette>,
     pub headers: Vec<HeaderConfig>,
     pub layout: LayoutConfig,
@@ -97,13 +105,13 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
+        let brightness = 75;
         Self {
             power_on: true,
             color: Rgb::new(255, 107, 0),
             two_color_mode: false,
             secondary_color: Rgb::new(0, 212, 255),
-            brightness: 75,
-            
+            brightness,
             leds_per_fan: DEFAULT_LEDS_PER_FAN,
             music_gain: DEFAULT_MUSIC_GAIN,
             mode: HardwareMode::Static,
@@ -112,6 +120,10 @@ impl Default for AppConfig {
             run_in_background: true,
             sync_gpu: true,
             custom_colors: [None; CUSTOM_COLOR_SLOTS],
+            custom_brightnesses: [brightness; CUSTOM_COLOR_SLOTS],
+            custom_contrasts: [0; CUSTOM_COLOR_SLOTS],
+            preset_brightnesses: [brightness; PRESET_SWATCH_COUNT],
+            preset_contrasts: [0; PRESET_SWATCH_COUNT],
             mode_palettes: Vec::new(),
             headers: Vec::new(),
             layout: LayoutConfig::default(),
@@ -298,6 +310,54 @@ impl AppConfig {
     /// Point live `brightness` at the remembered value for `slot` (no palette rewrite).
     pub fn adopt_slot_brightness(&mut self, slot: usize) {
         self.brightness = self.active_slot_brightness(slot);
+    }
+
+    pub fn custom_slot_brightness(&self, slot: usize) -> u8 {
+        self.custom_brightnesses
+            .get(slot)
+            .copied()
+            .unwrap_or_else(|| self.brightness.min(100))
+            .min(100)
+    }
+
+    pub fn custom_slot_contrast(&self, slot: usize) -> u8 {
+        self.custom_contrasts.get(slot).copied().unwrap_or(0).min(100)
+    }
+
+    pub fn set_custom_slot_brightness(&mut self, slot: usize, value: u8) {
+        if slot < CUSTOM_COLOR_SLOTS {
+            self.custom_brightnesses[slot] = value.min(100);
+        }
+    }
+
+    pub fn set_custom_slot_contrast(&mut self, slot: usize, value: u8) {
+        if slot < CUSTOM_COLOR_SLOTS {
+            self.custom_contrasts[slot] = value.min(100);
+        }
+    }
+
+    pub fn preset_slot_brightness(&self, slot: usize) -> u8 {
+        self.preset_brightnesses
+            .get(slot)
+            .copied()
+            .unwrap_or_else(|| self.brightness.min(100))
+            .min(100)
+    }
+
+    pub fn preset_slot_contrast(&self, slot: usize) -> u8 {
+        self.preset_contrasts.get(slot).copied().unwrap_or(0).min(100)
+    }
+
+    pub fn set_preset_slot_brightness(&mut self, slot: usize, value: u8) {
+        if slot < PRESET_SWATCH_COUNT {
+            self.preset_brightnesses[slot] = value.min(100);
+        }
+    }
+
+    pub fn set_preset_slot_contrast(&mut self, slot: usize, value: u8) {
+        if slot < PRESET_SWATCH_COUNT {
+            self.preset_contrasts[slot] = value.min(100);
+        }
     }
     pub fn set_active_slot_color(&mut self, slot: usize, color: Rgb) {
         if slot == 0 {
@@ -583,6 +643,45 @@ impl AppConfig {
             })
             .collect();
         out.push_str(&format!("custom_colors = [{}]\n", custom_items.join(", ")));
+        let fill = self.brightness.min(100);
+        if self
+            .custom_brightnesses
+            .iter()
+            .any(|&b| b != fill)
+            || self.custom_contrasts.iter().any(|&c| c > 0)
+        {
+            let bitems: Vec<String> = self
+                .custom_brightnesses
+                .iter()
+                .map(|b| (*b).min(100).to_string())
+                .collect();
+            out.push_str(&format!("custom_brightnesses = [{}]\n", bitems.join(", ")));
+            let citems: Vec<String> = self
+                .custom_contrasts
+                .iter()
+                .map(|c| (*c).min(100).to_string())
+                .collect();
+            out.push_str(&format!("custom_contrasts = [{}]\n", citems.join(", ")));
+        }
+        if self
+            .preset_brightnesses
+            .iter()
+            .any(|&b| b != fill)
+            || self.preset_contrasts.iter().any(|&c| c > 0)
+        {
+            let bitems: Vec<String> = self
+                .preset_brightnesses
+                .iter()
+                .map(|b| (*b).min(100).to_string())
+                .collect();
+            out.push_str(&format!("preset_brightnesses = [{}]\n", bitems.join(", ")));
+            let citems: Vec<String> = self
+                .preset_contrasts
+                .iter()
+                .map(|c| (*c).min(100).to_string())
+                .collect();
+            out.push_str(&format!("preset_contrasts = [{}]\n", citems.join(", ")));
+        }
 
         for p in &self.mode_palettes {
             if p.colors.is_empty() {
@@ -711,6 +810,10 @@ impl AppConfig {
         let mut cfg = Self::default();
         let mut section = Section::Root;
         let mut legacy_contrast: Option<u8> = None;
+        let mut saw_custom_brightnesses = false;
+        let mut saw_custom_contrasts = false;
+        let mut saw_preset_brightnesses = false;
+        let mut saw_preset_contrasts = false;
 
         for raw_line in input.lines() {
             let line = strip_comment(raw_line).trim();
@@ -962,6 +1065,34 @@ impl AppConfig {
                     "custom_colors" => {
                         cfg.custom_colors = parse_custom_colors_array(val);
                     }
+                    "custom_brightnesses" => {
+                        saw_custom_brightnesses = true;
+                        let v = parse_u8_vec(val, CUSTOM_COLOR_SLOTS);
+                        for (i, b) in v.into_iter().enumerate() {
+                            cfg.custom_brightnesses[i] = b.min(100);
+                        }
+                    }
+                    "custom_contrasts" => {
+                        saw_custom_contrasts = true;
+                        let v = parse_u8_vec(val, CUSTOM_COLOR_SLOTS);
+                        for (i, c) in v.into_iter().enumerate() {
+                            cfg.custom_contrasts[i] = c.min(100);
+                        }
+                    }
+                    "preset_brightnesses" => {
+                        saw_preset_brightnesses = true;
+                        let v = parse_u8_vec(val, PRESET_SWATCH_COUNT);
+                        for (i, b) in v.into_iter().enumerate() {
+                            cfg.preset_brightnesses[i] = b.min(100);
+                        }
+                    }
+                    "preset_contrasts" => {
+                        saw_preset_contrasts = true;
+                        let v = parse_u8_vec(val, PRESET_SWATCH_COUNT);
+                        for (i, c) in v.into_iter().enumerate() {
+                            cfg.preset_contrasts[i] = c.min(100);
+                        }
+                    }
                     _ => {}
                 },
                 Section::Unknown => {}
@@ -971,6 +1102,31 @@ impl AppConfig {
         flush_section(section, &mut cfg);
         apply_legacy_global_contrast(&mut cfg, legacy_contrast);
         normalize_palette_brightnesses(&mut cfg);
+        let fill = cfg.brightness.min(100);
+        if !saw_custom_brightnesses {
+            cfg.custom_brightnesses = [fill; CUSTOM_COLOR_SLOTS];
+        }
+        if !saw_custom_contrasts {
+            cfg.custom_contrasts = [0; CUSTOM_COLOR_SLOTS];
+        }
+        if !saw_preset_brightnesses {
+            cfg.preset_brightnesses = [fill; PRESET_SWATCH_COUNT];
+        }
+        if !saw_preset_contrasts {
+            cfg.preset_contrasts = [0; PRESET_SWATCH_COUNT];
+        }
+        for b in &mut cfg.custom_brightnesses {
+            *b = (*b).min(100);
+        }
+        for c in &mut cfg.custom_contrasts {
+            *c = (*c).min(100);
+        }
+        for b in &mut cfg.preset_brightnesses {
+            *b = (*b).min(100);
+        }
+        for c in &mut cfg.preset_contrasts {
+            *c = (*c).min(100);
+        }
         cfg
     }
 }
@@ -1224,6 +1380,10 @@ mod tests {
             run_in_background: false,
             sync_gpu: true,
             custom_colors: custom,
+            custom_brightnesses: [64; CUSTOM_COLOR_SLOTS],
+            custom_contrasts: [0; CUSTOM_COLOR_SLOTS],
+            preset_brightnesses: [64; PRESET_SWATCH_COUNT],
+            preset_contrasts: [0; PRESET_SWATCH_COUNT],
             mode_palettes: vec![
                 ModePalette { mode: HardwareMode::Wave, colors: vec![Rgb::new(255, 0, 80), Rgb::new(0, 212, 255), Rgb::new(160, 48, 255)], contrasts: vec![0; 3], brightnesses: vec![64; 3], speed: DEFAULT_MODE_SPEED },
                 ModePalette { mode: HardwareMode::Sweep, colors: vec![Rgb::new(255, 107, 0), Rgb::new(24, 216, 88)], contrasts: vec![0; 2], brightnesses: vec![64; 2], speed: DEFAULT_MODE_SPEED },
@@ -1514,6 +1674,31 @@ mod tests {
         assert_eq!(parsed.active_slot_contrast(1), 0);
         let legacy = AppConfig::parse_toml("contrast = 55\nmode = \"static\"\n");
         assert_eq!(legacy.active_slot_contrast(0), 55);
+    }
+
+    #[test]
+    fn preset_and_custom_swatches_remember_bri_contrast() {
+        let mut cfg = AppConfig::default();
+        cfg.set_custom_slot_brightness(1, 40);
+        cfg.set_custom_slot_contrast(1, 70);
+        cfg.set_preset_slot_brightness(3, 55);
+        cfg.set_preset_slot_contrast(3, 20);
+        assert_eq!(cfg.custom_slot_brightness(1), 40);
+        assert_eq!(cfg.custom_slot_contrast(1), 70);
+        assert_eq!(cfg.preset_slot_brightness(3), 55);
+        assert_eq!(cfg.preset_slot_contrast(3), 20);
+        let toml = cfg.to_toml();
+        assert!(toml.contains("custom_brightnesses"));
+        assert!(toml.contains("preset_brightnesses"));
+        let parsed = AppConfig::parse_toml(&toml);
+        assert_eq!(parsed.custom_slot_brightness(1), 40);
+        assert_eq!(parsed.custom_slot_contrast(1), 70);
+        assert_eq!(parsed.preset_slot_brightness(3), 55);
+        assert_eq!(parsed.preset_slot_contrast(3), 20);
+        // Legacy file without arrays inherits root brightness / zero contrast.
+        let legacy = AppConfig::parse_toml("brightness = 88\n");
+        assert_eq!(legacy.custom_slot_brightness(0), 88);
+        assert_eq!(legacy.preset_slot_contrast(0), 0);
     }
 
     #[test]
