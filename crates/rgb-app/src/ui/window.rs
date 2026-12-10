@@ -4476,15 +4476,14 @@ impl AppState {
             return;
         }
         let opacity = opacity.clamp(0.0, 1.0);
-        let col_ref = rgb_to_colorref(col);
         let fill_base = if selected {
-            blend_colorref(self.theme.surface_alt, col_ref, 0.14)
+            self.theme.surface_alt
         } else {
             self.theme.surface
         };
-        // Selected: colour-tinted ring (not Windows accent blue).
+        // Selected: neutral strong hairline (no glow / colour bloom).
         let border_base = if selected {
-            blend_colorref(self.theme.border_strong, col_ref, 0.45)
+            self.theme.border_strong
         } else {
             self.theme.border
         };
@@ -5051,17 +5050,15 @@ impl AppState {
         draw_swatch(hdc, rect, corner, fill, ring, ring_px, gap_px);
     }
 
-    /// Compact Lighting mode pill under the colour wheel.
-    /// Selected: soft tint from the active colour + stronger ring (never Windows accent blue).
+    /// Compact Lighting mode pill under the colour wheel (neutral selected chrome, no glow).
     unsafe fn paint_mode_row_pill(&self, hdc: HDC, rect: &RECT, label: &str, selected: bool) {
-        let live = rgb_to_colorref(self.editing_color());
         let fill = if selected {
-            blend_colorref(self.theme.surface_alt, live, 0.16)
+            self.theme.surface_alt
         } else {
             self.theme.surface
         };
         let border = if selected {
-            blend_colorref(self.theme.border_strong, live, 0.50)
+            self.theme.border_strong
         } else {
             self.theme.border
         };
