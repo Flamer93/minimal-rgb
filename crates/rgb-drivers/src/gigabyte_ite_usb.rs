@@ -789,6 +789,12 @@ impl<T: HidTransport> Controller for GigabyteIteController<T> {
                     .set_feature(&encode_apply_packet(non_direct_mask))?;
             }
 
+            if request.save_to_flash {
+                thread::sleep(Duration::from_millis(20));
+                self.transport
+                    .set_feature(&encode_simple_cmd_packet(CMD_SAVE_FLASH))?;
+            }
+
             self.persist_session();
             return Ok(());
         }
@@ -857,6 +863,13 @@ impl<T: HidTransport> Controller for GigabyteIteController<T> {
 
         let apply_pkt = encode_apply_packet(self.chip.full_zone_mask());
         self.transport.set_feature(&apply_pkt)?;
+        if request.save_to_flash {
+            // Persist the just-applied zone state (including black/off) to MCU flash so soft-off
+            // / S5 +5VSB keeps the same pattern after Windows is gone.
+            thread::sleep(Duration::from_millis(20));
+            self.transport
+                .set_feature(&encode_simple_cmd_packet(CMD_SAVE_FLASH))?;
+        }
         self.persist_session();
         Ok(())
     }
@@ -1191,8 +1204,12 @@ mod tests {
             assert_eq!(pkt[12], 0);
             assert_eq!(&pkt[14..17], &[0, 0, 0]);
         }
-        let last = sent.last().unwrap();
-        assert_eq!(&last[0..4], &[0xCC, 0x28, 0xFF, 0x00]);
+        // Apply commit then MCU flash-save so soft-off keeps black.
+        let apply = sent.iter().rev().nth(1).expect("apply packet");
+        assert_eq!(&apply[0..4], &[0xCC, 0x28, 0xFF, 0x00]);
+        let save = sent.last().unwrap();
+        assert_eq!(save[0], REPORT_ID);
+        assert_eq!(save[1], CMD_SAVE_FLASH);
     }
 
     #[test]

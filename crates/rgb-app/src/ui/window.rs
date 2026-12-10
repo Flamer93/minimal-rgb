@@ -92,11 +92,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE,
     WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_ENABLE,
     WM_KILLFOCUS, WM_SETFOCUS,
-    WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_HSCROLL, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_KEYDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCPAINT, WM_NOTIFY,
-    WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON,
-    WM_TIMER, WM_USER, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_LAYERED, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WM_DPICHANGED, WM_DRAWITEM, WM_ENDSESSION, WM_ERASEBKGND, WM_HSCROLL, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_KEYDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_NCCALCSIZE,
+    WM_NCPAINT, WM_NOTIFY, WM_NULL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_TIMER, WM_USER,
+    WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED,
+    WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMECRITICAL, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
 };
 
 const BST_CHECKED_VAL: usize = 1;
@@ -260,23 +262,43 @@ struct WorkerJob {
     silent_status: bool,
     generation: u64,
     is_animation_frame: bool,
+    /// When set, the apply worker signals once after finishing this job (`true` = no hard errors).
+    done: Option<mpsc::SyncSender<bool>>,
 }
 
 fn is_stale_animation_job(job: &WorkerJob, latest_gen: u64) -> bool {
     job.is_animation_frame && job.generation < latest_gen
 }
 
-fn coalesce_worker_job(current: WorkerJob, newer: WorkerJob, latest_gen: u64) -> Option<WorkerJob> {
+fn coalesce_worker_job(
+    mut current: WorkerJob,
+    newer: WorkerJob,
+    latest_gen: u64,
+) -> Option<WorkerJob> {
     if is_stale_animation_job(&newer, latest_gen) {
+        if let Some(d) = newer.done {
+            let _ = d.try_send(false);
+        }
         return (!is_stale_animation_job(&current, latest_gen)).then_some(current);
     }
     if is_stale_animation_job(&current, latest_gen) {
+        if let Some(d) = current.done {
+            let _ = d.try_send(false);
+        }
         return Some(newer);
     }
     let keep_save = current.request.save_to_flash || newer.request.save_to_flash;
     let keep_gpu = current.sync_gpu || newer.sync_gpu;
     let silent = current.silent_status && newer.silent_status;
     let mut merged = newer;
+    // Prefer the newer completion waiter; acknowledge a superseded waiter so blockers unblock.
+    merged.done = match (current.done.take(), merged.done.take()) {
+        (Some(old), Some(new)) => {
+            let _ = old.try_send(false);
+            Some(new)
+        }
+        (old, new) => new.or(old),
+    };
     merged.request.save_to_flash = keep_save;
     merged.sync_gpu = keep_gpu;
     merged.silent_status = silent;
@@ -531,6 +553,7 @@ impl EffectEngine {
                         silent_status: true,
                         generation: snap.generation,
                         is_animation_frame: true,
+                        done: None,
                     });
                 }
 
@@ -671,6 +694,8 @@ struct AppState {
     tray_installed: bool,
     tray_notice_shown: bool,
     force_quit: bool,
+    /// True after a suspend/shutdown lights-off until resume restores saved lighting.
+    lights_held_off_for_suspend: bool,
 
     audio_level_pct: Arc<AtomicU8>,
     /// Shared with the effect thread: true while the HWND is hidden in the tray.
@@ -855,14 +880,30 @@ impl AppState {
 
             while let Ok(first) = rx.recv() {
                 let latest_gen = worker_gen.load(Ordering::Acquire);
-                let mut current: Option<WorkerJob> =
-                    (!is_stale_animation_job(&first, latest_gen)).then_some(first);
+                let mut current: Option<WorkerJob> = if is_stale_animation_job(&first, latest_gen)
+                {
+                    if let Some(d) = first.done {
+                        let _ = d.try_send(false);
+                    }
+                    None
+                } else {
+                    Some(first)
+                };
 
                 while let Ok(newer) = rx.try_recv() {
                     let cur_gen = worker_gen.load(Ordering::Acquire);
                     current = match current {
                         Some(prev) => coalesce_worker_job(prev, newer, cur_gen),
-                        None => (!is_stale_animation_job(&newer, cur_gen)).then_some(newer),
+                        None => {
+                            if is_stale_animation_job(&newer, cur_gen) {
+                                if let Some(d) = newer.done {
+                                    let _ = d.try_send(false);
+                                }
+                                None
+                            } else {
+                                Some(newer)
+                            }
+                        }
                     };
                 }
 
@@ -982,6 +1023,11 @@ impl AppState {
                     synced_parts.push("Mock");
                 }
 
+                let is_err = !errors.is_empty() || synced_parts.is_empty();
+                if let Some(done) = job.done {
+                    let _ = done.try_send(!is_err);
+                }
+
                 if job.silent_status && errors.is_empty() {
                     continue;
                 }
@@ -1081,6 +1127,7 @@ impl AppState {
             tray_installed: false,
             tray_notice_shown: false,
             force_quit: false,
+            lights_held_off_for_suspend: false,
             audio_level_pct: Arc::new(AtomicU8::new(0)),
             ui_hidden: Arc::new(AtomicBool::new(false)),
             effect_engine: None,
@@ -2454,9 +2501,73 @@ impl AppState {
                 silent_status: false,
                 generation: gen,
                 is_animation_frame: false,
+                done: None,
             });
         }
         self.update_tray_tooltip(hwnd);
+    }
+
+    /// Stop software effects and push a durable lights-off to motherboard + GPU (when synced).
+    /// Blocks until the apply worker finishes or times out — used on shutdown/logoff/sleep so the
+    /// write lands before the process dies or the USB/I2C bus sleeps.
+    /// Does **not** rewrite `config.toml` (power stays as the user left it for resume/startup).
+    fn apply_lights_off_for_power_event(&mut self, hwnd: HWND) -> bool {
+        self.stop_effect_engine(hwnd);
+        let Some(ref tx) = self.worker_tx else {
+            return false;
+        };
+        let gen = self.bump_apply_gen();
+        let mut req = self.config.to_apply_request(true);
+        req.power_on = false;
+        // Keep mode/colour in the request for drivers that ignore power_on; force a clean off.
+        if req.mode == HardwareMode::Off {
+            req.mode = HardwareMode::Static;
+        }
+        req.fan_led_colors.clear();
+        req.header_led_colors.clear();
+        req.zone_colors.clear();
+        req.gpu_zone_colors.clear();
+        req.smooth_rgb_scaling = false;
+        req.gpu_steady_brightness = None;
+        req.save_to_flash = true;
+
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        let _ = tx.send(WorkerJob {
+            hwnd_raw: hwnd as usize,
+            controller: self.controller.clone(),
+            gpu: self.gpu.clone(),
+            sync_gpu: self.config.sync_gpu,
+            request: req,
+            use_mock: self.use_mock,
+            silent_status: true,
+            generation: gen,
+            is_animation_frame: false,
+            done: Some(done_tx),
+        });
+        match done_rx.recv_timeout(Duration::from_secs(4)) {
+            Ok(ok) => {
+                self.lights_held_off_for_suspend = true;
+                ok
+            }
+            Err(_) => {
+                self.lights_held_off_for_suspend = true;
+                false
+            }
+        }
+    }
+
+    /// After wake: re-apply saved lighting the same way a `--minimized` cold start does.
+    /// Hidden/tray only — never activates or shows the main window over a game.
+    fn restore_lights_after_resume(&mut self, hwnd: HWND) {
+        if !self.lights_held_off_for_suspend {
+            return;
+        }
+        self.lights_held_off_for_suspend = false;
+        // Reload from disk in case CLI/other tools changed config while suspended.
+        let mut reloaded = AppConfig::load_or_default(&AppConfig::default_path());
+        reloaded.apply_at_startup = self.config.apply_at_startup;
+        self.config = reloaded;
+        self.send_apply(hwnd, false);
     }
 
     fn save_config_silent(&self) {
@@ -7389,6 +7500,32 @@ unsafe extern "system" fn wnd_proc(
     let st = &mut *state_ptr;
 
     match msg {
+        // Shutdown / logoff: turn lights off before Windows tears the process down.
+        WM_QUERYENDSESSION => {
+            let _ = st.apply_lights_off_for_power_event(hwnd);
+            // TRUE allows the session to end.
+            1
+        }
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                let _ = st.apply_lights_off_for_power_event(hwnd);
+            }
+            0
+        }
+        // Sleep / hibernate: off on suspend, restore saved lighting on resume (tray stays hidden).
+        WM_POWERBROADCAST => {
+            match wparam as u32 {
+                PBT_APMSUSPEND => {
+                    let _ = st.apply_lights_off_for_power_event(hwnd);
+                    1
+                }
+                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL => {
+                    st.restore_lights_after_resume(hwnd);
+                    1
+                }
+                _ => 1,
+            }
+        }
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             st.paint(hwnd);
@@ -11201,6 +11338,7 @@ mod tests {
             silent_status: is_animation_frame,
             generation,
             is_animation_frame,
+            done: None,
         }
     }
 
@@ -11222,6 +11360,15 @@ mod tests {
         let merged2 = coalesce_worker_job(off_cur, anim_late, 5).expect("Lights Off must win");
         assert!(!merged2.request.power_on);
         assert_eq!(merged2.generation, 5);
+    }
+
+    #[test]
+    fn coalesce_keeps_save_to_flash_when_merging_power_off() {
+        let live = mk_job(true, true, false, 6, false);
+        let off_save = mk_job(false, true, true, 7, false);
+        let merged = coalesce_worker_job(live, off_save, 7).expect("merge");
+        assert!(!merged.request.power_on);
+        assert!(merged.request.save_to_flash);
     }
 
     /// Ring and fill coverage of the pixel at (`x`, `y`) in a `size`-pixel square swatch.
