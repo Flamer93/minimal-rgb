@@ -30,7 +30,11 @@ pub struct ModePalette {
     /// Per-colour brightness (`0..=100`), parallel to `colors`.
     /// Empty in older configs means "fill from root `brightness`".
     pub brightnesses: Vec<u8>,
-    /// Animation rate percentage (`25..=250`). `100` is the original speed.
+    /// Per-colour animation rate (`25..=250`), parallel to `colors`.
+    /// Empty in older configs means "fill from `speed`".
+    pub speeds: Vec<u16>,
+    /// Live / legacy animation rate percentage (`25..=250`). `100` is the original speed.
+    /// Kept in sync with the active colour slot's entry in `speeds`.
     pub speed: u16,
 }
 
@@ -244,11 +248,13 @@ impl AppConfig {
             existing.contrasts = contrasts;
             existing.brightnesses = brightnesses;
         } else {
+            let n = colors.len();
             self.mode_palettes.push(ModePalette {
                 mode: self.mode,
                 colors,
                 contrasts,
                 brightnesses,
+                speeds: vec![DEFAULT_MODE_SPEED; n],
                 speed: DEFAULT_MODE_SPEED,
             });
         }
@@ -297,11 +303,13 @@ impl AppConfig {
             existing.contrasts = contrasts;
             existing.brightnesses = brightnesses;
         } else {
+            let n = colors.len();
             self.mode_palettes.push(ModePalette {
                 mode: self.mode,
                 colors,
                 contrasts,
                 brightnesses,
+                speeds: vec![DEFAULT_MODE_SPEED; n],
                 speed: DEFAULT_MODE_SPEED,
             });
         }
@@ -453,6 +461,9 @@ impl AppConfig {
             if index < existing.brightnesses.len() {
                 existing.brightnesses.remove(index);
             }
+            if index < existing.speeds.len() {
+                existing.speeds.remove(index);
+            }
         }
         pal.remove(index);
         self.set_mode_colors(mode, pal.clone());
@@ -487,6 +498,7 @@ impl AppConfig {
         let speed = speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
         if let Some(existing) = self.mode_palettes.iter_mut().find(|p| p.mode == mode) {
             existing.speed = speed;
+            // Live rate only — per-colour memory uses `set_active_slot_speed`.
             return;
         }
         let colors = self.colors_for_mode(mode);
@@ -497,8 +509,67 @@ impl AppConfig {
             colors,
             contrasts: vec![0; n],
             brightnesses: vec![fill; n],
+            speeds: vec![speed; n],
             speed,
         });
+    }
+
+    /// Per-colour speeds for `mode`, padded to match `colors_for_mode(mode)`.
+    pub fn speeds_for_mode(&self, mode: HardwareMode) -> Vec<u16> {
+        let n = self.colors_for_mode(mode).len();
+        let fill = self.speed_for_mode(mode);
+        let mut out = self
+            .mode_palettes
+            .iter()
+            .find(|p| p.mode == mode)
+            .map(|p| p.speeds.clone())
+            .unwrap_or_default();
+        sync_speed_len(&mut out, n, fill);
+        out
+    }
+
+    pub fn active_slot_speed(&self, slot: usize) -> u16 {
+        self.speeds_for_mode(self.mode)
+            .get(slot)
+            .copied()
+            .unwrap_or_else(|| self.speed_for_mode(self.mode))
+            .clamp(MIN_MODE_SPEED, MAX_MODE_SPEED)
+    }
+
+    /// Set speed for one swatch in the active mode and mirror onto live mode `speed`.
+    pub fn set_active_slot_speed(&mut self, slot: usize, value: u16) {
+        let value = value.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+        let mut colors = self.colors_for_mode(self.mode);
+        if colors.is_empty() {
+            colors.push(self.color);
+        }
+        if slot >= colors.len() || slot >= MAX_MODE_COLORS {
+            return;
+        }
+        let mut contrasts = self.contrasts_for_mode(self.mode);
+        sync_contrast_len(&mut contrasts, colors.len());
+        let fill_b = self.brightness.min(100);
+        let mut brightnesses = self.brightnesses_for_mode(self.mode);
+        sync_brightness_len(&mut brightnesses, colors.len(), fill_b);
+        let mut speeds = self.speeds_for_mode(self.mode);
+        sync_speed_len(&mut speeds, colors.len(), value);
+        speeds[slot] = value;
+        if let Some(existing) = self.mode_palettes.iter_mut().find(|p| p.mode == self.mode) {
+            existing.colors = colors;
+            existing.contrasts = contrasts;
+            existing.brightnesses = brightnesses;
+            existing.speeds = speeds;
+            existing.speed = value;
+        } else {
+            self.mode_palettes.push(ModePalette {
+                mode: self.mode,
+                colors,
+                contrasts,
+                brightnesses,
+                speeds,
+                speed: value,
+            });
+        }
     }
 
     /// Map stored speed (`25..=250`, `100` = original rate) onto a 0–100 slider
@@ -542,10 +613,18 @@ impl AppConfig {
             return;
         }
         let fill = self.brightness.min(100);
+        let speed_fill = self
+            .mode_palettes
+            .iter()
+            .find(|p| p.mode == mode)
+            .map(|p| p.speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED))
+            .unwrap_or(DEFAULT_MODE_SPEED);
         if let Some(existing) = self.mode_palettes.iter_mut().find(|p| p.mode == mode) {
             existing.colors = colors;
             sync_contrast_len(&mut existing.contrasts, existing.colors.len());
             sync_brightness_len(&mut existing.brightnesses, existing.colors.len(), fill);
+            let sf = existing.speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+            sync_speed_len(&mut existing.speeds, existing.colors.len(), sf);
         } else {
             let n = colors.len();
             self.mode_palettes.push(ModePalette {
@@ -553,7 +632,8 @@ impl AppConfig {
                 colors,
                 contrasts: vec![0; n],
                 brightnesses: vec![fill; n],
-                speed: DEFAULT_MODE_SPEED,
+                speeds: vec![speed_fill; n],
+                speed: speed_fill,
             });
         }
     }
@@ -710,6 +790,12 @@ impl AppConfig {
                 out.push_str(&format!("brightnesses = [{}]\n", bitems.join(", ")));
             }
             let speed = p.speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+            let mut speeds = p.speeds.clone();
+            sync_speed_len(&mut speeds, items.len(), speed);
+            if speeds.iter().any(|&s| s != speed) {
+                let sitems: Vec<String> = speeds.iter().map(|s| s.to_string()).collect();
+                out.push_str(&format!("speeds = [{}]\n", sitems.join(", ")));
+            }
             if speed != DEFAULT_MODE_SPEED {
                 out.push_str(&format!("speed = {speed}\n"));
             }
@@ -769,7 +855,7 @@ impl AppConfig {
         enum Section {
             Root,
             Header(HeaderConfig),
-            ModePalette(Option<HardwareMode>, Vec<Rgb>, Vec<u8>, Vec<u8>, u16),
+            ModePalette(Option<HardwareMode>, Vec<Rgb>, Vec<u8>, Vec<u8>, Vec<u16>, u16),
             Layout(LayoutItem),
             Unknown,
         }
@@ -780,7 +866,7 @@ impl AppConfig {
                     cfg.headers.push(h);
                 }
             }
-            Section::ModePalette(Some(mode), colors, contrasts, brightnesses, speed) => {
+            Section::ModePalette(Some(mode), colors, contrasts, brightnesses, speeds, speed) => {
                 if !colors.is_empty() {
                     cfg.set_mode_colors(mode, colors.clone());
                     if let Some(existing) = cfg.mode_palettes.iter_mut().find(|p| p.mode == mode) {
@@ -794,6 +880,12 @@ impl AppConfig {
                             fill,
                         );
                         existing.speed = speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+                        existing.speeds = speeds;
+                        sync_speed_len(
+                            &mut existing.speeds,
+                            existing.colors.len(),
+                            existing.speed,
+                        );
                     }
                 } else if speed != DEFAULT_MODE_SPEED {
                     cfg.set_mode_speed(mode, speed);
@@ -840,6 +932,7 @@ impl AppConfig {
                     &mut section,
                     Section::ModePalette(
                         None,
+                        Vec::new(),
                         Vec::new(),
                         Vec::new(),
                         Vec::new(),
@@ -901,7 +994,7 @@ impl AppConfig {
                     }
                     _ => {}
                 },
-                Section::ModePalette(mode_opt, colors, contrasts, brightnesses, speed) => {
+                Section::ModePalette(mode_opt, colors, contrasts, brightnesses, speeds, speed) => {
                     match key {
                         "mode" => {
                             *mode_opt = HardwareMode::parse(&unquote(val));
@@ -914,6 +1007,9 @@ impl AppConfig {
                         }
                         "brightnesses" => {
                             *brightnesses = parse_u8_vec(val, MAX_MODE_COLORS);
+                        }
+                        "speeds" => {
+                            *speeds = parse_u16_vec(val, MAX_MODE_COLORS);
                         }
                         "speed" => {
                             if let Ok(n) = val.parse::<u16>() {
@@ -1154,6 +1250,18 @@ fn sync_brightness_len(brightnesses: &mut Vec<u8>, colors_len: usize, fill: u8) 
     }
 }
 
+fn sync_speed_len(speeds: &mut Vec<u16>, colors_len: usize, fill: u16) {
+    let fill = fill.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+    if speeds.len() < colors_len {
+        speeds.resize(colors_len, fill);
+    } else {
+        speeds.truncate(colors_len);
+    }
+    for s in speeds.iter_mut() {
+        *s = (*s).clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+    }
+}
+
 /// Older configs omit `brightnesses`; fill every slot from root `brightness`.
 fn normalize_palette_brightnesses(cfg: &mut AppConfig) {
     let fill = cfg.brightness.min(100);
@@ -1162,6 +1270,12 @@ fn normalize_palette_brightnesses(cfg: &mut AppConfig) {
             p.brightnesses = vec![fill; p.colors.len()];
         } else {
             sync_brightness_len(&mut p.brightnesses, p.colors.len(), fill);
+        }
+        let speed_fill = p.speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+        if p.speeds.is_empty() {
+            p.speeds = vec![speed_fill; p.colors.len()];
+        } else {
+            sync_speed_len(&mut p.speeds, p.colors.len(), speed_fill);
         }
     }
 }
@@ -1184,7 +1298,7 @@ fn apply_legacy_global_contrast(cfg: &mut AppConfig, legacy: Option<u8>) {
             mode: cfg.mode,
             colors,
             contrasts,
-            brightnesses: vec![fill; n_colors],
+            brightnesses: vec![fill; n_colors], speeds: Vec::new(),
             speed: DEFAULT_MODE_SPEED,
         });
         return;
@@ -1214,6 +1328,28 @@ fn parse_u8_vec(val: &str, max_len: usize) -> Vec<u8> {
         }
         if let Ok(n) = s.parse::<u8>() {
             out.push(n.min(100));
+        }
+    }
+    out
+}
+
+fn parse_u16_vec(val: &str, max_len: usize) -> Vec<u16> {
+    let mut out = Vec::new();
+    let trimmed = val.trim();
+    if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
+        return out;
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    for part in inner.split(',') {
+        if out.len() >= max_len {
+            break;
+        }
+        let s = part.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if let Ok(n) = s.parse::<u16>() {
+            out.push(n.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED));
         }
     }
     out
@@ -1385,8 +1521,8 @@ mod tests {
             preset_brightnesses: [64; PRESET_SWATCH_COUNT],
             preset_contrasts: [0; PRESET_SWATCH_COUNT],
             mode_palettes: vec![
-                ModePalette { mode: HardwareMode::Wave, colors: vec![Rgb::new(255, 0, 80), Rgb::new(0, 212, 255), Rgb::new(160, 48, 255)], contrasts: vec![0; 3], brightnesses: vec![64; 3], speed: DEFAULT_MODE_SPEED },
-                ModePalette { mode: HardwareMode::Sweep, colors: vec![Rgb::new(255, 107, 0), Rgb::new(24, 216, 88)], contrasts: vec![0; 2], brightnesses: vec![64; 2], speed: DEFAULT_MODE_SPEED },
+                ModePalette { mode: HardwareMode::Wave, colors: vec![Rgb::new(255, 0, 80), Rgb::new(0, 212, 255), Rgb::new(160, 48, 255)], contrasts: vec![0; 3], brightnesses: vec![64; 3], speeds: vec![DEFAULT_MODE_SPEED; 3], speed: DEFAULT_MODE_SPEED },
+                ModePalette { mode: HardwareMode::Sweep, colors: vec![Rgb::new(255, 107, 0), Rgb::new(24, 216, 88)], contrasts: vec![0; 2], brightnesses: vec![64; 2], speeds: vec![DEFAULT_MODE_SPEED; 2], speed: DEFAULT_MODE_SPEED },
             ],
             headers: vec![
                 HeaderConfig {
@@ -1528,8 +1664,8 @@ mod tests {
             two_color_mode: true,
             mode: HardwareMode::MusicSync,
             mode_palettes: vec![
-                ModePalette { mode: HardwareMode::Static, colors: vec![peach], contrasts: Vec::new(), brightnesses: Vec::new(), speed: DEFAULT_MODE_SPEED },
-                ModePalette { mode: HardwareMode::MusicSync, colors: vec![green, red], contrasts: Vec::new(), brightnesses: Vec::new(), speed: DEFAULT_MODE_SPEED },
+                ModePalette { mode: HardwareMode::Static, colors: vec![peach], contrasts: Vec::new(), brightnesses: Vec::new(), speeds: Vec::new(), speed: DEFAULT_MODE_SPEED },
+                ModePalette { mode: HardwareMode::MusicSync, colors: vec![green, red], contrasts: Vec::new(), brightnesses: Vec::new(), speeds: Vec::new(), speed: DEFAULT_MODE_SPEED },
             ],
             ..AppConfig::default()
         };
@@ -1728,6 +1864,37 @@ mod tests {
         );
         assert_eq!(legacy.active_slot_brightness(0), 55);
         assert_eq!(legacy.active_slot_brightness(1), 55);
+    }
+
+    #[test]
+    fn speed_is_remembered_per_colour_slot() {
+        let peach = Rgb::new(0xFF, 0xD1, 0x8D);
+        let cyan = Rgb::new(0x00, 0xD4, 0xFF);
+        let mut cfg = AppConfig::default();
+        cfg.mode = HardwareMode::Breathing;
+        cfg.set_mode_colors(HardwareMode::Breathing, vec![peach, cyan]);
+        assert_eq!(cfg.active_slot_speed(0), DEFAULT_MODE_SPEED);
+        assert_eq!(cfg.active_slot_speed(1), DEFAULT_MODE_SPEED);
+        cfg.set_active_slot_speed(0, 50);
+        cfg.set_active_slot_speed(1, 200);
+        assert_eq!(cfg.active_slot_speed(0), 50);
+        assert_eq!(cfg.active_slot_speed(1), 200);
+        assert_eq!(cfg.speed_for_mode(HardwareMode::Breathing), 200);
+        // Live-only mode write must not clobber every slot's memory.
+        cfg.set_mode_speed(HardwareMode::Breathing, 125);
+        assert_eq!(cfg.speed_for_mode(HardwareMode::Breathing), 125);
+        assert_eq!(cfg.active_slot_speed(0), 50);
+        assert_eq!(cfg.active_slot_speed(1), 200);
+        let toml = cfg.to_toml();
+        assert!(toml.contains("speeds = [50, 200]"));
+        let parsed = AppConfig::parse_toml(&toml);
+        assert_eq!(parsed.active_slot_speed(0), 50);
+        assert_eq!(parsed.active_slot_speed(1), 200);
+        let legacy = AppConfig::parse_toml(
+            "mode = \"breathing\"\n\n[[mode_colors]]\nmode = \"breathing\"\ncolors = [\"#FF0000\", \"#00FF00\"]\nspeed = 180\n",
+        );
+        assert_eq!(legacy.active_slot_speed(0), 180);
+        assert_eq!(legacy.active_slot_speed(1), 180);
     }
 
     #[test]

@@ -15,8 +15,8 @@ use rgb_core::{
     DetectedController, HardwareMode, HeaderConfig, HeaderInfo, HeaderKind, Hsv, LayoutConfig,
     LayoutItem, LayoutItemKind, RemoveOneFan, Rgb, SweepDirection, ThemePreference,
     CUSTOM_COLOR_SLOTS, DEFAULT_LAYOUT_SCALE, GPU_LAYOUT_ID, MAX_LAYOUT_FAN_COUNT, MAX_LEDS_PER_FAN,
-    MAX_MODE_COLORS, MAX_MUSIC_GAIN, MIN_LAYOUT_FAN_COUNT, MIN_LEDS_PER_FAN, MIN_MUSIC_GAIN,
-    PRESET_SWATCH_COUNT, PRESET_SWATCHES,
+    MAX_MODE_COLORS, MAX_MODE_SPEED, MAX_MUSIC_GAIN, MIN_LAYOUT_FAN_COUNT, MIN_LEDS_PER_FAN,
+    MIN_MODE_SPEED, MIN_MUSIC_GAIN, PRESET_SWATCH_COUNT, PRESET_SWATCHES,
 };
 use rgb_drivers::{
     apply_to_detected, apply_to_gpu, detect_controllers, detect_gpu_rgb, open_controller,
@@ -164,6 +164,7 @@ const TIMER_AUDIO_METER: usize = 2;
 const TIMER_OPEN_ANIM: usize = 3;
 const TIMER_PILL_ANIM: usize = 4;
 const TIMER_SLOT_PARAM_ANIM: usize = 5;
+const TIMER_MODE_SPEED_ANIM: usize = 6;
 const DEBOUNCE_MS: u32 = 30;
 const AUDIO_METER_MS: u32 = 60;
 const OPEN_ANIM_TICK_MS: u32 = 16;
@@ -173,6 +174,8 @@ const PILL_ANIM_TICK_MS: u32 = 16;
 const PILL_ANIM_SECS: f32 = 0.20;
 const SLOT_PARAM_ANIM_TICK_MS: u32 = 16;
 const SLOT_PARAM_ANIM_SECS: f32 = 0.22;
+const MODE_SPEED_ANIM_TICK_MS: u32 = 16;
+const MODE_SPEED_ANIM_SECS: f32 = 0.22;
 /// Full 6-zone GPU I2C is ~54 ms CPU on RX 9060 XT. Tray budget ~5% ⇒ ≤0.9 Hz.
 const GPU_TRAY_MIN_INTERVAL_MS: u64 = 1100;
 /// Window-open target ≥10 GPU updates/sec for 1-colour fades.
@@ -669,6 +672,17 @@ enum ColourSource {
     Custom(usize),
 }
 
+/// Lerp Speed when switching lighting modes or Color 1/2/3 pills (per-slot memory).
+#[derive(Clone, Copy)]
+struct ModeSpeedAnim {
+    start: Instant,
+    from_speed: u16,
+    to_speed: u16,
+    mode: HardwareMode,
+    /// Destination colour slot receiving the animated rate.
+    slot: usize,
+}
+
 struct AppState {
     theme: Theme,
     dpi: u32,
@@ -742,6 +756,8 @@ struct AppState {
     pill_anim_add: Option<(RECT, bool)>,
     /// Smooth bri/contrast slide when switching colour pills or Preset/Custom swatches.
     slot_param_anim: Option<SlotParamAnim>,
+    /// Smooth Speed slide when switching lighting modes.
+    mode_speed_anim: Option<ModeSpeedAnim>,
     /// Preset/Custom swatch that owns the current bri/contrast memory (if any).
     colour_source: ColourSource,
     wheel_rect: RECT,
@@ -1171,6 +1187,7 @@ impl AppState {
             pill_anim_fade_out: None,
             pill_anim_add: None,
             slot_param_anim: None,
+            mode_speed_anim: None,
             colour_source: ColourSource::ModeSlot,
             wheel_rect: zero_rect(),
             mode_row_rects: [zero_rect(); 12],
@@ -1770,13 +1787,17 @@ impl AppState {
             return;
         }
         self.colour_source = ColourSource::ModeSlot;
+        let from_speed = self.displayed_mode_speed();
+        self.finish_mode_speed_anim(hwnd, false);
         self.finish_slot_param_anim(hwnd, false);
         self.active_color_slot = new_slot as u8;
         self.hsv = self.editing_color().to_hsv();
         self.sync_color_inputs(null_mut());
         let to_bri = self.config.active_slot_brightness(new_slot);
         let to_contrast = self.config.active_slot_contrast(new_slot);
+        let to_speed = self.config.active_slot_speed(new_slot);
         self.start_bri_contrast_anim(hwnd, to_bri, to_contrast);
+        self.start_mode_speed_anim(hwnd, from_speed, to_speed, new_slot);
     }
 
     /// Apply a Preset/Custom colour into the active mode slot and restore that swatch's bri/contrast.
@@ -1985,6 +2006,123 @@ impl AppState {
         self.config.set_active_slot_contrast(anim.slot, contrast);
         self.config.set_active_slot_brightness(anim.slot, bri);
         self.remember_source_bri_contrast(bri, contrast);
+    }
+
+    fn displayed_mode_speed(&self) -> u16 {
+        // Mid-anim writes the live speed onto the destination mode each tick.
+        self.config.speed_for_mode(self.config.mode)
+    }
+
+    fn start_mode_speed_anim(
+        &mut self,
+        hwnd: HWND,
+        from_speed: u16,
+        to_speed: u16,
+        slot: usize,
+    ) {
+        let from_speed = from_speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+        let to_speed = to_speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+        let mode = self.config.mode;
+        if from_speed == to_speed {
+            self.config.set_active_slot_speed(slot, to_speed);
+            self.sync_speed_sliders();
+            return;
+        }
+        self.mode_speed_anim = Some(ModeSpeedAnim {
+            start: Instant::now(),
+            from_speed,
+            to_speed,
+            mode,
+            slot,
+        });
+        self.apply_mode_speed_progress(hwnd, 0.0);
+        unsafe {
+            SetTimer(
+                hwnd,
+                TIMER_MODE_SPEED_ANIM,
+                MODE_SPEED_ANIM_TICK_MS,
+                None,
+            );
+        }
+    }
+
+    fn apply_mode_speed_progress(&mut self, hwnd: HWND, t: f32) {
+        let Some(anim) = self.mode_speed_anim else {
+            return;
+        };
+        let e = Self::slot_param_ease(t);
+        let speed = (anim.from_speed as f32
+            + (anim.to_speed as f32 - anim.from_speed as f32) * e)
+            .round()
+            .clamp(MIN_MODE_SPEED as f32, MAX_MODE_SPEED as f32) as u16;
+        // Mid-lerp onto the destination slot so effects + pill memory follow the tween.
+        if anim.mode == self.config.mode {
+            self.config.set_active_slot_speed(anim.slot, speed);
+        } else {
+            self.config.set_mode_speed(anim.mode, speed);
+        }
+        self.sync_speed_sliders();
+        if self.needs_effect_engine() {
+            let _ = self.sync_effect_engine(hwnd);
+        }
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    fn tick_mode_speed_anim(&mut self, hwnd: HWND) {
+        let Some(start) = self.mode_speed_anim.as_ref().map(|a| a.start) else {
+            unsafe {
+                KillTimer(hwnd, TIMER_MODE_SPEED_ANIM);
+            }
+            return;
+        };
+        let t = (start.elapsed().as_secs_f32() / MODE_SPEED_ANIM_SECS).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.finish_mode_speed_anim(hwnd, true);
+            return;
+        }
+        self.apply_mode_speed_progress(hwnd, t);
+    }
+
+    fn finish_mode_speed_anim(&mut self, hwnd: HWND, apply_end: bool) {
+        let Some(anim) = self.mode_speed_anim.take() else {
+            return;
+        };
+        unsafe {
+            KillTimer(hwnd, TIMER_MODE_SPEED_ANIM);
+        }
+        // Restore remembered destination speed (undo mid-lerp writes).
+        if anim.mode == self.config.mode {
+            self.config.set_active_slot_speed(anim.slot, anim.to_speed);
+        } else {
+            self.config.set_mode_speed(anim.mode, anim.to_speed);
+        }
+        if apply_end {
+            self.sync_speed_sliders();
+            if self.needs_effect_engine() {
+                let _ = self.sync_effect_engine(hwnd);
+            }
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+    }
+
+    fn cancel_mode_speed_anim(&mut self, hwnd: HWND) {
+        // Keep currently displayed mid speed as the new remembered value for this slot/mode.
+        let Some(anim) = self.mode_speed_anim.take() else {
+            return;
+        };
+        unsafe {
+            KillTimer(hwnd, TIMER_MODE_SPEED_ANIM);
+        }
+        let speed = self.config.speed_for_mode(anim.mode);
+        if anim.mode == self.config.mode {
+            self.config.set_active_slot_speed(anim.slot, speed);
+        } else {
+            self.config.set_mode_speed(anim.mode, speed);
+        }
     }
 
     fn sync_speed_sliders(&self) {
@@ -2682,12 +2820,14 @@ impl AppState {
     fn enter_tray_idle(&mut self, hwnd: HWND) {
         self.ui_hidden.store(true, Ordering::Release);
         self.finish_slot_param_anim(hwnd, true);
+        self.finish_mode_speed_anim(hwnd, true);
         unsafe {
             KillTimer(hwnd, TIMER_DEBOUNCE_PREVIEW);
             KillTimer(hwnd, TIMER_AUDIO_METER);
             KillTimer(hwnd, TIMER_OPEN_ANIM);
             KillTimer(hwnd, TIMER_PILL_ANIM);
             KillTimer(hwnd, TIMER_SLOT_PARAM_ANIM);
+            KillTimer(hwnd, TIMER_MODE_SPEED_ANIM);
         }
         self.open_anim_start = None;
         self.pill_anim_start = None;
@@ -5088,6 +5228,12 @@ impl AppState {
 
     /// Switch lighting mode from either the under-wheel pills or the Settings dropdown.
     fn apply_lighting_mode(&mut self, hwnd: HWND, mode: HardwareMode) {
+        if mode == self.config.mode {
+            return;
+        }
+        // Capture live Speed before the mode (and any in-flight speed anim) changes.
+        let from_speed = self.displayed_mode_speed();
+        self.finish_mode_speed_anim(hwnd, false);
         self.cancel_slot_param_anim(hwnd);
         self.config.mode = mode;
         self.config.power_on = mode != HardwareMode::Off;
@@ -5111,7 +5257,9 @@ impl AppState {
         self.sync_brightness_slider();
         self.sync_contrast_slider();
         self.sync_power_button();
-        self.sync_speed_sliders();
+        let slot = self.editing_slot();
+        let to_speed = self.config.active_slot_speed(slot);
+        self.start_mode_speed_anim(hwnd, from_speed, to_speed, slot);
         self.layout_controls(hwnd);
         self.sync_tab_visibility();
         self.save_config_silent();
@@ -8452,6 +8600,8 @@ unsafe extern "system" fn wnd_proc(
                 st.tick_pill_anim(hwnd);
             } else if wparam == TIMER_SLOT_PARAM_ANIM {
                 st.tick_slot_param_anim(hwnd);
+            } else if wparam == TIMER_MODE_SPEED_ANIM {
+                st.tick_mode_speed_anim(hwnd);
             } else if wparam == TIMER_AUDIO_METER
                 && st.active_tab == ActiveTab::Lighting
                 && IsWindowVisible(hwnd) != 0
@@ -8496,10 +8646,12 @@ unsafe extern "system" fn wnd_proc(
                 if !st.config.speed_control_enabled() {
                     return 0;
                 }
+                st.cancel_mode_speed_anim(hwnd);
                 let pos = SendMessageW(src, TBM_GETPOS, 0, 0) as i32;
                 let speed = AppConfig::slider_to_speed(pos);
-                if speed != st.config.speed_for_mode(st.config.mode) {
-                    st.config.set_mode_speed(st.config.mode, speed);
+                let slot = st.editing_slot();
+                if speed != st.config.active_slot_speed(slot) {
+                    st.config.set_active_slot_speed(slot, speed);
                     let slider_pos = AppConfig::speed_to_slider(speed) as LPARAM;
                     if src != st.light_speed_slider && !st.light_speed_slider.is_null() {
                         SendMessageW(st.light_speed_slider, TBM_SETPOS, 1, slider_pos);
@@ -8601,7 +8753,9 @@ unsafe extern "system" fn wnd_proc(
             KillTimer(hwnd, TIMER_OPEN_ANIM);
             KillTimer(hwnd, TIMER_PILL_ANIM);
             KillTimer(hwnd, TIMER_SLOT_PARAM_ANIM);
+            KillTimer(hwnd, TIMER_MODE_SPEED_ANIM);
             st.slot_param_anim = None;
+            st.mode_speed_anim = None;
             st.stop_effect_engine(hwnd);
             st.remove_tray_icon(hwnd);
             st.free_gdi_resources();
