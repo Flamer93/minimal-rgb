@@ -754,10 +754,15 @@ struct AppState {
     pill_anim_fade_in: Option<usize>,
     pill_anim_fade_out: Option<(RECT, Rgb, String)>,
     pill_anim_add: Option<(RECT, bool)>,
-    /// Smooth bri/contrast slide when switching colour pills or Preset/Custom swatches.
+    /// Smooth bri/contrast slide when applying Preset/Custom swatches.
     slot_param_anim: Option<SlotParamAnim>,
     /// Smooth Speed slide when switching lighting modes.
     mode_speed_anim: Option<ModeSpeedAnim>,
+    /// Live Contrast slider value (mirrors root `config.brightness` for Brightness).
+    /// Mode-palette / Preset / Custom memory stays on the slot arrays; this drives the thumb.
+    live_contrast: u8,
+    /// Ignore WM_HSCROLL from programmatic TBM_SETPOS during bri/contrast/speed sync.
+    slider_scroll_guard: u32,
     /// Preset/Custom swatch that owns the current bri/contrast memory (if any).
     colour_source: ColourSource,
     wheel_rect: RECT,
@@ -869,8 +874,9 @@ impl AppState {
         let cfg_path = AppConfig::default_path();
         let mut config = AppConfig::load_or_default(&cfg_path);
         config.apply_at_startup = is_startup_enabled();
-        // Colour 1 is selected on open — live brightness follows that slot.
+        // Colour 1 is selected on open — live brightness/contrast follow that slot.
         config.adopt_slot_brightness(0);
+        let live_contrast = config.active_slot_contrast(0);
         let theme = Theme::for_preference(config.theme);
 
         let board = read_motherboard_info();
@@ -1188,6 +1194,8 @@ impl AppState {
             pill_anim_add: None,
             slot_param_anim: None,
             mode_speed_anim: None,
+            live_contrast,
+            slider_scroll_guard: 0,
             colour_source: ColourSource::ModeSlot,
             wheel_rect: zero_rect(),
             mode_row_rects: [zero_rect(); 12],
@@ -1800,6 +1808,7 @@ impl AppState {
         self.config.set_active_slot_brightness(new_slot, to_bri);
         self.config.set_active_slot_contrast(new_slot, to_contrast);
         self.config.set_active_slot_speed(new_slot, to_speed);
+        self.live_contrast = to_contrast;
         self.sync_brightness_slider();
         self.sync_contrast_slider();
         self.sync_speed_sliders();
@@ -1836,10 +1845,13 @@ impl AppState {
         let from_bri = self.displayed_brightness();
         let from_contrast = self.displayed_contrast();
         let slot = self.editing_slot();
+        let to_bri = to_bri.min(100);
+        let to_contrast = to_contrast.min(100);
         if from_bri == to_bri && from_contrast == to_contrast {
             self.config.brightness = to_bri;
             self.config.set_active_slot_contrast(slot, to_contrast);
             self.config.set_active_slot_brightness(slot, to_bri);
+            self.live_contrast = to_contrast;
             self.sync_brightness_slider();
             self.sync_contrast_slider();
             unsafe {
@@ -1887,26 +1899,26 @@ impl AppState {
     }
 
     fn displayed_contrast(&self) -> u8 {
-        if let Some(anim) = self.slot_param_anim {
-            // Live mid-anim contrast is written onto the destination slot each tick.
-            return self.config.active_slot_contrast(anim.slot);
-        }
-        self.config.active_slot_contrast(self.editing_slot())
+        self.live_contrast.min(100)
     }
 
-    fn sync_brightness_slider(&self) {
+    fn with_slider_scroll_guard<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.slider_scroll_guard = self.slider_scroll_guard.saturating_add(1);
+        let out = f(self);
+        self.slider_scroll_guard = self.slider_scroll_guard.saturating_sub(1);
+        out
+    }
+
+    fn sync_brightness_slider(&mut self) {
         if self.bright_slider.is_null() {
             return;
         }
-        unsafe {
-            SendMessageW(
-                self.bright_slider,
-                TBM_SETPOS,
-                1,
-                self.config.brightness.min(100) as LPARAM,
-            );
-            InvalidateRect(self.bright_slider, null(), 1);
-        }
+        let pos = self.config.brightness.min(100) as LPARAM;
+        let slider = self.bright_slider;
+        self.with_slider_scroll_guard(|_| unsafe {
+            SendMessageW(slider, TBM_SETPOS, 1, pos);
+            InvalidateRect(slider, null(), 1);
+        });
     }
 
     fn slot_param_ease(t: f32) -> f32 {
@@ -1926,9 +1938,11 @@ impl AppState {
             + (anim.to_contrast as f32 - anim.from_contrast as f32) * e)
             .round()
             .clamp(0.0, 100.0) as u8;
+        // Live slider values lerp; remembered slot targets stay at `to_*` until finish
+        // (same pattern Brightness already used via root `config.brightness`).
         self.config.brightness = bri;
-        // Temporary mid contrast on the destination slot so live LEDs follow the lerp.
-        // Settles on the remembered target at t=1. Brightness storage stays at `to_bri`.
+        self.live_contrast = contrast;
+        // Mid contrast on the destination slot so LED punch follows the lerp.
         self.config.set_active_slot_contrast(anim.slot, contrast);
         if let Some(p) = self
             .config
@@ -1974,9 +1988,10 @@ impl AppState {
         unsafe {
             KillTimer(hwnd, TIMER_SLOT_PARAM_ANIM);
         }
-        // Undo mid-lerp contrast writes on the destination slot.
+        // Settle live + remembered contrast on the destination target (undo mid-lerp writes).
         self.config
             .set_active_slot_contrast(anim.slot, anim.to_contrast);
+        self.live_contrast = anim.to_contrast;
         if let Some(p) = self
             .config
             .mode_palettes
@@ -2013,9 +2028,10 @@ impl AppState {
             KillTimer(hwnd, TIMER_SLOT_PARAM_ANIM);
         }
         let bri = self.config.brightness.min(100);
-        let contrast = self.config.active_slot_contrast(anim.slot);
+        let contrast = self.live_contrast.min(100);
         self.config.set_active_slot_contrast(anim.slot, contrast);
         self.config.set_active_slot_brightness(anim.slot, bri);
+        self.live_contrast = contrast;
         self.remember_source_bri_contrast(bri, contrast);
     }
 
@@ -2136,15 +2152,17 @@ impl AppState {
         }
     }
 
-    fn sync_speed_sliders(&self) {
+    fn sync_speed_sliders(&mut self) {
         let pos = AppConfig::speed_to_slider(self.config.speed_for_mode(self.config.mode)) as LPARAM;
         let enabled = if self.config.speed_control_enabled() {
             1
         } else {
             0
         };
-        unsafe {
-            for h in [self.light_speed_slider, self.set_speed_slider] {
+        let light = self.light_speed_slider;
+        let set = self.set_speed_slider;
+        self.with_slider_scroll_guard(|_| unsafe {
+            for h in [light, set] {
                 if h.is_null() {
                     continue;
                 }
@@ -2152,23 +2170,20 @@ impl AppState {
                 EnableWindow(h, enabled);
                 InvalidateRect(h, null(), 0);
             }
-        }
+        });
     }
 
-    fn sync_contrast_slider(&self) {
+    fn sync_contrast_slider(&mut self) {
         if self.contrast_slider.is_null() {
             return;
         }
-        unsafe {
-            SendMessageW(
-                self.contrast_slider,
-                TBM_SETPOS,
-                1,
-                self.config.active_slot_contrast(self.editing_slot()) as LPARAM,
-            );
+        let pos = self.live_contrast.min(100) as LPARAM;
+        let slider = self.contrast_slider;
+        self.with_slider_scroll_guard(|_| unsafe {
+            SendMessageW(slider, TBM_SETPOS, 1, pos);
             // Force a full custom-draw so fill tracks GETPOS (SETPOS redraw can lag the thumb rect).
-            InvalidateRect(self.contrast_slider, null(), 1);
-        }
+            InvalidateRect(slider, null(), 1);
+        });
     }
 
     /// Jump to the Lighting tab so a mode colour is edited with the circular picker.
@@ -2178,11 +2193,12 @@ impl AppState {
         self.active_tab = ActiveTab::Lighting;
         self.sync_tab_visibility();
         self.layout_controls(hwnd);
-        // Animate bri/contrast when the slot actually changes; otherwise just sync.
+        // Colour pills snap; otherwise just sync live bri/contrast to this slot.
         if slot != self.active_color_slot as usize {
             self.select_color_slot(hwnd, slot as u8);
         } else {
             self.config.adopt_slot_brightness(slot);
+            self.live_contrast = self.config.active_slot_contrast(slot);
             self.hsv = self.editing_color().to_hsv();
             self.sync_color_inputs(null_mut());
             self.sync_brightness_slider();
@@ -2269,6 +2285,7 @@ impl AppState {
         self.cancel_slot_param_anim(hwnd);
         self.active_color_slot = next as u8;
         self.config.adopt_slot_brightness(next);
+        self.live_contrast = self.config.active_slot_contrast(next);
         self.hsv = self.editing_color().to_hsv();
         self.sync_color_inputs(null_mut());
         self.sync_brightness_slider();
@@ -5250,7 +5267,9 @@ impl AppState {
         self.config.power_on = mode != HardwareMode::Off;
         let n = self.config.active_mode_colors().len().max(1);
         self.active_color_slot = (self.active_color_slot as usize).min(n - 1) as u8;
-        self.config.adopt_slot_brightness(self.editing_slot());
+        let slot = self.editing_slot();
+        self.config.adopt_slot_brightness(slot);
+        self.live_contrast = self.config.active_slot_contrast(slot);
         self.hsv = self.editing_color().to_hsv();
         if let Some(idx) = self
             .controller_info
@@ -5268,7 +5287,6 @@ impl AppState {
         self.sync_brightness_slider();
         self.sync_contrast_slider();
         self.sync_power_button();
-        let slot = self.editing_slot();
         let to_speed = self.config.active_slot_speed(slot);
         self.start_mode_speed_anim(hwnd, from_speed, to_speed, slot);
         self.layout_controls(hwnd);
@@ -8082,6 +8100,7 @@ unsafe extern "system" fn wnd_proc(
             st.config = reloaded;
             st.ensure_layout_defaults();
             st.config.adopt_slot_brightness(st.editing_slot());
+            st.live_contrast = st.config.active_slot_contrast(st.editing_slot());
             st.sync_position_inspector();
             st.hsv = st.editing_color().to_hsv();
             st.sync_color_inputs(null_mut());
@@ -8449,6 +8468,7 @@ unsafe extern "system" fn wnd_proc(
                             }
                             st.cancel_slot_param_anim(hwnd);
                             st.config.adopt_slot_brightness(st.editing_slot());
+                            st.live_contrast = st.config.active_slot_contrast(st.editing_slot());
                             st.hsv = st.editing_color().to_hsv();
                             st.sync_color_inputs(null_mut());
                             st.sync_brightness_slider();
@@ -8626,11 +8646,15 @@ unsafe extern "system" fn wnd_proc(
             if !src.is_null() {
                 InvalidateRect(src, null(), 0);
             }
+            // Programmatic TBM_SETPOS during lerp sync must not cancel the anim.
+            if st.slider_scroll_guard > 0 {
+                return 0;
+            }
             if src == st.bright_slider {
                 let pos = SendMessageW(st.bright_slider, TBM_GETPOS, 0, 0) as i32;
                 let clamped = pos.clamp(0, 100) as u8;
                 st.cancel_slot_param_anim(hwnd);
-                let contrast = st.config.active_slot_contrast(st.editing_slot());
+                let contrast = st.live_contrast.min(100);
                 if clamped != st.config.brightness
                     || clamped != st.config.active_slot_brightness(st.editing_slot())
                 {
@@ -8645,7 +8669,8 @@ unsafe extern "system" fn wnd_proc(
                 let pos = SendMessageW(st.contrast_slider, TBM_GETPOS, 0, 0) as i32;
                 let clamped = pos.clamp(0, 100) as u8;
                 st.cancel_slot_param_anim(hwnd);
-                if clamped != st.config.active_slot_contrast(st.editing_slot()) {
+                if clamped != st.live_contrast {
+                    st.live_contrast = clamped;
                     st.config
                         .set_active_slot_contrast(st.editing_slot(), clamped);
                     st.remember_source_bri_contrast(st.config.brightness.min(100), clamped);
@@ -9698,6 +9723,7 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             }
             st.cancel_slot_param_anim(hwnd);
             st.config.adopt_slot_brightness(st.editing_slot());
+            st.live_contrast = st.config.active_slot_contrast(st.editing_slot());
             st.hsv = st.editing_color().to_hsv();
             st.sync_color_inputs(null_mut());
             st.sync_brightness_slider();
