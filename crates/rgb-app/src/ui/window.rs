@@ -651,7 +651,7 @@ struct DeviceReadout {
     colors: Vec<Rgb>,
 }
 
-/// Lerp brightness + contrast when switching colour pills or Preset/Custom swatches.
+/// Lerp brightness + contrast when applying Preset/Custom swatches.
 #[derive(Clone, Copy)]
 struct SlotParamAnim {
     start: Instant,
@@ -672,7 +672,7 @@ enum ColourSource {
     Custom(usize),
 }
 
-/// Lerp Speed when switching lighting modes or Color 1/2/3 pills (per-slot memory).
+/// Lerp Speed when switching lighting modes (per-mode / active-slot memory).
 #[derive(Clone, Copy)]
 struct ModeSpeedAnim {
     start: Instant,
@@ -1787,7 +1787,8 @@ impl AppState {
             return;
         }
         self.colour_source = ColourSource::ModeSlot;
-        let from_speed = self.displayed_mode_speed();
+        // Colour pills snap bri/contrast/speed — no lerp (Duane). Mode switches still tween Speed;
+        // Preset/Custom swatches still lerp bri/contrast via `apply_swatch_colour`.
         self.finish_mode_speed_anim(hwnd, false);
         self.finish_slot_param_anim(hwnd, false);
         self.active_color_slot = new_slot as u8;
@@ -1796,8 +1797,18 @@ impl AppState {
         let to_bri = self.config.active_slot_brightness(new_slot);
         let to_contrast = self.config.active_slot_contrast(new_slot);
         let to_speed = self.config.active_slot_speed(new_slot);
-        self.start_bri_contrast_anim(hwnd, to_bri, to_contrast);
-        self.start_mode_speed_anim(hwnd, from_speed, to_speed, new_slot);
+        self.config.set_active_slot_brightness(new_slot, to_bri);
+        self.config.set_active_slot_contrast(new_slot, to_contrast);
+        self.config.set_active_slot_speed(new_slot, to_speed);
+        self.sync_brightness_slider();
+        self.sync_contrast_slider();
+        self.sync_speed_sliders();
+        if self.needs_effect_engine() {
+            let _ = self.sync_effect_engine(hwnd);
+        }
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
     }
 
     /// Apply a Preset/Custom colour into the active mode slot and restore that swatch's bri/contrast.
