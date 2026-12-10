@@ -27,6 +27,9 @@ pub struct ModePalette {
     pub colors: Vec<Rgb>,
     /// Per-colour contrast punch (`0..=100`), parallel to `colors`.
     pub contrasts: Vec<u8>,
+    /// Per-colour brightness (`0..=100`), parallel to `colors`.
+    /// Empty in older configs means "fill from root `brightness`".
+    pub brightnesses: Vec<u8>,
     /// Animation rate percentage (`25..=250`). `100` is the original speed.
     pub speed: u16,
 }
@@ -222,17 +225,79 @@ impl AppConfig {
         let mut contrasts = self.contrasts_for_mode(self.mode);
         sync_contrast_len(&mut contrasts, colors.len());
         contrasts[slot] = value;
+        let mut brightnesses = self.brightnesses_for_mode(self.mode);
+        sync_brightness_len(&mut brightnesses, colors.len(), self.brightness.min(100));
         if let Some(existing) = self.mode_palettes.iter_mut().find(|p| p.mode == self.mode) {
             existing.colors = colors;
             existing.contrasts = contrasts;
+            existing.brightnesses = brightnesses;
         } else {
             self.mode_palettes.push(ModePalette {
                 mode: self.mode,
                 colors,
                 contrasts,
+                brightnesses,
                 speed: DEFAULT_MODE_SPEED,
             });
         }
+    }
+
+    /// Per-colour brightnesses for `mode`, padded to match `colors_for_mode(mode)`.
+    /// Missing slots inherit the live root `brightness`.
+    pub fn brightnesses_for_mode(&self, mode: HardwareMode) -> Vec<u8> {
+        let n = self.colors_for_mode(mode).len();
+        let fill = self.brightness.min(100);
+        let mut out = self
+            .mode_palettes
+            .iter()
+            .find(|p| p.mode == mode)
+            .map(|p| p.brightnesses.clone())
+            .unwrap_or_default();
+        sync_brightness_len(&mut out, n, fill);
+        out
+    }
+
+    pub fn active_slot_brightness(&self, slot: usize) -> u8 {
+        self.brightnesses_for_mode(self.mode)
+            .get(slot)
+            .copied()
+            .unwrap_or_else(|| self.brightness.min(100))
+    }
+
+    /// Set brightness for one swatch in the active mode and mirror onto live `brightness`.
+    pub fn set_active_slot_brightness(&mut self, slot: usize, value: u8) {
+        let value = value.min(100);
+        let mut colors = self.colors_for_mode(self.mode);
+        if colors.is_empty() {
+            colors.push(self.color);
+        }
+        if slot >= colors.len() || slot >= MAX_MODE_COLORS {
+            return;
+        }
+        let mut contrasts = self.contrasts_for_mode(self.mode);
+        sync_contrast_len(&mut contrasts, colors.len());
+        let mut brightnesses = self.brightnesses_for_mode(self.mode);
+        sync_brightness_len(&mut brightnesses, colors.len(), self.brightness.min(100));
+        brightnesses[slot] = value;
+        self.brightness = value;
+        if let Some(existing) = self.mode_palettes.iter_mut().find(|p| p.mode == self.mode) {
+            existing.colors = colors;
+            existing.contrasts = contrasts;
+            existing.brightnesses = brightnesses;
+        } else {
+            self.mode_palettes.push(ModePalette {
+                mode: self.mode,
+                colors,
+                contrasts,
+                brightnesses,
+                speed: DEFAULT_MODE_SPEED,
+            });
+        }
+    }
+
+    /// Point live `brightness` at the remembered value for `slot` (no palette rewrite).
+    pub fn adopt_slot_brightness(&mut self, slot: usize) {
+        self.brightness = self.active_slot_brightness(slot);
     }
     pub fn set_active_slot_color(&mut self, slot: usize, color: Rgb) {
         if slot == 0 {
@@ -325,6 +390,9 @@ impl AppConfig {
             if index < existing.contrasts.len() {
                 existing.contrasts.remove(index);
             }
+            if index < existing.brightnesses.len() {
+                existing.brightnesses.remove(index);
+            }
         }
         pal.remove(index);
         self.set_mode_colors(mode, pal.clone());
@@ -363,10 +431,12 @@ impl AppConfig {
         }
         let colors = self.colors_for_mode(mode);
         let n = colors.len();
+        let fill = self.brightness.min(100);
         self.mode_palettes.push(ModePalette {
             mode,
             colors,
             contrasts: vec![0; n],
+            brightnesses: vec![fill; n],
             speed,
         });
     }
@@ -411,15 +481,18 @@ impl AppConfig {
             self.clear_mode_colors(mode);
             return;
         }
+        let fill = self.brightness.min(100);
         if let Some(existing) = self.mode_palettes.iter_mut().find(|p| p.mode == mode) {
             existing.colors = colors;
             sync_contrast_len(&mut existing.contrasts, existing.colors.len());
+            sync_brightness_len(&mut existing.brightnesses, existing.colors.len(), fill);
         } else {
             let n = colors.len();
             self.mode_palettes.push(ModePalette {
                 mode,
                 colors,
                 contrasts: vec![0; n],
+                brightnesses: vec![fill; n],
                 speed: DEFAULT_MODE_SPEED,
             });
         }
@@ -530,6 +603,13 @@ impl AppConfig {
                 let citems: Vec<String> = contrasts.iter().map(|c| c.to_string()).collect();
                 out.push_str(&format!("contrasts = [{}]\n", citems.join(", ")));
             }
+            let fill = self.brightness.min(100);
+            let mut brightnesses = p.brightnesses.clone();
+            sync_brightness_len(&mut brightnesses, items.len(), fill);
+            if brightnesses.iter().any(|&b| b != fill) {
+                let bitems: Vec<String> = brightnesses.iter().map(|b| b.to_string()).collect();
+                out.push_str(&format!("brightnesses = [{}]\n", bitems.join(", ")));
+            }
             let speed = p.speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
             if speed != DEFAULT_MODE_SPEED {
                 out.push_str(&format!("speed = {speed}\n"));
@@ -590,7 +670,7 @@ impl AppConfig {
         enum Section {
             Root,
             Header(HeaderConfig),
-            ModePalette(Option<HardwareMode>, Vec<Rgb>, Vec<u8>, u16),
+            ModePalette(Option<HardwareMode>, Vec<Rgb>, Vec<u8>, Vec<u8>, u16),
             Layout(LayoutItem),
             Unknown,
         }
@@ -601,12 +681,19 @@ impl AppConfig {
                     cfg.headers.push(h);
                 }
             }
-            Section::ModePalette(Some(mode), colors, contrasts, speed) => {
+            Section::ModePalette(Some(mode), colors, contrasts, brightnesses, speed) => {
                 if !colors.is_empty() {
                     cfg.set_mode_colors(mode, colors.clone());
                     if let Some(existing) = cfg.mode_palettes.iter_mut().find(|p| p.mode == mode) {
                         existing.contrasts = contrasts;
                         sync_contrast_len(&mut existing.contrasts, existing.colors.len());
+                        let fill = cfg.brightness.min(100);
+                        existing.brightnesses = brightnesses;
+                        sync_brightness_len(
+                            &mut existing.brightnesses,
+                            existing.colors.len(),
+                            fill,
+                        );
                         existing.speed = speed.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
                     }
                 } else if speed != DEFAULT_MODE_SPEED {
@@ -648,7 +735,13 @@ impl AppConfig {
             if line == "[[mode_colors]]" {
                 let prev = core::mem::replace(
                     &mut section,
-                    Section::ModePalette(None, Vec::new(), Vec::new(), DEFAULT_MODE_SPEED),
+                    Section::ModePalette(
+                        None,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        DEFAULT_MODE_SPEED,
+                    ),
                 );
                 flush_section(prev, &mut cfg);
                 continue;
@@ -705,23 +798,28 @@ impl AppConfig {
                     }
                     _ => {}
                 },
-                Section::ModePalette(mode_opt, colors, contrasts, speed) => match key {
-                    "mode" => {
-                        *mode_opt = HardwareMode::parse(&unquote(val));
-                    }
-                    "colors" => {
-                        *colors = parse_rgb_vec(val, MAX_MODE_COLORS);
-                    }
-                    "contrasts" => {
-                        *contrasts = parse_u8_vec(val, MAX_MODE_COLORS);
-                    }
-                    "speed" => {
-                        if let Ok(n) = val.parse::<u16>() {
-                            *speed = n.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+                Section::ModePalette(mode_opt, colors, contrasts, brightnesses, speed) => {
+                    match key {
+                        "mode" => {
+                            *mode_opt = HardwareMode::parse(&unquote(val));
                         }
+                        "colors" => {
+                            *colors = parse_rgb_vec(val, MAX_MODE_COLORS);
+                        }
+                        "contrasts" => {
+                            *contrasts = parse_u8_vec(val, MAX_MODE_COLORS);
+                        }
+                        "brightnesses" => {
+                            *brightnesses = parse_u8_vec(val, MAX_MODE_COLORS);
+                        }
+                        "speed" => {
+                            if let Ok(n) = val.parse::<u16>() {
+                                *speed = n.clamp(MIN_MODE_SPEED, MAX_MODE_SPEED);
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                }
                 Section::Layout(item) => match key {
                     "id" => item.id = unquote(val),
                     "x" => {
@@ -872,6 +970,7 @@ impl AppConfig {
 
         flush_section(section, &mut cfg);
         apply_legacy_global_contrast(&mut cfg, legacy_contrast);
+        normalize_palette_brightnesses(&mut cfg);
         cfg
     }
 }
@@ -887,6 +986,30 @@ fn sync_contrast_len(contrasts: &mut Vec<u8>, colors_len: usize) {
     }
 }
 
+fn sync_brightness_len(brightnesses: &mut Vec<u8>, colors_len: usize, fill: u8) {
+    let fill = fill.min(100);
+    if brightnesses.len() < colors_len {
+        brightnesses.resize(colors_len, fill);
+    } else {
+        brightnesses.truncate(colors_len);
+    }
+    for b in brightnesses.iter_mut() {
+        *b = (*b).min(100);
+    }
+}
+
+/// Older configs omit `brightnesses`; fill every slot from root `brightness`.
+fn normalize_palette_brightnesses(cfg: &mut AppConfig) {
+    let fill = cfg.brightness.min(100);
+    for p in &mut cfg.mode_palettes {
+        if p.brightnesses.is_empty() {
+            p.brightnesses = vec![fill; p.colors.len()];
+        } else {
+            sync_brightness_len(&mut p.brightnesses, p.colors.len(), fill);
+        }
+    }
+}
+
 /// v0.9.17 stored a single root `contrast` that punched every colour. Map it onto slot 0 only.
 fn apply_legacy_global_contrast(cfg: &mut AppConfig, legacy: Option<u8>) {
     let Some(n) = legacy.filter(|&v| v > 0) else {
@@ -897,12 +1020,15 @@ fn apply_legacy_global_contrast(cfg: &mut AppConfig, legacy: Option<u8>) {
         if colors.is_empty() {
             return;
         }
-        let mut contrasts = vec![0; colors.len()];
+        let n_colors = colors.len();
+        let mut contrasts = vec![0; n_colors];
         contrasts[0] = n;
+        let fill = cfg.brightness.min(100);
         cfg.mode_palettes.push(ModePalette {
             mode: cfg.mode,
             colors,
             contrasts,
+            brightnesses: vec![fill; n_colors],
             speed: DEFAULT_MODE_SPEED,
         });
         return;
@@ -1099,8 +1225,8 @@ mod tests {
             sync_gpu: true,
             custom_colors: custom,
             mode_palettes: vec![
-                ModePalette { mode: HardwareMode::Wave, colors: vec![Rgb::new(255, 0, 80), Rgb::new(0, 212, 255), Rgb::new(160, 48, 255)], contrasts: Vec::new(), speed: DEFAULT_MODE_SPEED },
-                ModePalette { mode: HardwareMode::Sweep, colors: vec![Rgb::new(255, 107, 0), Rgb::new(24, 216, 88)], contrasts: Vec::new(), speed: DEFAULT_MODE_SPEED },
+                ModePalette { mode: HardwareMode::Wave, colors: vec![Rgb::new(255, 0, 80), Rgb::new(0, 212, 255), Rgb::new(160, 48, 255)], contrasts: vec![0; 3], brightnesses: vec![64; 3], speed: DEFAULT_MODE_SPEED },
+                ModePalette { mode: HardwareMode::Sweep, colors: vec![Rgb::new(255, 107, 0), Rgb::new(24, 216, 88)], contrasts: vec![0; 2], brightnesses: vec![64; 2], speed: DEFAULT_MODE_SPEED },
             ],
             headers: vec![
                 HeaderConfig {
@@ -1242,8 +1368,8 @@ mod tests {
             two_color_mode: true,
             mode: HardwareMode::MusicSync,
             mode_palettes: vec![
-                ModePalette { mode: HardwareMode::Static, colors: vec![peach], contrasts: Vec::new(), speed: DEFAULT_MODE_SPEED },
-                ModePalette { mode: HardwareMode::MusicSync, colors: vec![green, red], contrasts: Vec::new(), speed: DEFAULT_MODE_SPEED },
+                ModePalette { mode: HardwareMode::Static, colors: vec![peach], contrasts: Vec::new(), brightnesses: Vec::new(), speed: DEFAULT_MODE_SPEED },
+                ModePalette { mode: HardwareMode::MusicSync, colors: vec![green, red], contrasts: Vec::new(), brightnesses: Vec::new(), speed: DEFAULT_MODE_SPEED },
             ],
             ..AppConfig::default()
         };
@@ -1388,6 +1514,35 @@ mod tests {
         assert_eq!(parsed.active_slot_contrast(1), 0);
         let legacy = AppConfig::parse_toml("contrast = 55\nmode = \"static\"\n");
         assert_eq!(legacy.active_slot_contrast(0), 55);
+    }
+
+    #[test]
+    fn brightness_is_remembered_per_colour_slot() {
+        let peach = Rgb::new(0xFF, 0xD1, 0x8D);
+        let cyan = Rgb::new(0x00, 0xD4, 0xFF);
+        let mut cfg = AppConfig::default();
+        cfg.brightness = 70;
+        cfg.set_mode_colors(HardwareMode::Static, vec![peach, cyan]);
+        assert_eq!(cfg.active_slot_brightness(0), 70);
+        assert_eq!(cfg.active_slot_brightness(1), 70);
+        cfg.set_active_slot_brightness(0, 100);
+        cfg.set_active_slot_brightness(1, 40);
+        assert_eq!(cfg.active_slot_brightness(0), 100);
+        assert_eq!(cfg.active_slot_brightness(1), 40);
+        assert_eq!(cfg.brightness, 40);
+        cfg.adopt_slot_brightness(0);
+        assert_eq!(cfg.brightness, 100);
+        let toml = cfg.to_toml();
+        assert!(toml.contains("brightnesses = [100, 40]"));
+        let parsed = AppConfig::parse_toml(&toml);
+        assert_eq!(parsed.active_slot_brightness(0), 100);
+        assert_eq!(parsed.active_slot_brightness(1), 40);
+        // Legacy configs without brightnesses inherit root brightness for every slot.
+        let legacy = AppConfig::parse_toml(
+            "brightness = 55\nmode = \"static\"\n\n[[mode_colors]]\nmode = \"static\"\ncolors = [\"#FF0000\", \"#00FF00\"]\n",
+        );
+        assert_eq!(legacy.active_slot_brightness(0), 55);
+        assert_eq!(legacy.active_slot_brightness(1), 55);
     }
 
     #[test]

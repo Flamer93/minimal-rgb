@@ -163,6 +163,7 @@ const TIMER_DEBOUNCE_PREVIEW: usize = 1;
 const TIMER_AUDIO_METER: usize = 2;
 const TIMER_OPEN_ANIM: usize = 3;
 const TIMER_PILL_ANIM: usize = 4;
+const TIMER_SLOT_PARAM_ANIM: usize = 5;
 const DEBOUNCE_MS: u32 = 30;
 const AUDIO_METER_MS: u32 = 60;
 const OPEN_ANIM_TICK_MS: u32 = 16;
@@ -170,6 +171,8 @@ const OPEN_ANIM_FADE_SECS: f32 = 0.18;
 const OPEN_ANIM_TOTAL_SECS: f32 = 1.24;
 const PILL_ANIM_TICK_MS: u32 = 16;
 const PILL_ANIM_SECS: f32 = 0.20;
+const SLOT_PARAM_ANIM_TICK_MS: u32 = 16;
+const SLOT_PARAM_ANIM_SECS: f32 = 0.22;
 /// Full 6-zone GPU I2C is ~54 ms CPU on RX 9060 XT. Tray budget ~5% ⇒ ≤0.9 Hz.
 const GPU_TRAY_MIN_INTERVAL_MS: u64 = 1100;
 /// Window-open target ≥10 GPU updates/sec for 1-colour fades.
@@ -645,6 +648,18 @@ struct DeviceReadout {
     colors: Vec<Rgb>,
 }
 
+/// Lerp brightness + contrast when switching colour pills.
+#[derive(Clone, Copy)]
+struct SlotParamAnim {
+    start: Instant,
+    from_bri: u8,
+    to_bri: u8,
+    from_contrast: u8,
+    to_contrast: u8,
+    /// Slot receiving the animated contrast (destination pill).
+    slot: usize,
+}
+
 struct AppState {
     theme: Theme,
     dpi: u32,
@@ -716,6 +731,8 @@ struct AppState {
     pill_anim_fade_in: Option<usize>,
     pill_anim_fade_out: Option<(RECT, Rgb, String)>,
     pill_anim_add: Option<(RECT, bool)>,
+    /// Smooth bri/contrast slide when switching colour pills.
+    slot_param_anim: Option<SlotParamAnim>,
     wheel_rect: RECT,
     /// Lighting mode pills under the colour wheel (same list/order as the Settings dropdown).
     mode_row_rects: [RECT; 12],
@@ -825,6 +842,8 @@ impl AppState {
         let cfg_path = AppConfig::default_path();
         let mut config = AppConfig::load_or_default(&cfg_path);
         config.apply_at_startup = is_startup_enabled();
+        // Colour 1 is selected on open — live brightness follows that slot.
+        config.adopt_slot_brightness(0);
         let theme = Theme::for_preference(config.theme);
 
         let board = read_motherboard_info();
@@ -1140,6 +1159,7 @@ impl AppState {
             pill_anim_fade_in: None,
             pill_anim_fade_out: None,
             pill_anim_add: None,
+            slot_param_anim: None,
             wheel_rect: zero_rect(),
             mode_row_rects: [zero_rect(); 12],
             preview_swatch_rect: zero_rect(),
@@ -1730,13 +1750,181 @@ impl AppState {
 
     fn select_color_slot(&mut self, hwnd: HWND, slot: u8) {
         let n = self.config.active_mode_colors().len().max(1);
-        self.active_color_slot = (slot as usize).min(n - 1) as u8;
+        let new_slot = (slot as usize).min(n - 1);
+        if new_slot == self.active_color_slot as usize {
+            return;
+        }
+        // Capture currently displayed values (mid-anim is fine) before switching.
+        let from_bri = self.displayed_brightness();
+        let from_contrast = self.displayed_contrast();
+        self.finish_slot_param_anim(hwnd, false);
+        self.active_color_slot = new_slot as u8;
         self.hsv = self.editing_color().to_hsv();
         self.sync_color_inputs(null_mut());
+        let to_bri = self.config.active_slot_brightness(new_slot);
+        let to_contrast = self.config.active_slot_contrast(new_slot);
+        if from_bri == to_bri && from_contrast == to_contrast {
+            self.config.brightness = to_bri;
+            self.sync_brightness_slider();
+            self.sync_contrast_slider();
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            return;
+        }
+        self.slot_param_anim = Some(SlotParamAnim {
+            start: Instant::now(),
+            from_bri,
+            to_bri,
+            from_contrast,
+            to_contrast,
+            slot: new_slot,
+        });
+        self.apply_slot_param_progress(hwnd, 0.0);
+        unsafe {
+            SetTimer(
+                hwnd,
+                TIMER_SLOT_PARAM_ANIM,
+                SLOT_PARAM_ANIM_TICK_MS,
+                None,
+            );
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    fn displayed_brightness(&self) -> u8 {
+        self.config.brightness.min(100)
+    }
+
+    fn displayed_contrast(&self) -> u8 {
+        if let Some(anim) = self.slot_param_anim {
+            // Live mid-anim contrast is written onto the destination slot each tick.
+            return self.config.active_slot_contrast(anim.slot);
+        }
+        self.config.active_slot_contrast(self.editing_slot())
+    }
+
+    fn sync_brightness_slider(&self) {
+        if self.bright_slider.is_null() {
+            return;
+        }
+        unsafe {
+            SendMessageW(
+                self.bright_slider,
+                TBM_SETPOS,
+                1,
+                self.config.brightness.min(100) as LPARAM,
+            );
+            InvalidateRect(self.bright_slider, null(), 1);
+        }
+    }
+
+    fn slot_param_ease(t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        1.0 - (1.0 - t) * (1.0 - t)
+    }
+
+    fn apply_slot_param_progress(&mut self, hwnd: HWND, t: f32) {
+        let Some(anim) = self.slot_param_anim else {
+            return;
+        };
+        let e = Self::slot_param_ease(t);
+        let bri = (anim.from_bri as f32 + (anim.to_bri as f32 - anim.from_bri as f32) * e)
+            .round()
+            .clamp(0.0, 100.0) as u8;
+        let contrast = (anim.from_contrast as f32
+            + (anim.to_contrast as f32 - anim.from_contrast as f32) * e)
+            .round()
+            .clamp(0.0, 100.0) as u8;
+        self.config.brightness = bri;
+        // Temporary mid contrast on the destination slot so live LEDs follow the lerp.
+        // Settles on the remembered target at t=1. Brightness storage stays at `to_bri`.
+        self.config.set_active_slot_contrast(anim.slot, contrast);
+        if let Some(p) = self
+            .config
+            .mode_palettes
+            .iter_mut()
+            .find(|p| p.mode == self.config.mode)
+        {
+            let n = p.colors.len();
+            if p.brightnesses.len() < n {
+                p.brightnesses.resize(n, anim.to_bri);
+            }
+            if anim.slot < p.brightnesses.len() {
+                p.brightnesses[anim.slot] = anim.to_bri;
+            }
+        }
+        self.sync_brightness_slider();
         self.sync_contrast_slider();
+        self.schedule_live_preview(hwnd);
         unsafe {
             InvalidateRect(hwnd, null(), 0);
         }
+    }
+
+    fn tick_slot_param_anim(&mut self, hwnd: HWND) {
+        let Some(start) = self.slot_param_anim.as_ref().map(|a| a.start) else {
+            unsafe {
+                KillTimer(hwnd, TIMER_SLOT_PARAM_ANIM);
+            }
+            return;
+        };
+        let t = (start.elapsed().as_secs_f32() / SLOT_PARAM_ANIM_SECS).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.finish_slot_param_anim(hwnd, true);
+            return;
+        }
+        self.apply_slot_param_progress(hwnd, t);
+    }
+
+    fn finish_slot_param_anim(&mut self, hwnd: HWND, apply_end: bool) {
+        let Some(anim) = self.slot_param_anim.take() else {
+            return;
+        };
+        unsafe {
+            KillTimer(hwnd, TIMER_SLOT_PARAM_ANIM);
+        }
+        // Undo mid-lerp contrast writes on the destination slot.
+        self.config
+            .set_active_slot_contrast(anim.slot, anim.to_contrast);
+        if let Some(p) = self
+            .config
+            .mode_palettes
+            .iter_mut()
+            .find(|p| p.mode == self.config.mode)
+        {
+            let n = p.colors.len();
+            if p.brightnesses.len() < n {
+                p.brightnesses.resize(n, anim.to_bri);
+            }
+            if anim.slot < p.brightnesses.len() {
+                p.brightnesses[anim.slot] = anim.to_bri;
+            }
+        }
+        if apply_end {
+            self.config
+                .set_active_slot_brightness(anim.slot, anim.to_bri);
+            self.sync_brightness_slider();
+            self.sync_contrast_slider();
+            self.schedule_live_preview(hwnd);
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+    }
+
+    fn cancel_slot_param_anim(&mut self, hwnd: HWND) {
+        // Keep currently displayed mid values as the new remembered values for this slot.
+        let Some(anim) = self.slot_param_anim.take() else {
+            return;
+        };
+        unsafe {
+            KillTimer(hwnd, TIMER_SLOT_PARAM_ANIM);
+        }
+        let bri = self.config.brightness.min(100);
+        let contrast = self.config.active_slot_contrast(anim.slot);
+        self.config.set_active_slot_contrast(anim.slot, contrast);
+        self.config.set_active_slot_brightness(anim.slot, bri);
     }
 
     fn sync_speed_sliders(&self) {
@@ -1777,15 +1965,22 @@ impl AppState {
     /// Jump to the Lighting tab so a mode colour is edited with the circular picker.
     fn edit_mode_colour_on_lighting(&mut self, hwnd: HWND, slot: usize) {
         let n = self.config.active_mode_colors().len().max(1);
-        self.active_color_slot = slot.min(n - 1) as u8;
-        self.hsv = self.editing_color().to_hsv();
-        self.sync_color_inputs(null_mut());
+        let slot = slot.min(n - 1);
         self.active_tab = ActiveTab::Lighting;
         self.sync_tab_visibility();
         self.layout_controls(hwnd);
-        self.sync_contrast_slider();
-        unsafe {
-            InvalidateRect(hwnd, null(), 0);
+        // Animate bri/contrast when the slot actually changes; otherwise just sync.
+        if slot != self.active_color_slot as usize {
+            self.select_color_slot(hwnd, slot as u8);
+        } else {
+            self.config.adopt_slot_brightness(slot);
+            self.hsv = self.editing_color().to_hsv();
+            self.sync_color_inputs(null_mut());
+            self.sync_brightness_slider();
+            self.sync_contrast_slider();
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+            }
         }
     }
 
@@ -1862,9 +2057,12 @@ impl AppState {
         }
         let after = self.config.active_mode_colors().len().max(1);
         let next = if slot >= after { after - 1 } else { slot };
+        self.cancel_slot_param_anim(hwnd);
         self.active_color_slot = next as u8;
+        self.config.adopt_slot_brightness(next);
         self.hsv = self.editing_color().to_hsv();
         self.sync_color_inputs(null_mut());
+        self.sync_brightness_slider();
         self.sync_contrast_slider();
         self.sync_speed_sliders();
         self.layout_controls(hwnd);
@@ -2423,11 +2621,13 @@ impl AppState {
     /// thread sees `ui_hidden` and ticks slower. Wake/tray open still restores normally.
     fn enter_tray_idle(&mut self, hwnd: HWND) {
         self.ui_hidden.store(true, Ordering::Release);
+        self.finish_slot_param_anim(hwnd, true);
         unsafe {
             KillTimer(hwnd, TIMER_DEBOUNCE_PREVIEW);
             KillTimer(hwnd, TIMER_AUDIO_METER);
             KillTimer(hwnd, TIMER_OPEN_ANIM);
             KillTimer(hwnd, TIMER_PILL_ANIM);
+            KillTimer(hwnd, TIMER_SLOT_PARAM_ANIM);
         }
         self.open_anim_start = None;
         self.pill_anim_start = None;
@@ -4801,8 +5001,12 @@ impl AppState {
 
     /// Switch lighting mode from either the under-wheel pills or the Settings dropdown.
     fn apply_lighting_mode(&mut self, hwnd: HWND, mode: HardwareMode) {
+        self.cancel_slot_param_anim(hwnd);
         self.config.mode = mode;
         self.config.power_on = mode != HardwareMode::Off;
+        let n = self.config.active_mode_colors().len().max(1);
+        self.active_color_slot = (self.active_color_slot as usize).min(n - 1) as u8;
+        self.config.adopt_slot_brightness(self.editing_slot());
         self.hsv = self.editing_color().to_hsv();
         if let Some(idx) = self
             .controller_info
@@ -4817,6 +5021,8 @@ impl AppState {
             }
         }
         self.sync_color_inputs(null_mut());
+        self.sync_brightness_slider();
+        self.sync_contrast_slider();
         self.sync_power_button();
         self.sync_speed_sliders();
         self.layout_controls(hwnd);
@@ -7623,28 +7829,16 @@ unsafe extern "system" fn wnd_proc(
                     reloaded.headers.push(HeaderConfig::for_header(h));
                 }
             }
+            st.cancel_slot_param_anim(hwnd);
             st.config = reloaded;
             st.ensure_layout_defaults();
+            st.config.adopt_slot_brightness(st.editing_slot());
             st.sync_position_inspector();
             st.hsv = st.editing_color().to_hsv();
             st.sync_color_inputs(null_mut());
             st.sync_power_button();
-            if !st.bright_slider.is_null() {
-                SendMessageW(
-                    st.bright_slider,
-                    TBM_SETPOS,
-                    1,
-                    st.config.brightness as LPARAM,
-                );
-            }
-            if !st.contrast_slider.is_null() {
-                SendMessageW(
-                    st.contrast_slider,
-                    TBM_SETPOS,
-                    1,
-                    st.config.active_slot_contrast(st.editing_slot()) as LPARAM,
-                );
-            }
+            st.sync_brightness_slider();
+            st.sync_contrast_slider();
             if !st.mode_combo.is_null() {
                 if let Some(idx) = st
                     .controller_info
@@ -7983,8 +8177,12 @@ unsafe extern "system" fn wnd_proc(
                             if !st.config.two_color_mode {
                                 st.active_color_slot = 0;
                             }
+                            st.cancel_slot_param_anim(hwnd);
+                            st.config.adopt_slot_brightness(st.editing_slot());
                             st.hsv = st.editing_color().to_hsv();
                             st.sync_color_inputs(null_mut());
+                            st.sync_brightness_slider();
+                            st.sync_contrast_slider();
                             st.sync_speed_sliders();
                             st.layout_controls(hwnd);
                             st.save_config_silent();
@@ -8141,6 +8339,8 @@ unsafe extern "system" fn wnd_proc(
                 st.tick_open_animation(hwnd);
             } else if wparam == TIMER_PILL_ANIM {
                 st.tick_pill_anim(hwnd);
+            } else if wparam == TIMER_SLOT_PARAM_ANIM {
+                st.tick_slot_param_anim(hwnd);
             } else if wparam == TIMER_AUDIO_METER
                 && st.active_tab == ActiveTab::Lighting
                 && IsWindowVisible(hwnd) != 0
@@ -8157,14 +8357,19 @@ unsafe extern "system" fn wnd_proc(
             if src == st.bright_slider {
                 let pos = SendMessageW(st.bright_slider, TBM_GETPOS, 0, 0) as i32;
                 let clamped = pos.clamp(0, 100) as u8;
-                if clamped != st.config.brightness {
-                    st.config.brightness = clamped;
+                st.cancel_slot_param_anim(hwnd);
+                if clamped != st.config.brightness
+                    || clamped != st.config.active_slot_brightness(st.editing_slot())
+                {
+                    st.config
+                        .set_active_slot_brightness(st.editing_slot(), clamped);
                     InvalidateRect(hwnd, null(), 0);
                     st.schedule_live_preview(hwnd);
                 }
             } else if src == st.contrast_slider {
                 let pos = SendMessageW(st.contrast_slider, TBM_GETPOS, 0, 0) as i32;
                 let clamped = pos.clamp(0, 100) as u8;
+                st.cancel_slot_param_anim(hwnd);
                 if clamped != st.config.active_slot_contrast(st.editing_slot()) {
                     st.config
                         .set_active_slot_contrast(st.editing_slot(), clamped);
@@ -8279,6 +8484,8 @@ unsafe extern "system" fn wnd_proc(
             KillTimer(hwnd, TIMER_AUDIO_METER);
             KillTimer(hwnd, TIMER_OPEN_ANIM);
             KillTimer(hwnd, TIMER_PILL_ANIM);
+            KillTimer(hwnd, TIMER_SLOT_PARAM_ANIM);
+            st.slot_param_anim = None;
             st.stop_effect_engine(hwnd);
             st.remove_tray_icon(hwnd);
             st.free_gdi_resources();
@@ -9208,8 +9415,12 @@ unsafe fn handle_command(hwnd: HWND, st: &mut AppState, id: i32, code: u32) {
             if !checked {
                 st.active_color_slot = 0;
             }
+            st.cancel_slot_param_anim(hwnd);
+            st.config.adopt_slot_brightness(st.editing_slot());
             st.hsv = st.editing_color().to_hsv();
             st.sync_color_inputs(null_mut());
+            st.sync_brightness_slider();
+            st.sync_contrast_slider();
             st.layout_controls(hwnd);
             st.save_config_silent();
             InvalidateRect(hwnd, null(), 0);
