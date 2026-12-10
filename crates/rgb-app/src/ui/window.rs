@@ -53,8 +53,7 @@ use windows_sys::Win32::UI::Controls::{
     INITCOMMONCONTROLSEX,
     MEASUREITEMSTRUCT, NMCUSTOMDRAW, NMHDR, NM_CUSTOMDRAW, ODS_COMBOBOXEDIT, ODS_DISABLED,
     ODS_SELECTED, ODT_COMBOBOX, TBM_GETRANGEMAX, TBM_GETRANGEMIN,
-    TBM_SETPOS,
-    TBM_SETRANGE, TBS_AUTOTICKS, TBS_HORZ, TRACKBAR_CLASSW,
+    TBM_GETTHUMBRECT, TBM_SETPOS, TBM_SETRANGE, TBS_AUTOTICKS, TBS_HORZ, TRACKBAR_CLASSW,
 };
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
@@ -104,6 +103,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const BST_CHECKED_VAL: usize = 1;
 
 const TBM_GETPOS: u32 = WM_USER;
+/// Painted thumb circle is ~14–16 CSS-px across; native hit target is ~2× so near-misses still grab.
+const SLIDER_THUMB_HIT_CSS: i32 = 28;
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_APPLY_RESULT: u32 = WM_APP + 2;
 pub const WM_RELOAD_CONFIG: u32 = WM_APP + 3;
@@ -7487,6 +7488,8 @@ unsafe extern "system" fn wnd_proc(
         st.apply_fonts_to_children();
         st.apply_child_themes();
         st.layout_controls(hwnd);
+        // After layout so TBM_SETTHUMBLENGTH / hit prop match the final control size.
+        configure_all_slider_thumb_hits(st);
         if st.config.run_in_background {
             st.install_tray_icon(hwnd);
         }
@@ -7538,6 +7541,7 @@ unsafe extern "system" fn wnd_proc(
             st.apply_window_icons(hwnd);
             st.apply_fonts_to_children();
             st.layout_controls(hwnd);
+            configure_all_slider_thumb_hits(st);
             0
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
@@ -9117,6 +9121,7 @@ unsafe fn create_child_controls(hwnd: HWND, st: &mut AppState) {
         st.set_speed_slider,
     ] {
         install_trackbar_chrome(h);
+        configure_slider_thumb_hit(h, st);
     }
 }
 
@@ -9681,6 +9686,29 @@ fn is_trackbar_ctrl(st: &AppState, ctrl: HWND) -> bool {
         || ctrl == st.set_speed_slider
 }
 
+/// Store a larger circular grab radius for the subclassed trackbar proc.
+/// Painted thumb size/shape stays the same — only the click/drag near-zone grows.
+unsafe fn configure_slider_thumb_hit(hwnd: HWND, st: &AppState) {
+    if hwnd.is_null() {
+        return;
+    }
+    let hit_r = (st.s(SLIDER_THUMB_HIT_CSS) / 2).max(12);
+    let _ = SetPropW(hwnd, trackbar_hit_prop().as_ptr(), hit_r as usize as _);
+}
+
+unsafe fn configure_all_slider_thumb_hits(st: &AppState) {
+    for h in [
+        st.bright_slider,
+        st.contrast_slider,
+        st.light_music_gain_slider,
+        st.light_speed_slider,
+        st.set_music_gain_slider,
+        st.set_speed_slider,
+    ] {
+        configure_slider_thumb_hit(h, st);
+    }
+}
+
 /// Show/hide Amp vs Speed without an intermediate stock-trackbar paint (white channel line).
 /// Hide the outgoing control first (no redraw), enable/position the incoming while hidden,
 /// then show with `SWP_NOREDRAW` and invalidate so only our custom-draw path paints.
@@ -9758,6 +9786,11 @@ fn trackbar_old_proc_prop() -> &'static [u16] {
     NAME.get_or_init(|| to_wide("MinimalRgbTrackbarProc"))
 }
 
+fn trackbar_hit_prop() -> &'static [u16] {
+    static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    NAME.get_or_init(|| to_wide("MinimalRgbTrackbarHit"))
+}
+
 /// Kill the stock trackbar's white erase/channel flash. Paint still goes through
 /// the parent's `NM_CUSTOMDRAW` (`CDRF_SKIPDEFAULT`).
 unsafe fn install_trackbar_chrome(trackbar: HWND) {
@@ -9773,6 +9806,63 @@ unsafe fn install_trackbar_chrome(trackbar: HWND) {
     SetPropW(trackbar, prop, old as _);
 }
 
+/// If the click is near the painted thumb centre but outside the native thumb rect,
+/// rewrite the point to the thumb centre so the stock control starts a drag.
+/// Centre matches custom-draw (`TBM_GETPOS` + track inset) so a zero-size native thumb
+/// still gets a usable circular grab zone.
+unsafe fn remap_near_thumb_click(hwnd: HWND, lparam: LPARAM) -> LPARAM {
+    let hit = GetPropW(hwnd, trackbar_hit_prop().as_ptr()) as isize;
+    let hit_r = if hit > 0 { hit as i32 } else { 14 };
+    let x = (lparam & 0xFFFF) as i16 as i32;
+    let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+
+    let mut client: RECT = zeroed();
+    GetClientRect(hwnd, &mut client);
+    let cw = client.right - client.left;
+    let ch = client.bottom - client.top;
+    if cw <= 4 || ch <= 0 {
+        return lparam;
+    }
+
+    // Prefer the live native thumb when it has size; otherwise synthesize like paint does.
+    let mut thumb: RECT = zeroed();
+    SendMessageW(hwnd, TBM_GETTHUMBRECT, 0, &mut thumb as *mut RECT as LPARAM);
+    let (cx, cy) = if thumb.right > thumb.left && thumb.bottom > thumb.top {
+        (
+            thumb.left + (thumb.right - thumb.left) / 2,
+            thumb.top + (thumb.bottom - thumb.top) / 2,
+        )
+    } else {
+        let min_v = SendMessageW(hwnd, TBM_GETRANGEMIN, 0, 0) as i32;
+        let max_v = SendMessageW(hwnd, TBM_GETRANGEMAX, 0, 0) as i32;
+        let pos_v = SendMessageW(hwnd, TBM_GETPOS, 0, 0) as i32;
+        let span = (max_v - min_v).max(1) as f32;
+        let frac = ((pos_v - min_v) as f32 / span).clamp(0.0, 1.0);
+        let pad = hit_r.max(8);
+        let track_l = pad.min(cw / 4);
+        let track_r = (cw - pad).max(track_l + 4);
+        let cx = track_l + ((track_r - track_l) as f32 * frac).round() as i32;
+        (cx, ch / 2)
+    };
+
+    let dx = x - cx;
+    let dy = y - cy;
+    if dx * dx + dy * dy > hit_r * hit_r {
+        return lparam;
+    }
+    // Already on the native thumb — leave alone.
+    if thumb.right > thumb.left
+        && x >= thumb.left
+        && x < thumb.right
+        && y >= thumb.top
+        && y < thumb.bottom
+    {
+        return lparam;
+    }
+    let packed = ((cy as u32 & 0xFFFF) << 16) | (cx as u32 & 0xFFFF);
+    packed as LPARAM
+}
+
 unsafe extern "system" fn trackbar_chrome_proc(
     hwnd: HWND,
     msg: u32,
@@ -9786,26 +9876,28 @@ unsafe extern "system" fn trackbar_chrome_proc(
     } else {
         Some(core::mem::transmute(old))
     };
+    let forward = |msg: u32, wparam: WPARAM, lparam: LPARAM| -> LRESULT {
+        if let Some(proc) = old_proc {
+            CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam)
+        } else {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    };
     match msg {
         WM_ERASEBKGND => 1,
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let lp = remap_near_thumb_click(hwnd, lparam);
+            forward(msg, wparam, lp)
+        }
         WM_NCDESTROY => {
             if let Some(proc) = old_proc {
                 SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc as *const () as isize);
             }
             RemovePropW(hwnd, prop);
-            if let Some(proc) = old_proc {
-                CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam)
-            } else {
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
+            RemovePropW(hwnd, trackbar_hit_prop().as_ptr());
+            forward(msg, wparam, lparam)
         }
-        _ => {
-            if let Some(proc) = old_proc {
-                CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam)
-            } else {
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
-        }
+        _ => forward(msg, wparam, lparam),
     }
 }
 
