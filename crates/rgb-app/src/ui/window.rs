@@ -128,7 +128,7 @@ const FONT_REGULAR: i32 = 145;
 /// size, together with full-strength ink, is what sets these apart from body text.
 const FONT_EMPHASIS: i32 = 155;
 const FONT_SMALL: i32 = 120;
-const FONT_TITLE: i32 = 220;
+const FONT_TITLE: i32 = 236;
 const FONT_SPLASH_TITLE: i32 = 340;
 /// Case height the device sizes in `layout_item_rect` were drawn for.
 const CASE_REFERENCE_H: i32 = 242;
@@ -1305,13 +1305,14 @@ impl AppState {
     unsafe fn paint_card(&self, hdc: HDC, rect: &RECT, title: &str) {
         let inset_x = self.s(space::LG);
         if self.theme.dark {
-            draw_frosted_box(
+            draw_elevated_frosted_box(
                 hdc,
                 rect,
                 self.s(radii::LG),
                 self.theme.surface,
                 self.theme.card_alpha,
                 self.theme.hairline,
+                self.theme.dark,
             );
         } else {
             // Light: no stacked white cards, so Settings doesn't read as a Windows form stack.
@@ -4348,8 +4349,7 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
-        // Tabs are plain words: the active one is full-strength ink with a hairline under it;
-        // the others are muted. No track and no cells.
+        // Tabs are plain words: active is full-strength ink with a soft rounded underline.
         for (i, label) in TAB_LABELS.iter().enumerate() {
             let r = self.tab_rects[i];
             let selected = self.active_tab as usize == i;
@@ -4368,18 +4368,23 @@ impl AppState {
             );
 
             if selected {
-                // Exactly as wide as the word above it.
                 let inset = self.s(space::SM);
+                let bar_h = self.s(3).max(2);
                 let bar_top = r.bottom - self.s(5);
                 let bar = RECT {
                     left: r.left + inset,
                     top: bar_top,
                     right: r.right - inset,
-                    bottom: bar_top + self.s(1).max(1),
+                    bottom: bar_top + bar_h,
                 };
-                let acc_br = CreateSolidBrush(self.theme.text);
-                FillRect(hdc, &bar, acc_br);
-                DeleteObject(acc_br as _);
+                aa::round_rect(
+                    hdc,
+                    &bar,
+                    bar_h,
+                    aa::Fill::Solid(self.theme.text, 255),
+                    None,
+                    0,
+                );
             }
         }
     }
@@ -4398,14 +4403,15 @@ impl AppState {
             return;
         }
         let opacity = opacity.clamp(0.0, 1.0);
+        let col_ref = rgb_to_colorref(col);
         let fill_base = if selected {
-            self.theme.surface_alt
+            blend_colorref(self.theme.surface_alt, col_ref, 0.14)
         } else {
             self.theme.surface
         };
-        // Selected: neutral hairline (never Windows accent / theme.accent blue).
+        // Selected: colour-tinted ring (not Windows accent blue).
         let border_base = if selected {
-            self.theme.border_strong
+            blend_colorref(self.theme.border_strong, col_ref, 0.45)
         } else {
             self.theme.border
         };
@@ -4422,6 +4428,9 @@ impl AppState {
         );
         let muted = blend_colorref(self.theme.bg, self.theme.muted, opacity);
         let alpha = (self.theme.card_alpha as f32 * opacity).round() as u8;
+        if selected && opacity > 0.85 {
+            draw_soft_glow_ellipse(hdc, rect, col_ref, self.theme.dark, true);
+        }
         let pill_gap = self.s(8);
         draw_frosted_box(
             hdc,
@@ -4569,6 +4578,17 @@ impl AppState {
 
         let wheel_side = (self.wheel_rect.right - self.wheel_rect.left).max(1);
 
+        // Soft colour bloom behind the wheel so the hero picker feels lit.
+        if self.config.power_on {
+            draw_soft_glow_ellipse(
+                hdc,
+                &self.wheel_rect,
+                rgb_to_colorref(active_col),
+                self.theme.dark,
+                true,
+            );
+        }
+
         // Wheel is always drawn at full HSV value; Brightness handles dimming.
         self.bitmaps.ensure_size(hdc, wheel_side);
         self.bitmaps.render_wheel_if_needed(1.0);
@@ -4594,14 +4614,15 @@ impl AppState {
             self.paint_mode_row_pill(hdc, &rect, mode.pill_label(), selected);
         }
 
-        // Frosted card behind the Lighting controls, same shell as a Settings card.
-        draw_frosted_box(
+        // Elevated glass card behind the Lighting controls.
+        draw_elevated_frosted_box(
             hdc,
             &self.light_panel_rect,
             self.s(radii::LG),
             self.theme.surface,
             self.theme.card_alpha,
             self.theme.hairline,
+            self.theme.dark,
         );
 
         // Preview swatch
@@ -4963,15 +4984,17 @@ impl AppState {
         draw_swatch(hdc, rect, corner, fill, ring, ring_px, gap_px);
     }
 
-    /// Compact Lighting mode pill under the colour wheel (neutral selected style, no accent blue).
+    /// Compact Lighting mode pill under the colour wheel.
+    /// Selected: soft tint from the active colour + stronger ring (never Windows accent blue).
     unsafe fn paint_mode_row_pill(&self, hdc: HDC, rect: &RECT, label: &str, selected: bool) {
+        let live = rgb_to_colorref(self.editing_color());
         let fill = if selected {
-            self.theme.surface_alt
+            blend_colorref(self.theme.surface_alt, live, 0.16)
         } else {
             self.theme.surface
         };
         let border = if selected {
-            self.theme.border_strong
+            blend_colorref(self.theme.border_strong, live, 0.50)
         } else {
             self.theme.border
         };
@@ -4981,6 +5004,9 @@ impl AppState {
             self.theme.muted
         };
         let h = (rect.bottom - rect.top).max(1);
+        if selected {
+            draw_soft_glow_ellipse(hdc, rect, live, self.theme.dark, false);
+        }
         draw_frosted_box(
             hdc,
             rect,
@@ -5159,13 +5185,14 @@ impl AppState {
         if panel.bottom - panel.top < self.s(DEVICES_HEAD_H) + self.s(30) {
             return;
         }
-        draw_frosted_box(
+        draw_elevated_frosted_box(
             hdc,
             &panel,
             self.s(radii::LG),
             self.theme.surface,
             self.theme.card_alpha,
             self.theme.hairline,
+            self.theme.dark,
         );
 
         let inset = self.s(space::LG);
@@ -5420,14 +5447,15 @@ impl AppState {
         if let Some(quit_x) = self.quit_footer_x {
             bar.right = bar.right.min(quit_x - self.s(12));
         }
-        // Frosted status pill on the shared footer for crisp legibility over the backdrop.
-        draw_frosted_box(
+        // Elevated status pill on the shared footer for crisp legibility over the backdrop.
+        draw_elevated_frosted_box(
             hdc,
             &bar,
             self.s(radii::MD),
             self.theme.surface,
             self.theme.card_alpha,
             self.theme.hairline,
+            self.theme.dark,
         );
         let status_col = if self.status_is_error {
             self.theme.warning_text
@@ -5471,13 +5499,14 @@ impl AppState {
 
         // ==================== 2D Side-View PC Tower Case Canvas ====================
         let cr = self.pos_canvas_rect;
-        draw_frosted_box(
+        draw_elevated_frosted_box(
             hdc,
             &cr,
             self.s(radii::XL),
             self.theme.surface,
             self.theme.card_alpha.saturating_add(10),
             self.theme.border,
+            self.theme.dark,
         );
 
         let saved = SaveDC(hdc);
@@ -10675,8 +10704,13 @@ unsafe fn handle_custom_draw(
 
         let bg_track_col = st.theme.surface_alt;
         let track_border = st.theme.border;
+        // Brightness/Contrast follow the live colour; Speed/Amp keep the steel accent.
+        let live = rgb_to_colorref(st.editing_color());
+        let colour_driven = ctrl == st.bright_slider || ctrl == st.contrast_slider;
         let fill_col = if disabled {
             st.theme.muted
+        } else if colour_driven {
+            blend_colorref(st.theme.accent, live, 0.72)
         } else {
             st.theme.accent
         };
@@ -10705,6 +10739,14 @@ unsafe fn handle_custom_draw(
         };
         let outer_col = if disabled {
             st.theme.muted
+        } else if colour_driven {
+            if pressed {
+                blend_colorref(fill_col, 0x00000000, 0.22)
+            } else if hot {
+                blend_colorref(fill_col, 0x00FFFFFF, 0.18)
+            } else {
+                fill_col
+            }
         } else if pressed {
             st.theme.accent_pressed
         } else if hot {
@@ -10862,6 +10904,30 @@ unsafe fn handle_custom_draw(
             (bg, bdr, st.theme.text)
         };
 
+        if is_primary && !disabled {
+            // Soft lift under the primary CTA.
+            let shadow = if st.theme.dark {
+                0x00000000
+            } else {
+                0x00202028
+            };
+            for (ox, oy, a) in [(2, 3, 36u8), (0, 1, 48u8)] {
+                let sr = RECT {
+                    left: rc.left + ox,
+                    top: rc.top + oy,
+                    right: rc.right + ox,
+                    bottom: rc.bottom + oy,
+                };
+                aa::round_rect(
+                    hdc,
+                    &sr,
+                    st.s(radii::MD),
+                    aa::Fill::Solid(shadow, a),
+                    None,
+                    0,
+                );
+            }
+        }
         draw_rounded_box(hdc, &rc, st.s(radii::MD), fill, border);
         let label = read_window_text(ctrl);
         let font = if is_primary {
@@ -11052,6 +11118,79 @@ unsafe fn draw_frosted_box(
     border: COLORREF,
 ) {
     aa::round_rect(hdc, rect, radius, aa::Fill::Solid(fill, alpha), Some((border, 1)), 0);
+}
+
+/// Frosted panel with a soft drop shadow and a faint top highlight rim — elevated glass.
+unsafe fn draw_elevated_frosted_box(
+    hdc: HDC,
+    rect: &RECT,
+    radius: i32,
+    fill: COLORREF,
+    alpha: u8,
+    border: COLORREF,
+    dark: bool,
+) {
+    let w = (rect.right - rect.left).max(1);
+    let h = (rect.bottom - rect.top).max(1);
+    let shadow = if dark {
+        0x00000000u32
+    } else {
+        0x00282830u32
+    };
+    // Soft stacked shadow under the card (offset down-right).
+    let shadow_layers: [(i32, i32, u8); 3] = if dark {
+        [(3, 5, 28), (1, 2, 40), (0, 1, 52)]
+    } else {
+        [(3, 5, 18), (1, 2, 28), (0, 1, 36)]
+    };
+    for (ox, oy, a) in shadow_layers {
+        let sr = RECT {
+            left: rect.left + ox,
+            top: rect.top + oy,
+            right: rect.left + ox + w,
+            bottom: rect.top + oy + h,
+        };
+        aa::round_rect(
+            hdc,
+            &sr,
+            radius,
+            aa::Fill::Solid(shadow, a),
+            None,
+            0,
+        );
+    }
+    aa::round_rect(
+        hdc,
+        rect,
+        radius,
+        aa::Fill::Solid(fill, alpha),
+        Some((border, 1)),
+        0,
+    );
+    // Top hairline highlight — reads as glass edge catchlight.
+    let hi = if dark {
+        0x00FFFFFF
+    } else {
+        0x00FFFFFF
+    };
+    let hi_a: u8 = if dark { 22 } else { 40 };
+    let inset = (radius / 4).max(2);
+    let top = RECT {
+        left: rect.left + inset,
+        top: rect.top + 1,
+        right: rect.right - inset,
+        bottom: rect.top + 2,
+    };
+    if top.right > top.left {
+        aa::round_rect(
+            hdc,
+            &top,
+            2,
+            aa::Fill::Solid(hi, hi_a),
+            None,
+            0,
+        );
+    }
 }
 
 unsafe fn draw_soft_glow_ellipse(

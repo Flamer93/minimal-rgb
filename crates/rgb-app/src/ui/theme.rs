@@ -106,64 +106,64 @@ fn accent_for_theme(dark: bool) -> u32 {
 
 impl Theme {
     pub fn dark() -> Self {
-        let bg = rgb(10, 10, 11);
-        let surface = rgb(18, 18, 20);
-        let surface_alt = rgb(26, 26, 29);
-        let border = rgb(42, 42, 46);
+        let bg = rgb(8, 8, 10);
+        let surface = rgb(20, 20, 23);
+        let surface_alt = rgb(30, 30, 34);
+        let border = rgb(48, 48, 54);
         let acc = accent_for_theme(true);
         Self {
             dark: true,
             bg,
             surface,
             surface_alt,
-            input_bg: rgb(22, 22, 24),
+            input_bg: rgb(24, 24, 27),
             border,
-            border_strong: rgb(58, 58, 64),
-            text: rgb(245, 245, 247),
-            muted: rgb(138, 138, 146),
+            border_strong: rgb(72, 72, 80),
+            text: rgb(248, 248, 250),
+            muted: rgb(148, 148, 156),
             accent: acc,
-            accent_hover: blend_colorref(acc, rgb(255, 255, 255), 0.18),
-            accent_pressed: blend_colorref(acc, rgb(0, 0, 0), 0.22),
-            btn_fill: rgb(28, 28, 31),
-            btn_hover: blend_colorref(rgb(34, 34, 38), acc, 0.10),
-            btn_pressed: blend_colorref(rgb(24, 24, 27), acc, 0.16),
-            card_alpha: 236,
+            accent_hover: blend_colorref(acc, rgb(255, 255, 255), 0.20),
+            accent_pressed: blend_colorref(acc, rgb(0, 0, 0), 0.24),
+            btn_fill: rgb(30, 30, 34),
+            btn_hover: blend_colorref(rgb(38, 38, 44), acc, 0.12),
+            btn_pressed: blend_colorref(rgb(26, 26, 30), acc, 0.18),
+            // Slightly more glass so the richer backdrop reads through cards.
+            card_alpha: 220,
             success_text: rgb(110, 198, 140),
             warning_bg: rgb(42, 34, 20),
             warning_text: rgb(230, 198, 120),
-            hairline: rgb(32, 32, 36),
+            hairline: rgb(38, 38, 44),
         }
     }
 
     pub fn light() -> Self {
-        // Refined cool neutrals — avoid opaque white "paper cards" on light chrome
-        let bg = rgb(242, 242, 244);
-        let surface = rgb(248, 248, 250);
-        let surface_alt = rgb(238, 238, 241);
-        let border = rgb(210, 210, 214);
+        // Porcelain studio — soft glass cards over a warm-cool wash
+        let bg = rgb(240, 239, 242);
+        let surface = rgb(250, 249, 252);
+        let surface_alt = rgb(236, 235, 240);
+        let border = rgb(206, 205, 212);
         let acc = accent_for_theme(false);
         Self {
             dark: false,
             bg,
             surface,
             surface_alt,
-            input_bg: rgb(252, 252, 253),
+            input_bg: rgb(253, 252, 254),
             border,
-            border_strong: rgb(170, 170, 176),
-            text: rgb(18, 18, 20),
-            muted: rgb(110, 110, 118),
+            border_strong: rgb(160, 158, 168),
+            text: rgb(16, 16, 20),
+            muted: rgb(104, 104, 114),
             accent: acc,
             accent_hover: blend_colorref(acc, rgb(255, 255, 255), 0.12),
             accent_pressed: blend_colorref(acc, rgb(0, 0, 0), 0.18),
-            btn_fill: rgb(246, 246, 248),
-            btn_hover: blend_colorref(surface, acc, 0.06),
-            btn_pressed: blend_colorref(surface, acc, 0.12),
-            // Lower opacity so backdrop shows through — no solid white panels
-            card_alpha: 168,
+            btn_fill: rgb(246, 245, 248),
+            btn_hover: blend_colorref(surface, acc, 0.07),
+            btn_pressed: blend_colorref(surface, acc, 0.14),
+            card_alpha: 186,
             success_text: rgb(22, 120, 64),
             warning_bg: rgb(252, 246, 230),
             warning_text: rgb(120, 72, 20),
-            hairline: rgb(220, 220, 224),
+            hairline: rgb(216, 214, 222),
         }
     }
 
@@ -381,7 +381,7 @@ pub fn backdrop_top_edge_color(dark: bool) -> u32 {
 // Quiet charcoal/alabaster depth — no loud color blooms or decorative glow.
 // ============================================================================
 
-/// Fill a 32-bit BGRA buffer with a restrained monochrome studio backdrop.
+/// Fill a 32-bit BGRA buffer with a cinematic studio backdrop (still near-neutral).
 pub fn render_minimal_backdrop_bgra(bgra: &mut [u8], width: i32, height: i32, dark: bool) {
     let w = width.max(1) as f32;
     let h = height.max(1) as f32;
@@ -394,52 +394,67 @@ pub fn render_minimal_backdrop_bgra(bgra: &mut [u8], width: i32, height: i32, da
         for x in 0..w_usize {
             let nx = x as f32 / (w - 1.0).max(1.0);
 
-            // Soft diagonal shade steps (studio depth, not color bloom)
-            let d1x = nx - 0.18;
-            let d1y = ny - 0.12;
-            let shade_tl = (1.0 - (d1x * d1x * 1.6 + d1y * d1y * 2.1)).clamp(0.0, 1.0);
+            // Twin soft key lights — upper-left graphite lift, lower-right warm sink.
+            let d1x = nx - 0.14;
+            let d1y = ny - 0.08;
+            let shade_tl = (1.0 - (d1x * d1x * 1.35 + d1y * d1y * 1.85)).clamp(0.0, 1.0);
             let shade_tl = shade_tl * shade_tl;
 
-            let d2x = nx - 0.84;
-            let d2y = ny - 0.86;
-            let shade_br = (1.0 - (d2x * d2x * 1.7 + d2y * d2y * 1.9)).clamp(0.0, 1.0);
+            let d2x = nx - 0.88;
+            let d2y = ny - 0.90;
+            let shade_br = (1.0 - (d2x * d2x * 1.45 + d2y * d2y * 1.65)).clamp(0.0, 1.0);
             let shade_br = shade_br * shade_br;
 
-            // Very faint topographic hairlines (neutral, low contrast)
-            let field = (nx * 1.85 + ny * 1.15)
-                + 0.28 * (nx * 3.8 - ny * 2.0 + 0.5).sin()
-                + 0.16 * (ny * 4.6 + nx * 1.5 - 0.3).cos();
-            let phase = (field * 2.85).rem_euclid(1.0);
+            // Broader topographic hairlines — more presence, still quiet.
+            let field = (nx * 1.95 + ny * 1.25)
+                + 0.34 * (nx * 3.6 - ny * 2.15 + 0.4).sin()
+                + 0.20 * (ny * 4.9 + nx * 1.35 - 0.25).cos()
+                + 0.10 * (nx * 7.2 + ny * 5.1).sin();
+            let phase = (field * 2.55).rem_euclid(1.0);
             let dist_line = phase.min(1.0 - phase);
-            let contour = (1.0 - dist_line / 0.038).clamp(0.0, 1.0);
-            let contour = contour * contour * 0.55;
+            let contour = (1.0 - dist_line / 0.046).clamp(0.0, 1.0);
+            let contour = contour * contour * 0.72;
 
-            // Micro grid dots — barely perceptible structure
-            let gx = (x % 32) as f32;
-            let gy = (y % 32) as f32;
-            let dot = if gx <= 0.9 && gy <= 0.9 {
-                0.55_f32
+            // Micro grid — sparse hardware-plot feel
+            let gx = (x % 36) as f32;
+            let gy = (y % 36) as f32;
+            let dot = if gx <= 1.0 && gy <= 1.0 {
+                0.70_f32
             } else {
                 0.0_f32
             };
 
+            // Stronger vignette for depth around the chrome.
             let vx = (nx - 0.5) * 2.0;
-            let vy = (ny - 0.5) * 2.0;
-            let vig = (1.0 - 0.16 * (vx * vx + vy * vy)).clamp(0.82, 1.0);
+            let vy = (ny - 0.48) * 2.0;
+            let vig = (1.0 - 0.28 * (vx * vx * 0.85 + vy * vy)).clamp(0.72, 1.0);
+
+            // Soft centre bloom so the colour wheel area sits in a quiet pool of light.
+            let cx = nx - 0.32;
+            let cy = ny - 0.42;
+            let bloom = (1.0 - (cx * cx * 3.2 + cy * cy * 2.6).sqrt()).clamp(0.0, 1.0);
+            let bloom = bloom * bloom * 0.55;
 
             let (r, g, b) = if dark {
-                // Near-black charcoal with quiet graphite lift — no blue glow
-                let base = (10.0 + 5.0 * (1.0 - ny)) * vig;
-                let lift = 7.0 * shade_tl + 5.0 * shade_br + 10.0 * contour + 5.0 * dot;
+                // Obsidian studio: cool lift TL, faint warm ember BR — never purple.
+                let base = (7.0 + 7.0 * (1.0 - ny)) * vig;
+                let lift = 11.0 * shade_tl + 7.0 * shade_br + 14.0 * contour + 6.0 * dot + 9.0 * bloom;
                 let v = base + lift;
-                (v, v + 0.4, v + 0.8)
+                let warm = 1.6 * shade_br + 0.8 * bloom;
+                let cool = 1.4 * shade_tl;
+                (v + warm * 0.35, v + 0.2 + cool * 0.15, v + 0.9 + cool * 0.55)
             } else {
-                // Refined cool alabaster — soft shade, no sky tint bloom
-                let base_r = 246.0 - 8.0 * ny;
-                let base_g = 246.0 - 7.0 * ny;
-                let base_b = 247.0 - 6.0 * ny;
-                let sink = 10.0 * shade_tl + 7.0 * shade_br + 14.0 * contour + 6.0 * dot;
-                (base_r - sink, base_g - sink * 0.92, base_b - sink * 0.82)
+                // Porcelain studio: soft warm key, cool shade sinks.
+                let base_r = 248.0 - 10.0 * ny;
+                let base_g = 247.0 - 9.0 * ny;
+                let base_b = 246.0 - 7.0 * ny;
+                let sink = 14.0 * shade_tl + 10.0 * shade_br + 18.0 * contour + 7.0 * dot;
+                let lift = 8.0 * bloom;
+                (
+                    base_r - sink * 0.92 + lift,
+                    base_g - sink * 0.96 + lift * 0.92,
+                    base_b - sink * 1.05 + lift * 0.78,
+                )
             };
 
             let i = row_off + x * 4;
@@ -510,11 +525,11 @@ mod tests {
         let mut px = vec![0u8; 64 * 64 * 4];
         render_minimal_backdrop_bgra(&mut px, 64, 64, true);
         for c in px.chunks_exact(4) {
-            // Quiet charcoal — channels stay close and dark
-            assert!(c[2] <= 55 && c[1] <= 55 && c[0] <= 58);
+            // Quiet charcoal — channels stay close and dark (tiny warm/cool cast OK)
+            assert!(c[2] <= 62 && c[1] <= 62 && c[0] <= 64);
             let max = c[0].max(c[1]).max(c[2]);
             let min = c[0].min(c[1]).min(c[2]);
-            assert!(max - min <= 8, "dark backdrop must stay near-neutral");
+            assert!(max - min <= 14, "dark backdrop must stay near-neutral");
             assert_eq!(c[3], 255);
         }
     }
@@ -524,10 +539,10 @@ mod tests {
         let mut px = vec![0u8; 64 * 64 * 4];
         render_minimal_backdrop_bgra(&mut px, 64, 64, false);
         for c in px.chunks_exact(4) {
-            assert!(c[0] >= 200 && c[1] >= 200 && c[2] >= 200);
+            assert!(c[0] >= 190 && c[1] >= 190 && c[2] >= 190);
             let max = c[0].max(c[1]).max(c[2]);
             let min = c[0].min(c[1]).min(c[2]);
-            assert!(max - min <= 12, "light backdrop must stay near-neutral");
+            assert!(max - min <= 18, "light backdrop must stay near-neutral");
             assert_eq!(c[3], 255);
         }
     }
